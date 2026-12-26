@@ -4,7 +4,7 @@
 //! Brain writes a few portable files on its own: the access mode in
 //! `.config/config.json`, the managed `AGENTS.md`, and the agent lifecycle
 //! files (`.claude/settings.json`, `.claude/brain-hooks/*`,
-//! `.codex/hooks.json`, `.brain/hooks/*`, `.opencode/plugins/brain.js`).
+//! `.codex/hooks.json`, `.brain/hooks/*`).
 //! Written into a root whose ledger has not seen the remote, each would be
 //! captured as a local version beside the remote's and, being newer, win on
 //! every Mac. So until the ledger completed its first discover cycle, and

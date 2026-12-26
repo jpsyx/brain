@@ -79,7 +79,7 @@ fn conversation_transcript_and_native_binding_update_together() {
     let accepted = db
         .accept_receiver_job(&job, &identity)
         .expect("accept receiver job");
-    let binding = ReceiverSessionBinding::new(crate::agent::AgentKind::OpenCode, "session-9")
+    let binding = ReceiverSessionBinding::new(crate::agent::AgentKind::Pi, "session-9")
         .expect("valid binding");
 
     assert!(
@@ -98,7 +98,7 @@ fn conversation_transcript_and_native_binding_update_together() {
 
     assert_eq!(conversation.binding(), Some(&binding));
     assert_eq!(
-        conversation.session_plan(crate::agent::AgentKind::OpenCode),
+        conversation.session_plan(crate::agent::AgentKind::Pi),
         ReceiverSessionPlan::ResumeNative("session-9".to_owned())
     );
     assert_eq!(

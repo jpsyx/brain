@@ -43,3 +43,39 @@ fn receipt_peek_reads_committed_wal_without_source_writes_or_schema_creation() {
     assert_eq!(missing.peek().unwrap(), None);
     assert!(!missing.path.exists());
 }
+
+#[test]
+fn settling_a_receipt_after_a_downgrade_keeps_the_older_schema() {
+    let temporary = tempfile::tempdir().unwrap();
+    let path = temporary.path().join("state.db");
+    drop(Db::open_path_with_legacy_identity(&path, "fixture", "member").unwrap());
+    crate::state::restore_retired_frontend(&path).unwrap();
+    let contract = || -> String {
+        rusqlite::Connection::open(&path)
+            .unwrap()
+            .query_row(
+                "SELECT sql FROM sqlite_master WHERE name = 'manual_sessions'",
+                [],
+                |row| row.get(0),
+            )
+            .unwrap()
+    };
+    let older = contract();
+    assert!(older.contains("'opencode'"), "{older}");
+    let mut stamp = WorkspaceStamp {
+        path: path.clone(),
+        workspace_id: "fixture".into(),
+        actor_id: "member".into(),
+    };
+    let receipt = InstallReceipt {
+        version: InstallVersion::current(),
+        manifest_sha256: "a".repeat(64),
+    };
+
+    stamp.write(&receipt).unwrap();
+    assert_eq!(stamp.read().unwrap(), Some(receipt));
+    stamp.invalidate().unwrap();
+
+    assert_eq!(stamp.read().unwrap(), None);
+    assert_eq!(contract(), older);
+}

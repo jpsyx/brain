@@ -348,7 +348,7 @@ fn abandoned_prejournal_stage_is_preserved_without_blocking_installation() {
         fs::read(root.path().join(".agents/skills/todo/SKILL.md")).unwrap(),
         b"new"
     );
-    for frontend in [".claude", ".codex", ".opencode"] {
+    for frontend in [".claude", ".codex"] {
         assert_eq!(
             fs::read_dir(root.path().join(frontend).join("skills"))
                 .unwrap()

@@ -1,6 +1,9 @@
 //! Atomic, verified per-workspace transition between the frozen M1 baseline
-//! layout (`HookLayout::Legacy` + `.opencode/plugins/brain.js`) and the target
-//! prompt-free layout (`HookLayout::Private` + `.brain/hooks/opencode_brain_plugin.js`).
+//! layout (`HookLayout::Legacy`) and the target prompt-free layout
+//! (`HookLayout::Private`).
+//!
+//! The downgrades also install the OpenCode plugin of the version they return
+//! to. Removing it on the way up belongs to `super::super::opencode_removal`.
 
 use std::fs::{self, File, OpenOptions};
 use std::io::{Read as _, Write as _};
@@ -66,15 +69,14 @@ const SHARED_ASSETS: [ManagedAsset; 4] = [
 
 const OPENCODE_M1_BASELINE: &[u8] = include_bytes!("../assets/m1/opencode_brain_plugin.js");
 const OPENCODE_M2_PREDECESSOR: &[u8] = include_bytes!("../assets/m2/opencode_brain_plugin.js");
-const OPENCODE_CURRENT: &[u8] = include_bytes!("../../../scripts/opencode_brain_plugin.js");
+const OPENCODE_LAST: &[u8] = include_bytes!("../assets/v0_122_100/opencode_brain_plugin.js");
 
 /// Verify every managed path and JSON file under `root` BEFORE mutating anything.
 pub(in crate::startup_migration) fn verify_workspace(root: &Path) -> Result<()> {
     if !root.is_dir() {
         bail!("workspace root is unavailable: {}", root.display());
     }
-    for rel_dir in [".brain", ".brain/hooks", ".claude", ".codex", ".opencode", ".opencode/plugins"]
-    {
+    for rel_dir in [".brain", ".brain/hooks", ".claude", ".codex"] {
         reject_symlink(&root.join(rel_dir))?;
     }
     for asset in &SHARED_ASSETS {
@@ -87,20 +89,6 @@ pub(in crate::startup_migration) fn verify_workspace(root: &Path) -> Result<()> 
             asset.prior_sha256,
         )?;
     }
-    verify_recognized_file(
-        &root.join(".brain/hooks/opencode_brain_plugin.js"),
-        OPENCODE_M1_BASELINE,
-        OPENCODE_M2_PREDECESSOR,
-        OPENCODE_CURRENT,
-        OPENCODE_PLUGIN_PRIOR_SHA256,
-    )?;
-    verify_recognized_file(
-        &root.join(".opencode/plugins/brain.js"),
-        OPENCODE_M1_BASELINE,
-        OPENCODE_M2_PREDECESSOR,
-        OPENCODE_CURRENT,
-        OPENCODE_PLUGIN_PRIOR_SHA256,
-    )?;
     for (rel_json, style) in [
         (".claude/settings.json", HookCommandStyle::ClaudeProjectDir),
         (".codex/hooks.json", HookCommandStyle::PortableBrainRoot),
@@ -123,6 +111,38 @@ pub(in crate::startup_migration) fn verify_workspace(root: &Path) -> Result<()> 
     Ok(())
 }
 
+/// [`verify_workspace`], plus the OpenCode plugin paths a downgrade writes.
+pub(in crate::startup_migration) fn verify_workspace_for_downgrade(root: &Path) -> Result<()> {
+    verify_workspace(root)?;
+    for rel_dir in [".opencode", ".opencode/plugins"] {
+        reject_symlink(&root.join(rel_dir))?;
+    }
+    for plugin in [
+        ".brain/hooks/opencode_brain_plugin.js",
+        ".opencode/plugins/brain.js",
+    ] {
+        verify_recognized_file(
+            &root.join(plugin),
+            OPENCODE_M1_BASELINE,
+            OPENCODE_M2_PREDECESSOR,
+            OPENCODE_LAST,
+            OPENCODE_PLUGIN_PRIOR_SHA256,
+        )?;
+    }
+    Ok(())
+}
+
+/// Whether `bytes` are an OpenCode plugin some Brain release installed.
+pub(in crate::startup_migration) fn is_released_opencode_plugin(bytes: &[u8]) -> bool {
+    is_recognized_bytes(
+        bytes,
+        OPENCODE_M1_BASELINE,
+        OPENCODE_M2_PREDECESSOR,
+        OPENCODE_LAST,
+        OPENCODE_PLUGIN_PRIOR_SHA256,
+    )
+}
+
 /// Apply the forward `up` transition to one already-verified workspace root.
 pub(in crate::startup_migration) fn apply_up(root: &Path) -> Result<()> {
     let hooks_dir = root.join(".brain/hooks");
@@ -130,11 +150,6 @@ pub(in crate::startup_migration) fn apply_up(root: &Path) -> Result<()> {
     for asset in &SHARED_ASSETS {
         atomic_write(&hooks_dir.join(asset.name), asset.current, asset.executable)?;
     }
-    atomic_write(
-        &hooks_dir.join("opencode_brain_plugin.js"),
-        OPENCODE_CURRENT,
-        false,
-    )?;
     update_hook_json(
         &root.join(".claude/settings.json"),
         HookCommandStyle::ClaudeProjectDir,
@@ -145,19 +160,6 @@ pub(in crate::startup_migration) fn apply_up(root: &Path) -> Result<()> {
         HookCommandStyle::PortableBrainRoot,
         HookLayout::Private,
     )?;
-    let legacy_plugin = root.join(".opencode/plugins/brain.js");
-    if legacy_plugin.exists() {
-        let bytes = fs::read(&legacy_plugin)?;
-        if is_recognized_bytes(
-            &bytes,
-            OPENCODE_M1_BASELINE,
-            OPENCODE_M2_PREDECESSOR,
-            OPENCODE_CURRENT,
-            OPENCODE_PLUGIN_PRIOR_SHA256,
-        ) {
-            fs::remove_file(&legacy_plugin)?;
-        }
-    }
     Ok(())
 }
 
@@ -222,17 +224,8 @@ pub(in crate::startup_migration) fn apply_down(root: &Path) -> Result<()> {
         HookLayout::Legacy,
     )?;
     let new_plugin = hooks_dir.join("opencode_brain_plugin.js");
-    if new_plugin.exists() {
-        let bytes = fs::read(&new_plugin)?;
-        if is_recognized_bytes(
-            &bytes,
-            OPENCODE_M1_BASELINE,
-            OPENCODE_M2_PREDECESSOR,
-            OPENCODE_CURRENT,
-            OPENCODE_PLUGIN_PRIOR_SHA256,
-        ) {
-            fs::remove_file(&new_plugin)?;
-        }
+    if new_plugin.exists() && is_released_opencode_plugin(&fs::read(&new_plugin)?) {
+        fs::remove_file(&new_plugin)?;
     }
     Ok(())
 }
@@ -382,7 +375,7 @@ fn replace_managed_event_commands(
     Ok(())
 }
 
-fn atomic_write(path: &Path, bytes: &[u8], executable: bool) -> Result<()> {
+pub(in crate::startup_migration) fn atomic_write(path: &Path, bytes: &[u8], executable: bool) -> Result<()> {
     let mode = if executable { 0o755 } else { 0o644 };
     if let Ok(existing_meta) = fs::symlink_metadata(path)
         && existing_meta.file_type().is_file()

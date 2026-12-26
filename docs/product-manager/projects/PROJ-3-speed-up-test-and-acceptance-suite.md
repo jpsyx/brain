@@ -27,7 +27,7 @@ In scope:
 
 Out of scope:
 - Weakening production receiver recovery lease defaults in `src/state/receiver/recovery_policy.rs`.
-- Replacing real installed frontend binaries (`claude`, `codex`, `opencode`, `pi`) with mocks in acceptance verification.
+- Replacing real installed frontend binaries (`claude`, `codex`, `pi`) with mocks in acceptance verification.
 
 ## Milestones
 

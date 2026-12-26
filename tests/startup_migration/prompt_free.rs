@@ -10,8 +10,7 @@ fn prompt_free_migration_upgrades_reconciles_and_downgrades_to_0_120_2_cleanly()
         String::from_utf8_lossy(&up.stderr)
     );
     for root in [&fixture.family, &fixture.work] {
-        assert!(root.join(".brain/hooks/opencode_brain_plugin.js").is_file());
-        assert!(!root.join(".opencode/plugins/brain.js").exists());
+        assert!(root.join(".brain/hooks/pi_brain_extension.ts").is_file());
         assert!(
             configured_commands(&root.join(".claude/settings.json"), "SessionStart")[0]
                 .contains("BRAIN_LIFECYCLE_DIR")
@@ -22,8 +21,8 @@ fn prompt_free_migration_upgrades_reconciles_and_downgrades_to_0_120_2_cleanly()
         );
     }
 
-    // Missing managed plugin self-heals on next invocation.
-    std::fs::remove_file(fixture.family.join(".brain/hooks/opencode_brain_plugin.js")).unwrap();
+    // A missing managed extension self-heals on the next invocation.
+    std::fs::remove_file(fixture.family.join(".brain/hooks/pi_brain_extension.ts")).unwrap();
     let heal = fixture.run(&["server", "status"]);
     assert!(
         heal.status.success(),
@@ -33,11 +32,12 @@ fn prompt_free_migration_upgrades_reconciles_and_downgrades_to_0_120_2_cleanly()
     assert!(
         fixture
             .family
-            .join(".brain/hooks/opencode_brain_plugin.js")
+            .join(".brain/hooks/pi_brain_extension.ts")
             .is_file()
     );
 
-    // Explicit downgrade to 0.120.2 restores baseline layout cleanly.
+    // Explicit downgrade to 0.120.2 restores baseline layout cleanly, including
+    // the OpenCode plugin that version still runs.
     let down = fixture.acknowledged_down("0.120.2");
     assert!(
         down.status.success(),

@@ -207,7 +207,7 @@ fn main_async_startup_failure_stays_visible_without_recurring_respawns() {
 fn a_failed_resume_replacement_keeps_its_mapping_without_retrying_every_tick() {
     let temporary = tempfile::tempdir().unwrap();
     let cli = Cli::parse_from(["tasks"]);
-    let prior = test_app(&temporary, &cli, AgentKind::OpenCode);
+    let prior = test_app(&temporary, &cli, AgentKind::Pi);
     restoration::persist(
         &prior,
         &restoration::saved_record("main", "missing-main", "Brain", 0),
@@ -216,7 +216,8 @@ fn a_failed_resume_replacement_keeps_its_mapping_without_retrying_every_tick() {
         &prior,
         &restoration::saved_record("atlas", "session-1", "Atlas", 1),
     );
-    let mut app = test_app(&temporary, &cli, AgentKind::OpenCode);
+    let _pi = PiSession::create(&temporary, "session-1");
+    let mut app = test_app(&temporary, &cli, AgentKind::Pi);
     let main = TransportRecording::default();
     let resumed = TransportRecording::default();
     let unwanted_retry = TransportRecording::default();

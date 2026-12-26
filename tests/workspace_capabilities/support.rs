@@ -114,8 +114,8 @@ fn hermetic_frontend_command(kind: AgentKind, command: &str) -> String {
             .display()
             .to_string();
     }
-    if kind == AgentKind::OpenCode && command == "opencode" {
-        return compiled_fixture::repo_fake_bin("opencode/fake_opencode.sh", "fake-opencode")
+    if kind == AgentKind::Pi && command == "pi" {
+        return compiled_fixture::repo_fake_bin("pi/fake_pi.sh", "fake-pi")
             .display()
             .to_string();
     }

@@ -6,7 +6,8 @@
 //! clobbering or busy-waiting. Mirrors the `tasks` sibling project's state
 //! layer, scoped to what brain needs.
 //!
-//! Eight tables:
+//! Eight tables, plus `retired_frontend_rows` once a frontend Brain no longer runs
+//! leaves rows behind for a downgrade to restore:
 //! - `brain_sessions` stores frontend sessions with immutable workspace,
 //!   actor, and channel attribution. `locked_pid` is the PID of the live brain shell currently
 //!   driving that session (NULL when free). Manual sessions resume their exact
@@ -128,6 +129,7 @@ mod database;
 mod frontend_contract;
 mod manual_session;
 mod receiver;
+mod retired_frontend;
 mod session_store;
 mod skills;
 pub(crate) use frontend_contract::down_path as frontend_contract_down;
@@ -143,6 +145,9 @@ pub(crate) use receiver::schema::down_recovery_to_observation_path as receiver_r
 pub(crate) use receiver::schema::down_registration_to_launch_path as receiver_registration_schema_down;
 pub(crate) use receiver::schema::down_to_previous_path as receiver_launch_schema_down;
 pub(crate) use receiver::schema::down_unavailable_notice_path as receiver_unavailable_notice_schema_down;
+pub(crate) use retired_frontend::{
+    needs_retiring as holds_retired_frontend, restore_path as restore_retired_frontend,
+};
 pub use receiver::{
     CANCELED_NOTICE_BODY, CancelOutcome, CancelRequest, EmailLineage, EmailLineageError,
     MAX_RECEIVER_ANSWER_BYTES, MAX_RECEIVER_LAUNCH_ATTEMPTS,

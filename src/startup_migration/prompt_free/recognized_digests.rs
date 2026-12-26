@@ -73,6 +73,28 @@ pub(super) const PI_EXTENSION_PRIOR_SHA256: &[&str] = &[
 ];
 
 pub(super) const OPENCODE_PLUGIN_PRIOR_SHA256: &[&str] = &[
+    // 0.37.0
+    "8571851825d45abbda3b37990bd894b357795085b35b4a7a900e0c6667f8e5a3",
+    // 0.38.0..=0.70.x
+    "d7b2109f1cb2f61b7c0623414663a8f7175bb59c3195a74784e7a3159c1ba3f6",
+    // 0.71.0..=0.80.x
+    "a2719ecfdcea52d7d51daff021c4db94a8c956e7011fba2dbfbb70ca621a3be4",
+    // Written by a downgrade to 0.80.x
+    "d29922289ae03b9aff22d1e6fc3964be7250132aed0b336e63bae6563126dfeb",
+    // 0.81.0
+    "fe2b9f129725d7f8b36e3952ff042157ed055c0c8e0a48c69b8065beb3d36043",
+    // 0.81.1
+    "7e13ff972508f8a1f86bd1e55f2aeb1f104b544fe0939d6169a263cb653674f5",
+    // 0.84.3
+    "22d608fe3dea7c18d5d917c4fa187d44ddb7a716ed3c69b80ba4c70da6e4519e",
+    // 0.84.4
+    "ace5c5149cd21c700d4ad79f0e91094d8748fe94a7391af71d323db5f3e3a957",
+    // 0.112.78
+    "118d814444ab187ca934d5375fa103cab97fda9cc85852950c42839ebb12584a",
+    // 0.120.39
+    "502eab1e641543ac7a2ccec71173bd8ebf5447710e90092d1aa724172b78023d",
+    // 0.120.40
+    "ab91b1d9165b99da875dcde4c001c9445962c6c6a472fedd8127cfee902f6bbf",
     // 0.122.0
     "241e5e83ad66682af0989feb0cc8611478600a1387692148459424e4ac70dcce",
     // 0.122.1

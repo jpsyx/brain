@@ -52,14 +52,11 @@ pub const CONFLICT_MARKER: &str = "__brainconflict__";
 /// workspace. Locks are per-machine flocks with nothing portable in them.
 ///
 /// Also every dependency tree (`node_modules/**`, at any depth), Python bytecode,
-/// and the machine-local package files an agent frontend drops beside its plugin.
-/// OpenCode installs `@opencode-ai/plugin`'s dependencies into whatever
-/// workspace it runs in, which is correct for OpenCode and pure waste to
-/// transfer: it put 3.2k objects and 45 MiB on one remote and over half the
-/// object count on another, and every machine rebuilds them for itself anyway.
-/// OpenCode's own `.opencode/.gitignore` names exactly this set. Brain's
-/// `.opencode/plugins/brain.js` bridge is *not* excluded — that is content every
-/// machine needs.
+/// and the machine-local package files OpenCode drops in any workspace it runs
+/// in. Brain no longer launches OpenCode, but a workspace may still be opened
+/// with it, and those dependencies are pure waste to transfer: they put 3.2k
+/// objects and 45 MiB on one remote and over half the object count on another.
+/// OpenCode's own `.opencode/.gitignore` names exactly this set.
 pub(crate) const EXCLUDES: [&str; 22] = [
     ".config/workspace.json",
     ".config/workspace-claims/**",

@@ -71,7 +71,7 @@ fn exact_completion_replay_uses_immutable_evidence_after_later_turn_and_binding_
         .to_owned();
     let later_transcript = format!("{first_transcript}\n\n## Authenticated user\n\nLater turn");
     let later_binding = ReceiverSessionBinding::new(
-        crate::agent::AgentKind::OpenCode,
+        crate::agent::AgentKind::Pi,
         "later-native-session",
     )
     .expect("later binding");

@@ -168,17 +168,17 @@ fn atomic_hook_replacement_preserves_an_existing_symlink() {
 }
 
 #[test]
-fn install_adds_an_idempotent_opencode_brain_plugin() {
+fn install_adds_an_idempotent_pi_extension() {
     let temp = tempfile::tempdir().unwrap();
     let root = temp.path().join("family");
     let home = temp.path().join("home");
 
     install_for_home(&root, &home).unwrap();
 
-    let plugin = root.join(".brain/hooks/opencode_brain_plugin.js");
+    let plugin = root.join(".brain/hooks/pi_brain_extension.ts");
     let source = std::fs::read_to_string(&plugin).unwrap();
-    assert!(source.contains("session.created"));
-    assert!(source.contains("session.idle"));
+    assert!(source.contains("session_start"));
+    assert!(source.contains("agent_settled"));
 
     install_for_home(&root, &home).unwrap();
     assert_eq!(std::fs::read_to_string(plugin).unwrap(), source);
@@ -189,8 +189,8 @@ fn workspace_static_artifact_preserves_an_in_workspace_symlink_idempotently() {
     let temp = tempfile::tempdir().unwrap();
     let root = temp.path().join("family");
     let home = temp.path().join("home");
-    let target = root.join("rendered/brain.js");
-    let plugin = root.join(".brain/hooks/opencode_brain_plugin.js");
+    let target = root.join("rendered/brain.ts");
+    let plugin = root.join(".brain/hooks/pi_brain_extension.ts");
     std::fs::create_dir_all(target.parent().unwrap()).unwrap();
     std::fs::create_dir_all(plugin.parent().unwrap()).unwrap();
     std::fs::write(&target, "old\n").unwrap();
@@ -200,7 +200,7 @@ fn workspace_static_artifact_preserves_an_in_workspace_symlink_idempotently() {
     let installed = std::fs::read_to_string(&target).unwrap();
     install_for_home(&root, &home).unwrap();
 
-    assert!(installed.contains("session.created"));
+    assert!(installed.contains("session_start"));
     assert_eq!(std::fs::read_to_string(&target).unwrap(), installed);
     assert!(std::fs::symlink_metadata(plugin)
         .unwrap()
@@ -213,8 +213,8 @@ fn workspace_static_artifact_rejects_a_leaf_symlink_outside_the_workspace() {
     let temp = tempfile::tempdir().unwrap();
     let root = temp.path().join("family");
     let home = temp.path().join("home");
-    let outside = temp.path().join("outside.js");
-    let plugin = root.join(".brain/hooks/opencode_brain_plugin.js");
+    let outside = temp.path().join("outside.ts");
+    let plugin = root.join(".brain/hooks/pi_brain_extension.ts");
     std::fs::create_dir_all(plugin.parent().unwrap()).unwrap();
     std::fs::write(&outside, "outside\n").unwrap();
     std::os::unix::fs::symlink(&outside, &plugin).unwrap();
@@ -238,14 +238,14 @@ fn workspace_static_artifact_rejects_a_parent_symlink_outside_the_workspace() {
     let plugins = root.join(".brain/hooks");
     std::fs::create_dir_all(plugins.parent().unwrap()).unwrap();
     std::fs::create_dir_all(&outside).unwrap();
-    std::fs::write(outside.join("opencode_brain_plugin.js"), "outside\n").unwrap();
+    std::fs::write(outside.join("pi_brain_extension.ts"), "outside\n").unwrap();
     std::os::unix::fs::symlink(&outside, &plugins).unwrap();
 
     let result = install_for_home(&root, &home);
 
     assert!(result.is_err());
     assert_eq!(
-        std::fs::read_to_string(outside.join("opencode_brain_plugin.js")).unwrap(),
+        std::fs::read_to_string(outside.join("pi_brain_extension.ts")).unwrap(),
         "outside\n"
     );
     assert!(std::fs::symlink_metadata(plugins)
@@ -280,7 +280,7 @@ fn install_missing_keeps_existing_files_and_regenerates_only_missing() {
     let root = temp.path().join("family");
     let home = temp.path().join("home");
     let settings_path = root.join(".claude/settings.json");
-    let plugin_path = root.join(".brain/hooks/opencode_brain_plugin.js");
+    let plugin_path = root.join(".brain/hooks/pi_brain_extension.ts");
     std::fs::create_dir_all(settings_path.parent().unwrap()).unwrap();
     std::fs::create_dir_all(plugin_path.parent().unwrap()).unwrap();
     let custom_settings = "{\n    \"permissions\": {\"allow\": [\"Bash(ls)\"]},\n    \"hooks\": {\n        \"SessionStart\": [{\"hooks\": [{\"type\": \"command\", \"command\": \"test -z \\\"${BRAIN_ROOT-}\\\" || python3 \\\"${BRAIN_LIFECYCLE_DIR-${CLAUDE_PROJECT_DIR:-${BRAIN_ROOT}}/.brain/hooks}/agent_session_start_hook.py\\\"\"}]}],\n        \"Stop\": [{\"hooks\": [{\"type\": \"command\", \"command\": \"test -z \\\"${BRAIN_ROOT-}\\\" || python3 \\\"${BRAIN_LIFECYCLE_DIR-${CLAUDE_PROJECT_DIR:-${BRAIN_ROOT}}/.brain/hooks}/agent_session_stop_hook.py\\\"\"}]}],\n        \"UserPromptSubmit\": [{\"hooks\": [{\"type\": \"command\", \"command\": \"test -z \\\"${BRAIN_ROOT-}\\\" || python3 \\\"${BRAIN_LIFECYCLE_DIR-${CLAUDE_PROJECT_DIR:-${BRAIN_ROOT}}/.brain/hooks}/receiver_observation_bridge.py\\\"\"}]}],\n        \"PostToolUse\": [{\"hooks\": [{\"type\": \"command\", \"command\": \"test -z \\\"${BRAIN_ROOT-}\\\" || python3 \\\"${BRAIN_LIFECYCLE_DIR-${CLAUDE_PROJECT_DIR:-${BRAIN_ROOT}}/.brain/hooks}/receiver_observation_bridge.py\\\"\"}]}]\n    }\n}\n";

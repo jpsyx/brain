@@ -9,6 +9,8 @@ use anyhow::{Context, Result, ensure};
 use brain_sync::durable::SyncDurably as _;
 use regex::Regex;
 
+/// `.opencode/skills` stays listed because Brain wrote links there until 0.123.0,
+/// and a machine on an older version still does.
 pub(crate) const DIRECTORIES: [&str; 4] = [
     ".agents/skills",
     ".claude/skills",

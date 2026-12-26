@@ -80,12 +80,11 @@ fn frozen_m1_assets_under_m2_match_pinned_sha256_and_preserve_older_m1_set() {
         );
     }
 
-    // After Task 9's grant cutover, all 5 M2 bridge scripts differ from frozen M1 assets/m2/*.
+    // After Task 9's grant cutover, every M2 bridge script differs from frozen M1 assets/m2/*.
     for grant_updated in [
         "agent_session_start_hook.py",
         "agent_session_stop_hook.py",
         "receiver_observation_bridge.py",
-        "opencode_brain_plugin.js",
         "pi_brain_extension.ts",
     ] {
         assert_ne!(
@@ -220,16 +219,16 @@ fn baseline_schema_five_and_minimum_settler_epoch_fence_predecessor_binary() {
     );
 
     // 3. Characterize D50 (M2-F5) pending-upgrade safeguard: a pending.json carrying
-    // `minimum_settler_epoch: 4` (> current epoch 3) is refused and preserved on disk.
+    // `minimum_settler_epoch: 5` (> current epoch 4) is refused and preserved on disk.
     let pending_path = fixture.home.join(".cache/brain/migrations/pending.json");
     std::fs::create_dir_all(pending_path.parent().unwrap()).unwrap();
     let pending_bytes = serde_json::to_vec_pretty(&serde_json::json!({
         "schema_version": 1,
-        "from_version": "0.122.0",
-        "to_version": "0.123.0",
-        "from_epoch": 3,
-        "required_epoch": 4,
-        "minimum_settler_epoch": 4,
+        "from_version": "0.123.0",
+        "to_version": "0.999.0",
+        "from_epoch": 4,
+        "required_epoch": 5,
+        "minimum_settler_epoch": 5,
         "target_sha256": "a".repeat(64),
         "created_at": "2026-12-19T00:00:00Z"
     }))
@@ -239,7 +238,7 @@ fn baseline_schema_five_and_minimum_settler_epoch_fence_predecessor_binary() {
     let pending_blocked = fixture.run(&["workspace", "list"]);
     assert!(
         !pending_blocked.status.success(),
-        "epoch-3 binary must refuse pending.json requiring minimum_settler_epoch=4"
+        "epoch-4 binary must refuse pending.json requiring minimum_settler_epoch=5"
     );
     assert_eq!(
         std::fs::read(&pending_path).unwrap(),

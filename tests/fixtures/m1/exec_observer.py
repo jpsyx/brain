@@ -272,7 +272,7 @@ def canonical_tool_name(tool: object, executable: object = None, realpath: objec
             continue
         cleaned = raw.strip().lower()
         base = os.path.basename(cleaned)
-        for stem in ("claude", "codex", "opencode", "pi"):
+        for stem in ("claude", "codex", "pi"):
             if base == stem or base.startswith(f"{stem}.") or base.startswith(f"{stem}-"):
                 return stem
         if "pi-coding-agent" in cleaned:
@@ -365,7 +365,7 @@ def validate_exec_provenance(
                     errors.append(
                         f"event[{idx}] positive claude {role} exec has unsupported version ({ver_str!r}; requires exact '2.1.345 (Claude Code)')"
                     )
-                elif canon_tool in ("opencode", "pi") and not _SEMVER_RE.fullmatch(ver_str):
+                elif canon_tool == "pi" and not _SEMVER_RE.fullmatch(ver_str):
                     errors.append(
                         f"event[{idx}] positive {canon_tool} {role} exec has invalid version format ({ver_str!r})"
                     )

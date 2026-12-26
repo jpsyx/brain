@@ -25,8 +25,8 @@ views** and one app-level **brain panel** (see [glossary.md](glossary.md)):
   palette or the main-view cycle.
 - **Brain panel** — an optional, interactive agent session in an embedded PTY,
   running this machine's `default_agent_frontend` (Claude unless set), or the
-  frontend named by `--claude` / `-cl`, `--codex` / `-cx`, `--open-code` /
-  `-oc`, or `--pi` / `-pi` for one run, shared by all main views. The panel
+  frontend named by `--claude` / `-cl`, `--codex` / `-cx`, or `--pi` /
+  `-pi` for one run, shared by all main views. The panel
   appears whenever at least one session is admitted and hides to full-width
   main-view geometry when zero sessions are open (including when launched with
   `--no-manual-sessions`). Main (`Brain`) renders first when admitted;
@@ -75,7 +75,7 @@ embedded frontends does not strand the scroll binding.
 
 Every live main or additional-tab session sits behind an `AgentController`.
 Keyboard, render, scroll, completion, receiver-run, and close paths call semantic
-operations on that facade; only the Claude, Codex, OpenCode, and pi adapters know their
+operations on that facade; only the Claude, Codex, and pi adapters know their
 commands, input sequences, session rules, and hooks. Whole-shell teardown
 explicitly shuts down all controllers before their transports are dropped.
 
@@ -125,7 +125,7 @@ Enter saves the trimmed unique title, Backspace edits, `Ctrl+U` clears, and Esc
 or `Ctrl+C` cancels. Blank names and ASCII case-insensitive duplicates of
 Main's `Brain` title or another open manual title remain visible with an inline
 error. Renaming updates Brain's durable tab title without changing the native
-session identity tracked by Claude, Codex, OpenCode, or pi. Neither row has a
+session identity tracked by Claude, Codex, or pi. Neither row has a
 direct shortcut annotation.
 
 Manual-session launch, persistence, and close failures appear in a red error
@@ -254,12 +254,10 @@ real pass involves judgement.)
 conversation. Only Main's first launch without a mapping searches recency,
 excluding conversations already mapped to Additional sessions. Claude requires
 a real conversation in the workspace transcript that no live process holds.
-OpenCode asks the configured command for
-`session list --format json --pure` in the selected root and resumes only a live,
-non-archived, non-deleted root session whose reported directory is that exact
-root. If a stale DB row no longer has matching frontend evidence, Brain skips
+If a stale DB row no longer has matching frontend evidence, Brain skips
 it and starts a fresh chat with a status-line explanation. Codex resumes when it
-still holds the session's rollout on disk, and starts fresh when it does not. If you type `/new` (or `/clear`) inside an agent, or press
+still holds the session's rollout on disk, pi when it still holds the session
+file, and each starts fresh when it does not. If you type `/new` (or `/clear`) inside an agent, or press
 `Ctrl+N`, the generic lifecycle bridge atomically records the new root-session
 ID and updates that Manual session's exact mapping when the frontend emits its
 start event. Brain permits one live TUI per workspace UUID:
@@ -271,15 +269,16 @@ See [integrations.md](integrations.md) and
 [data-model.md](data-model.md) for saved mappings and scoped native-session locks.
 
 Claude is selected per run with `--claude` / `-cl`; Codex with `--codex` /
-`-cx`; OpenCode with `--open-code` / `-oc`; pi with `--pi` / `-pi`. The
+`-cx`; pi with `--pi` / `-pi`. The
 selectors may appear before or
 after `tasks` and its delegated positionals, stop at `--`, and reject mixed
 frontend selection. With no selector, this machine's `default_agent_frontend`
 env value decides (`claude` when unset), so `brain env set
 default_agent_frontend=codex` makes Codex the default here without changing what
 any other machine on the workspace launches.
-The adapters use `codex_cmd`, `opencode_cmd`, `pi_cmd`, and `claude_cmd` from
-brain env.
+The adapters use `codex_cmd`, `pi_cmd`, and `claude_cmd` from brain env.
+`--open-code` and `-oc` are refused with a line saying Brain 0.123.0 removed
+OpenCode support and naming the flags that still work.
 Codex
 participates in the same frontend/workspace/actor/channel session store but
 resumes when the exact session rollout remains on disk and starts fresh when
@@ -288,7 +287,7 @@ ordinary Brain command refreshes the registry-declared lifecycle artifacts in
 all existing configured workspaces before bootstrap, so remote prompts and
 completion delivery use the same current protocol. When brain
 injects a prompt into an already-open Codex panel, it sends `Tab` as the final
-native busy-turn queue key. Claude and OpenCode receive `Enter`. pi receives
+native busy-turn queue key. Claude receives `Enter`. pi receives
 `Alt+Enter`, its follow-up queue, delivered once the agent has finished all of
 its work; pi treats that key as an ordinary submit when it is idle, so the
 common case of injecting a prompt into a waiting panel still just sends it.
@@ -316,15 +315,12 @@ Brain reports this selection as strict only when `claude_cmd` is a safely parsed
 direct Claude invocation with no conflicting Brain-owned flags; indirect or
 shell-ambiguous commands are reported as advisory. Codex receives documented
 per-call config overrides, but its inherited
-global MCP and skill sources cannot currently be proven excluded. OpenCode
-receives Brain-owned `agent.brain`, `default_agent`, selected `brain_ws_*` MCP
-entries, and a selected skill path through merged inline configuration, but
-inherited global sources also cannot be proven excluded. pi has no MCP
+global MCP and skill sources cannot currently be proven excluded. pi has no MCP
 mechanism at all, so every requested MCP is reported `unavailable` there rather
 than as guidance the agent might follow; its skill selection, by contrast, is
 the one Brain can make exact (`--no-skills` plus the rendered selection), and is
 reported `strictly-selected` when `pi_cmd` is a safely parsed direct pi
-invocation. Selected skill names are trusted guidance for the other three
+invocation. Selected skill names are trusted guidance for the other two
 frontends. `brain skills status`
 labels each requested capability as `strictly-selected`, `advisory-only`, or
 `unavailable`, rather than claiming isolation the frontend does not provide.
@@ -487,12 +483,11 @@ management and reporting commands stay outside the persistent shell.
 | `brain --no-manual-sessions` | Start the persistent shell for one run without opening saved manual sessions (full-width main view; skills, triage, and enabled receivers remain eligible, and `Ctrl+M` / **Reopen Main** / **Restore manual sessions** can open sessions on demand). Also accepted on delegated `brain tasks` TUI invocations; rejected on non-TUI utility commands and `--no-tui`. |
 | `brain --claude` / `brain -cl` | Open the same shell with Claude in the brain panel, whatever this machine's `default_agent_frontend` says. |
 | `brain --codex` / `brain -cx` | Open the same shell with Codex in the brain panel. |
-| `brain --open-code` / `brain -oc` | Select the OpenCode brain-panel adapter. Brain launches OpenCode in the selected workspace, passes the initial prompt separately, tracks the OpenCode session ID, and delivers completion through the shared controller lifecycle. Selecting two frontends exits with `🔴 Choose one agent frontend: --claude, --codex, --open-code, or --pi.` |
-| `brain --pi` / `brain -pi` | Select the pi brain-panel adapter. Brain launches pi in the selected workspace with the session id it chose, its own lifecycle extension, and Brain's rendered skills, and delivers completion through the shared controller lifecycle. |
-| `brain env set default_agent_frontend=<claude\|codex\|opencode\|pi>` | Choose which frontend the brain panel launches on **this machine** when no selector flag is passed. Machine-local, so each machine on a workspace can differ. |
+| `brain --pi` / `brain -pi` | Select the pi brain-panel adapter. Brain launches pi in the selected workspace with the session id it chose, its own lifecycle extension, and Brain's rendered skills, and delivers completion through the shared controller lifecycle. Selecting two frontends exits with `🔴 Choose one agent frontend: --claude, --codex, or --pi.` |
+| `brain env set default_agent_frontend=<claude\|codex\|pi>` | Choose which frontend the brain panel launches on **this machine** when no selector flag is passed. Machine-local, so each machine on a workspace can differ. |
 | `brain env set default_tui_view=<tasks\|brain_dir\|brain_llm>` | Choose this machine's TUI startup target. The setting is machine-global across its registered workspaces and never syncs to another machine. |
 | `brain --workspace <workspace>` / `brain -w <workspace>` | Select a workspace by canonical name or alias before an ordinary command runs. Omitting it selects the machine default. The option may appear before or after a subcommand or delegated task positional. `--workspace=<workspace>` is equivalent; `--` ends option extraction. |
-| `brain tasks [view/date/query] [flags]` | Open the shell on the given tasks view/selector/search. When no explicit view, selector, or search is given, startup still resolves through `startup_destination` (opening the brain directory when `default_tui_view=brain_dir` or when the task store is empty). `--no-manual-sessions` and `--claude` / `-cl`, `--codex` / `-cx`, `--open-code` / `-oc`, or `--pi` / `-pi` may be passed before or after `tasks` and its delegated positionals. `--` stops selector extraction. |
+| `brain tasks [view/date/query] [flags]` | Open the shell on the given tasks view/selector/search. When no explicit view, selector, or search is given, startup still resolves through `startup_destination` (opening the brain directory when `default_tui_view=brain_dir` or when the task store is empty). `--no-manual-sessions` and `--claude` / `-cl`, `--codex` / `-cx`, or `--pi` / `-pi` may be passed before or after `tasks` and its delegated positionals. `--` stops selector extraction. |
 | `brain tasks --no-tui …` | Print the resolved task list as plain text (no TUI). |
 | `brain tasks complete <id>` | Mark a task or habit complete natively, no TUI. Also re-syncs the day's agenda markdown the completion just invalidated (see [Keeping the day's agenda in sync](#keeping-the-days-agenda-in-sync)). |
 | `brain tasks sync-agenda [<id>] [--action done\|defer\|touch] [--date YYYY-MM-DD]` | Re-sync the day's agenda after any task/habit mutation, without mutating anything itself. This is the one implementation of that sync; native completion runs the same code in-process and the bundled `/todo` mutator scripts shell out to it. Omitting the id refreshes only the CSV-derived snapshot sections; `--action` defaults to `touch`, which never edits the plan. |
@@ -538,14 +533,14 @@ management and reporting commands stay outside the persistent shell.
 | `brain check` | Read-only preview of what a `brain sync` would publish, delete and apply, from the sync ledger's index. It contacts no remote. See [`brain check`](#brain-check). |
 | `brain reindex [--projects\|--resources\|--tasks]` | Rebuild the derived lookup CSVs (`projects-lookup.csv`, `zotero-lookup.csv`) from the canonical `.METADATA.json` + `notes.md`, and re-apply the task/habit automation rules. Bare `brain reindex` does all three; the flags narrow it. This is the `/organize reindex` and `/todo reindex` operation (see below). |
 | `brain persona [show\|list\|get\|set\|edit]` | Read or change one workspace member's persona (identity + tag styles), keyed by portable user ID. Bare `brain persona` runs onboarding when the person at this machine has nothing set, else shows their current values (see below). `brain personalize` is a hidden alias. |
-| `brain skills sync [--root <dir>]` | Render + install bundled skills into the selected brain root's `.agents/skills`, then link them into that root's `.claude/skills`, `.codex/skills`, and `.opencode/skills`, and prune skills brain rendered before but no longer produces. `--root` selects a sandbox workspace (see below). |
+| `brain skills sync [--root <dir>]` | Render + install bundled skills into the selected brain root's `.agents/skills`, then link them into that root's `.claude/skills` and `.codex/skills`, and prune skills brain rendered before but no longer produces. `--root` selects a sandbox workspace (see below). |
 | `brain skills sync --all-workspaces [--json]` | Repair every registered root independently, including when the default root is unavailable. JSON is one aggregate document; unavailable roots remain pending. |
 | `brain logs [FILE] [--copy]` | Open the selected run log in the system text editor, or copy up to its latest 2,000 lines / 256 KiB. Bare `brain logs` on a terminal opens the interactive log browser; without a terminal it prints a usage hint. Backwards-compatible: an explicit FILE never exports the new invocation's own log. |
 | `brain logs path [-w <ws>] [--role <role>] [--all] [--copy] [--json]` | Print the exact log path a live session is writing (PID-verified `active-logs.json` / `server/active-log.json` / `sync-v2/active-log.json`), or the newest finished log when nothing is live. `--all` prints every session file (rotated segments and related server/runner logs); `--copy` also copies the current path. Stdout carries only paths or JSON. |
 | `brain logs list [QUERY...] [-w <ws>] [--role <role>] [--days <n>] [--limit <n>] [--json]` (alias `ls`) | List retained logs under `~/.cache/brain/logs/`, newest first (date, time range, role, workspace, size, path). QUERY words filter by date, time range, role, workspace, filename, or PID. Unfiltered on a terminal it opens the interactive browser; filtered, piped, or `--json` prints a table or JSON and exits 1 on no matches. |
 | `brain logs search [QUERY...] [same flags as list]` | Same engine, filters, table, `--json` output, and exit codes as `list`. Bare `search` on a terminal opens the interactive browser with its live filter input already focused. |
 | `brain logs open <FILE> [--copy]` | Explicit form of `brain logs <FILE> [--copy]`: open FILE in the system text editor, or copy its latest 2,000 lines / 256 KiB. |
-| `brain skills status` | Show each selected workspace capability's requested state, machine availability, and separate Claude/Codex/OpenCode/pi enforcement level without printing connection material or credentials. |
+| `brain skills status` | Show each selected workspace capability's requested state, machine availability, and separate Claude/Codex/pi enforcement level without printing connection material or credentials. |
 
 After a Brain version update, the first ordinary invocation migrates the core
 skills into every registered workspace, even when legacy global skill copies
@@ -767,8 +762,7 @@ Reads and writes your **machine-local** brain env inside the selected workspace
 record in the schema-v2 registry (`$XDG_CONFIG_HOME/brain/env.json`, falling
 back to `~/.config/brain/env.json`). These are values that would be *wrong* if
 copied to another machine: `markdown_to_pdf_path` (a machine-specific binary path, auto-discovered and
-self-healing, and **machine-global**: stored once for the machine rather than per workspace), `claude_cmd`/`codex_cmd` (this machine's functional agent launch commands),
-`opencode_cmd` (the machine-local OpenCode launch command),
+self-healing, and **machine-global**: stored once for the machine rather than per workspace), `claude_cmd`/`codex_cmd`/`pi_cmd` (this machine's functional agent launch commands),
 `default_agent_frontend` (which frontend this machine opens by default),
 `default_tui_view` (the machine-global TUI startup target), and the
 Backblaze `sync` block (written by `brain sync setup`, below — see
@@ -937,8 +931,8 @@ delegated task values.
   `__pycache__/**` at any depth, `*.pyc`, plus
   `.opencode/{package.json,package-lock.json,bun.lock,.gitignore}`)
   are excluded from sync and never trigger the change-watcher. Every machine
-  rebuilds them for itself. Brain's `.brain/hooks/opencode_brain_plugin.js` bridge (loaded explicitly via RFC 8089 `file://` URI; pre-`0.121.0` `.opencode/plugins/brain.js` is retired on upgrade) is still
-  synced.
+  rebuilds them for itself. The `.opencode` names stay excluded for workspaces
+  that still use OpenCode on their own.
 - A sync whose remote is missing `tasks/SCHEMA.json` **publishes it** rather than
   refusing, provided the remote's task CSVs hold no legacy rows. Remote CSVs that
   genuinely predate the current schema still refuse, naming
@@ -999,7 +993,7 @@ prompt.
 Every public command except help and version runs automatic machine migrations
 before workspace bootstrap. On upgrade Brain removes superseded global
 lifecycle hooks and installs or repairs the workspace-local Claude, Codex, and
-OpenCode lifecycle artifacts in every existing configured workspace. Matching
+pi lifecycle artifacts in every existing configured workspace. Matching
 versions reconcile the same target state, so a deleted managed hook comes back
 on the next command. Direct Claude and Codex sessions short-circuit Brain-owned
 project hooks before Python starts because they lack Brain's launch environment.
@@ -1063,13 +1057,13 @@ trusted config. `workspace_only` adds advisory system/developer instructions,
 selected-root cwd, and a filtered child environment. The PTY evaluates the
 configured frontend command without loading login or interactive shell
 profiles, so those profiles cannot restore filtered variables. An initial
-prompt uses the adapter's protected prompt argument (an option terminator for
-Claude/Codex and one quoted `--prompt` value for OpenCode), so option-looking
+prompt uses the adapter's protected prompt argument (after an option
+terminator), so option-looking
 user or inbound text stays prompt data. `workspace_only` is advisory prompt
 enforcement plus best-effort capability filtering, easy to bypass, and not
 tenant isolation. It reduces accidents and naive leakage among trusted users.
 Real adversarial or sensitive isolation requires an external OS, VM, machine,
-or container boundary. Claude, Codex, OpenCode, and pi continue to use the
+or container boundary. Claude, Codex, and pi continue to use the
 user's shared frontend login; selecting a workspace does not create another
 identity.
 A pure literal-path check can warn about obvious absolute or `~/` paths outside
@@ -1391,10 +1385,8 @@ Generated skills stay on their own machine. Sync excludes the workspace-root `.a
 **Doctor.** `brain tasks doctor` prints one themed report for the selected
 workspace. It validates the UUID-scoped session DB and every registry-declared
 lifecycle artifact independently. Hook events must contain the current
-session-start and session-stop bridge commands; bridge and plugin files must
-exactly match Brain's bundled bytes. OpenCode compatibility additionally checks
-the configured command's version, required TUI flags, JSON session listing,
-generated capability schema, and plugin load in disposable HOME/XDG roots.
+session-start and session-stop bridge commands; bridge and extension files must
+exactly match Brain's bundled bytes.
 Claude compatibility checks both the `2.1.196` `prompt_id` observation floor
 (required by receiver progress observation) and the exact characterized
 `2.1.345 (Claude Code)` build required for private-profile isolation, accepting
@@ -1482,8 +1474,8 @@ Manages the **bundled brain skills**: the skills that ship with brain and are
 scoped to the selected brain root.
 
 - `brain skills sync` — render each bundled skill into
-  `<brain-root>/.agents/skills/<name>`, then link the project-local Claude,
-  Codex, and OpenCode skill directories to it. Idempotent; re-run any time.
+  `<brain-root>/.agents/skills/<name>`, then link the project-local Claude
+  and Codex skill directories to it. Idempotent; re-run any time.
 - `brain skills sync --root <dir>` — install everything under the selected
   **sandbox** root. Used for testing so a run never disturbs another workspace
   or any global frontend registry.
@@ -1756,7 +1748,7 @@ Inbound messages never take over, focus, type into, submit through, or wait on
 the interactive main panel. The one recurring TUI tick keeps at most one live
 receiver run for the workspace process, launches it in a background tab with a
 dedicated `AgentController` and PTY, and leaves later arrivals durable and
-unclaimed. Claude, Codex, OpenCode, and pi use the same launch, lifecycle,
+unclaimed. Claude, Codex, and pi use the same launch, lifecycle,
 completion, and shutdown facade. Fresh and native-resume prompts are passed in
 the isolated controller's initial launch request, never as interactive input to
 that controller or the selected main-panel controller. Background receiver
@@ -1778,11 +1770,11 @@ atomically and advances its revision once. After exact progressing evidence,
 each distinct later tool event can advance the same revision stream with a
 content-free progress pulse while retaining the first progressing timestamp.
 Pulse-only reads cross the same `AgentController` facade and exact state
-transaction for Claude, Codex, OpenCode, and pi; unrelated turns, children, prior
+transaction for Claude, Codex, and pi; unrelated turns, children, prior
 sessions, wrong scope, duplicate events, and reordered timestamps cannot renew
 the job. Claude binds each pulse to the accepted `prompt_id`, Codex binds it to
-the accepted `turn_id`, and OpenCode requires the tool callback's assistant
-message to name the accepted root user message as its exact parent. A later
+the accepted `turn_id`, and pi's extension mints one turn id per accepted prompt
+and repeats it for that turn's tools. A later
 non-marker root prompt revokes eligibility in all three integrations. The same
 state transaction requires
 that exact session tuple to remain locked and registered to the conversation;
@@ -2140,7 +2132,7 @@ If that workspace has a live sync, or this message is next and requires a freshn
 currently re-syncing all documents first before I can process requests, I will
 let you know once I can work on your message.” Once the frontend records exact
 acceptance, Brain sends “Started working on your request.” Launching a process
-alone does not count. This works for Claude, Codex, OpenCode, and pi; `/new` and
+alone does not count. This works for Claude, Codex, and pi; `/new` and
 `/restart` retain their control responses without an agent-start notice.
 
 On a workspace bound to sync protocol 2 the receipt is always “Received. The
@@ -2151,7 +2143,7 @@ On a protocol 1 workspace, receiver dispatch also applies the two-hour freshness
 gate described above (under protocol 2, one remote check bounded at three
 seconds). The HTTP acknowledgement remains immediate,
 but stale local state is pulled before the queued message reaches the selected
-Claude, Codex, OpenCode, or pi frontend. Task-capture language is passed with an
+Claude, Codex, or pi frontend. Task-capture language is passed with an
 explicit instruction to create the task rather than perform it, unless the
 sender asks for immediate execution. After a verified response completes,
 Brain starts a push before delivering the reply.

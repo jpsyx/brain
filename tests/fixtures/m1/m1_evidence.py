@@ -116,7 +116,7 @@ def validate_m1_row(
         m1_parts = case_key.split(":")
         m1_frontend = (
             m1_parts[1]
-            if len(m1_parts) > 1 and m1_parts[1] in ("claude", "codex", "opencode", "pi")
+            if len(m1_parts) > 1 and m1_parts[1] in ("claude", "codex", "pi")
             else None
         )
         errors.extend(

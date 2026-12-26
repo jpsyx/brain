@@ -174,7 +174,7 @@ fn skill_session_launch_environment_is_untracked_for_every_frontend() {
     for (agent, expected_kind) in [
         (AgentKind::Claude, "claude"),
         (AgentKind::Codex, "codex"),
-        (AgentKind::OpenCode, "opencode"),
+        (AgentKind::Pi, "pi"),
     ] {
         let env = env_for_skill_session(
             &workspace(),
@@ -248,7 +248,7 @@ fn completion_hook_keeps_job_identity_and_actor_context_for_each_frontend() {
     let cases = [
         ("session_id", "claude-session-9", "claude"),
         ("thread_id", "codex-thread-9", "codex"),
-        ("session_id", "opencode-session-9", "opencode"),
+        ("session_id", "pi-session-9", "pi"),
     ];
 
     for (field, session_id, frontend) in cases {
@@ -350,7 +350,7 @@ fn tui_and_receiver_callers_use_only_semantic_agent_operations() {
     for adapter_detail in [
         "ClaudeFrontend",
         "CodexFrontend",
-        "OpenCodeFrontend",
+        "PiFrontend",
         "InputSequence",
         "--session-id",
         "--session",

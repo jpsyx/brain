@@ -135,11 +135,10 @@ fn excludes_task_schema_metadata_for_schema_last_publication() {
     }
 }
 
-/// OpenCode installs its plugin's dependencies into the workspace it runs
-/// in, which put 3.2k files and 45 MiB of `node_modules` on one remote and
-/// over half the object count on another. They are machine-local build
-/// artifacts — OpenCode's own `.opencode/.gitignore` says exactly that — and
-/// every machine rebuilds them for itself.
+/// OpenCode, which Brain supported until 0.123.0, installs its plugin's
+/// dependencies into the workspace it runs in. That put 3.2k files and 45 MiB
+/// of `node_modules` on one remote and over half the object count on another.
+/// They are machine-local build artifacts, and a workspace can still hold them.
 #[test]
 fn excludes_machine_local_agent_build_artifacts() {
     for argv in [args(Direction::Both), push_args(&cfg(), "/root", "BRAIN:b")] {
@@ -161,9 +160,9 @@ fn excludes_machine_local_agent_build_artifacts() {
     }
 }
 
-/// The bridge Brain installs is content every machine needs, not an artifact.
+/// A plugin someone keeps in a workspace is content, not a build artifact.
 #[test]
-fn the_brain_opencode_plugin_itself_is_never_excluded() {
+fn plugin_directories_are_never_excluded() {
     for argv in [args(Direction::Both), push_args(&cfg(), "/root", "BRAIN:b")] {
         assert!(
             !argv

@@ -30,7 +30,6 @@ script_dir="$( cd "$( dirname "${BASH_SOURCE[0]}" )" && pwd )"
 repo_session="${script_dir}/agent_session_start_hook.py"
 repo_stop="${script_dir}/agent_session_stop_hook.py"
 repo_observation="${script_dir}/receiver_observation_bridge.py"
-repo_opencode_plugin="${script_dir}/opencode_brain_plugin.js"
 
 if [[ $# -gt 1 ]]; then
   echo "usage: $0 [brain-root]" >&2
@@ -78,7 +77,7 @@ if ! command -v python3 >/dev/null 2>&1; then
   echo "install_hook.sh: python3 is required" >&2
   exit 1
 fi
-for f in "$repo_session" "$repo_stop" "$repo_observation" "$repo_opencode_plugin"; do
+for f in "$repo_session" "$repo_stop" "$repo_observation"; do
   [[ -f "$f" ]] || { echo "install_hook.sh: hook script missing at $f" >&2; exit 1; }
 done
 
@@ -139,9 +138,6 @@ install_static_file "$repo_session" "$hook_dir/agent_session_start_hook.py" 0755
 install_static_file "$repo_stop" "$hook_dir/agent_session_stop_hook.py" 0755
 install_static_file "$repo_observation" "$hook_dir/receiver_observation_bridge.py" 0755
 
-opencode_plugin_dir="${selected_root}/.opencode/plugins"
-install_static_file "$repo_opencode_plugin" "$opencode_plugin_dir/brain.js" 0644
-
 install_hook_settings() {
   local target_path="$1"
   local session_command="$2"
@@ -184,6 +180,5 @@ install_hook_settings "$codex_settings_path" "$codex_sess_cmd" "$codex_stop_cmd"
   "$codex_legacy_sess_cmd" "$codex_legacy_sess_alias_cmd" "$codex_legacy_stop_cmd" "$codex_legacy_stop_alias_cmd"
 
 echo "install_hook.sh: hooks installed (root-anchored) → $hook_dir"
-echo "OpenCode plugin: $opencode_plugin_dir/brain.js"
 echo "settings: $settings_path"
 echo "Codex settings: $codex_settings_path"

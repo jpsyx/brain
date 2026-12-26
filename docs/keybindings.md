@@ -2,9 +2,8 @@
 
 The merged `brain` shell has **three main views** (tasks, brain-directory
 search, and logs) and one app-level **brain panel** (the selected
-agent PTY: Claude by default, Codex with `--codex` / `-cx`, OpenCode with
-`--open-code` / `-oc`, or pi with `--pi` / `-pi`). The selected frontend owns
-its PTY input translation.
+agent PTY: Claude by default, Codex with `--codex` / `-cx`, or pi with `--pi` /
+`-pi`). The selected frontend owns its PTY input translation.
 See [glossary.md](glossary.md) for the vocabulary. Startup follows
 `default_tui_view` (the **tasks view** by default, or **brain directory** when
 the task store is empty); the optional **brain panel** opens when startup
@@ -75,7 +74,7 @@ main view* is shown.
 
 Main's saved resume candidate must retain its frontend evidence: Claude checks
 its transcript and live claims, Codex checks its exact on-disk rollout, and
-OpenCode checks the selected workspace's live root session. Missing evidence
+pi checks its exact session file. Missing evidence
 starts fresh under the same Manual identity, without selecting another recent
 conversation.
 

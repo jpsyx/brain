@@ -94,84 +94,98 @@ fn up_up_down_down_is_idempotent_and_preserves_unrelated_settings() {
     seed_baseline_workspace(&ws);
     register_workspaces(&home, &[("ws", &ws)]);
 
-    up(&home).expect("first up");
-    assert!(ws.join(".brain/hooks/opencode_brain_plugin.js").exists());
-    assert!(!ws.join(".opencode/plugins/brain.js").exists());
-    let claude_up = std::fs::read_to_string(ws.join(".claude/settings.json")).unwrap();
-    assert!(claude_up.contains("BRAIN_LIFECYCLE_DIR"));
-    assert!(claude_up.contains("\"theme\": \"dark\""));
+    for _ in 0..2 {
+        up(&home).expect("up");
+        assert_eq!(
+            std::fs::read(ws.join(".brain/hooks/pi_brain_extension.ts")).unwrap(),
+            include_bytes!("../../../scripts/pi_brain_extension.ts")
+        );
+        assert!(
+            !ws.join(".brain/hooks/opencode_brain_plugin.js").exists(),
+            "OpenCode support is gone, so `up` must not install its plugin"
+        );
+        assert!(
+            ws.join(".opencode/plugins/brain.js").exists(),
+            "the OpenCode removal migration owns the released plugin"
+        );
+        let claude_up = std::fs::read_to_string(ws.join(".claude/settings.json")).unwrap();
+        assert!(claude_up.contains("BRAIN_LIFECYCLE_DIR"));
+        assert!(claude_up.contains("\"theme\": \"dark\""));
+    }
 
-    // Second up is idempotent.
-    up(&home).expect("second up");
-    assert!(ws.join(".brain/hooks/opencode_brain_plugin.js").exists());
-    assert!(!ws.join(".opencode/plugins/brain.js").exists());
-
-    // First down restores baseline and removes new plugin.
-    down(&home).expect("first down");
-    assert!(ws.join(".opencode/plugins/brain.js").exists());
-    assert!(!ws.join(".brain/hooks/opencode_brain_plugin.js").exists());
-    let claude_down = std::fs::read_to_string(ws.join(".claude/settings.json")).unwrap();
-    assert!(!claude_down.contains("BRAIN_LIFECYCLE_DIR"));
-    assert!(claude_down.contains("\"theme\": \"dark\""));
-
-    // Second down is idempotent.
-    down(&home).expect("second down");
-    assert!(ws.join(".opencode/plugins/brain.js").exists());
-    assert!(!ws.join(".brain/hooks/opencode_brain_plugin.js").exists());
+    for _ in 0..2 {
+        down(&home).expect("down");
+        assert!(ws.join(".opencode/plugins/brain.js").exists());
+        assert!(!ws.join(".brain/hooks/opencode_brain_plugin.js").exists());
+        let claude_down = std::fs::read_to_string(ws.join(".claude/settings.json")).unwrap();
+        assert!(!claude_down.contains("BRAIN_LIFECYCLE_DIR"));
+        assert!(claude_down.contains("\"theme\": \"dark\""));
+    }
 }
 
 #[test]
-fn mixed_interrupted_state_resumes_cleanly_in_both_directions() {
+fn down_resumes_cleanly_from_an_interrupted_downgrade() {
     let tmp = tempfile::tempdir().expect("tempdir");
     let home = tmp.path().join("home");
     let ws = tmp.path().join("ws");
     seed_baseline_workspace(&ws);
-    // Simulate crash halfway through `up`: BOTH old and new plugin exist.
+    register_workspaces(&home, &[("ws", &ws)]);
+    up(&home).expect("up");
+    // A crash halfway through `down` leaves both plugin locations filled.
     std::fs::write(
         ws.join(".brain/hooks/opencode_brain_plugin.js"),
-        include_bytes!("../../../scripts/opencode_brain_plugin.js"),
+        include_bytes!("../assets/v0_122_100/opencode_brain_plugin.js"),
     )
     .unwrap();
-    register_workspaces(&home, &[("ws", &ws)]);
 
-    up(&home).expect("resume up from mixed state");
-    assert!(ws.join(".brain/hooks/opencode_brain_plugin.js").exists());
-    assert!(!ws.join(".opencode/plugins/brain.js").exists());
-
-    // Simulate crash halfway through `down`: BOTH old and new plugin exist again.
-    std::fs::write(
-        ws.join(".opencode/plugins/brain.js"),
-        include_bytes!("../assets/m1/opencode_brain_plugin.js"),
-    )
-    .unwrap();
     down(&home).expect("resume down from mixed state");
+
     assert!(ws.join(".opencode/plugins/brain.js").exists());
     assert!(!ws.join(".brain/hooks/opencode_brain_plugin.js").exists());
 }
 
 #[test]
 fn edited_file_or_symlink_refuses_before_mutating_any_workspace() {
+    const STOP_HOOK: &str = ".brain/hooks/agent_session_stop_hook.py";
     let tmp = tempfile::tempdir().expect("tempdir");
     let home = tmp.path().join("home");
     let ws1 = tmp.path().join("ws1");
     let ws2 = tmp.path().join("ws2");
     seed_baseline_workspace(&ws1);
     seed_baseline_workspace(&ws2);
-    // Modify ws2's plugin so it is neither frozen baseline nor current target.
-    std::fs::write(ws2.join(".opencode/plugins/brain.js"), "// user customized\n").unwrap();
+    let untouched = std::fs::read(ws1.join(STOP_HOOK)).unwrap();
+    // ws2's hook is neither the frozen baseline nor the current target.
+    std::fs::write(ws2.join(STOP_HOOK), "# user customized\n").unwrap();
     register_workspaces(&home, &[("ws1", &ws1), ("ws2", &ws2)]);
 
     assert!(up(&home).is_err(), "modified file must refuse migration");
-    // ws1 MUST remain completely unmutated!
-    assert!(ws1.join(".opencode/plugins/brain.js").exists());
-    assert!(!ws1.join(".brain/hooks/opencode_brain_plugin.js").exists());
+    assert_eq!(std::fs::read(ws1.join(STOP_HOOK)).unwrap(), untouched);
 
-    // Symlink in ws2 also refuses without mutating ws1.
-    std::fs::remove_file(ws2.join(".opencode/plugins/brain.js")).unwrap();
-    let outside = tmp.path().join("outside.js");
-    std::fs::write(&outside, include_bytes!("../assets/m1/opencode_brain_plugin.js")).unwrap();
-    symlink(&outside, ws2.join(".opencode/plugins/brain.js")).unwrap();
+    std::fs::remove_file(ws2.join(STOP_HOOK)).unwrap();
+    let outside = tmp.path().join("outside.py");
+    std::fs::write(&outside, &untouched).unwrap();
+    symlink(&outside, ws2.join(STOP_HOOK)).unwrap();
     assert!(up(&home).is_err(), "symlinked managed file must refuse");
-    assert!(ws1.join(".opencode/plugins/brain.js").exists());
-    assert!(!ws1.join(".brain/hooks/opencode_brain_plugin.js").exists());
+    assert_eq!(std::fs::read(ws1.join(STOP_HOOK)).unwrap(), untouched);
+}
+
+#[test]
+fn an_edited_released_plugin_stops_the_downgrade_before_any_workspace_changes() {
+    let tmp = tempfile::tempdir().expect("tempdir");
+    let home = tmp.path().join("home");
+    let ws1 = tmp.path().join("ws1");
+    let ws2 = tmp.path().join("ws2");
+    seed_baseline_workspace(&ws1);
+    seed_baseline_workspace(&ws2);
+    register_workspaces(&home, &[("ws1", &ws1), ("ws2", &ws2)]);
+    std::fs::write(ws2.join(".opencode/plugins/brain.js"), "// user customized\n").unwrap();
+    up(&home).expect("`up` leaves the OpenCode plugin alone");
+    let migrated = std::fs::read(ws1.join(".claude/settings.json")).unwrap();
+
+    assert!(down(&home).is_err(), "modified plugin must refuse downgrade");
+
+    assert_eq!(
+        std::fs::read(ws1.join(".claude/settings.json")).unwrap(),
+        migrated
+    );
 }

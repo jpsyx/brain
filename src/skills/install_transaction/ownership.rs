@@ -164,7 +164,7 @@ pub(super) fn plan(
         }
         entry.after = after;
         entries.push(entry);
-        for frontend in [".claude", ".codex", ".opencode"] {
+        for frontend in [".claude", ".codex"] {
             let live = format!("{frontend}/skills/{name}");
             snapshot::check_parent(&identity.root, &live)?;
             let mut entry = Entry::new(live, &identity.root)?;
@@ -195,7 +195,7 @@ pub(super) fn plan(
         let skill = format!(".agents/skills/{name}/SKILL.md");
         let evidence = snapshot::read(&identity.root.join(skill))?;
         users.insert(name.clone(), evidence);
-        for frontend in [".claude", ".codex", ".opencode"] {
+        for frontend in [".claude", ".codex"] {
             let live = format!("{frontend}/skills/{name}");
             snapshot::check_parent(&identity.root, &live)?;
             let mut entry = Entry::new(live, &identity.root)?;

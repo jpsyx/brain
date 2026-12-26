@@ -64,7 +64,7 @@ impl Journal {
             return Ok(Vec::new());
         }
         let conn = Connection::open_with_flags(
-            immutable_uri(path),
+            crate::sqlite_snapshot::immutable_uri(path),
             rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY
                 | rusqlite::OpenFlags::SQLITE_OPEN_NO_MUTEX
                 | rusqlite::OpenFlags::SQLITE_OPEN_URI,
@@ -204,20 +204,6 @@ impl Journal {
         }
         Ok(runs)
     }
-}
-
-fn immutable_uri(path: &Path) -> String {
-    let mut uri = String::from("file:");
-    for byte in path.as_os_str().as_encoded_bytes() {
-        if byte.is_ascii_alphanumeric() || matches!(byte, b'/' | b'-' | b'_' | b'.' | b'~') {
-            uri.push(char::from(*byte));
-        } else {
-            use std::fmt::Write as _;
-            let _ = write!(uri, "%{byte:02X}");
-        }
-    }
-    uri.push_str("?immutable=1");
-    uri
 }
 
 #[cfg(test)]

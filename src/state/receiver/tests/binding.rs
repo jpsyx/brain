@@ -5,7 +5,7 @@ fn native_binding_replacement_requires_the_exact_instance_actual_session_and_pre
 
     for frontend in [
         crate::agent::AgentKind::Codex,
-        crate::agent::AgentKind::OpenCode,
+        crate::agent::AgentKind::Pi,
     ] {
         let db = Db::open_in_memory().expect("receiver state");
         let identity =
@@ -215,7 +215,7 @@ fn native_binding_replacement_cannot_cross_same_actor_channel_conversations() {
         .accept_receiver_job(&second_job, &second_identity)
         .expect("accept second conversation");
     let scope = SessionScope::new(
-        crate::agent::AgentKind::OpenCode,
+        crate::agent::AgentKind::Pi,
         receiver_workspace_id(),
         first_job.actor,
     );

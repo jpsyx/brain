@@ -116,7 +116,7 @@ fn expired_claim_after_availability_probe_stops_before_registration() {
 fn expired_claim_after_resume_validation_stops_before_session_registration() {
     let temporary = tempfile::tempdir().expect("temporary directory");
     let cli = Cli::parse_from(["tasks"]);
-    let mut app = test_app(&temporary, &cli, AgentKind::OpenCode);
+    let mut app = test_app(&temporary, &cli, AgentKind::Pi);
     app.receiver.record_intent(true);
     let clock = ReceiverClock::new();
     app.services
@@ -134,6 +134,7 @@ fn expired_claim_after_resume_validation_stops_before_session_registration() {
         ReceiverJobState::AnswerReady
     );
 
+    let _pi = PiSession::create(&temporary, "session-1");
     let second = accept_email_job_in_thread(&app, &db, "slow-resume", "second message", 200);
     let second_transport = TransportRecording::default();
     app.brain
@@ -240,7 +241,7 @@ fn expired_claim_after_successful_registration_releases_the_exact_registration()
 fn expired_claim_during_resume_registration_failure_does_not_fall_back_fresh() {
     let temporary = tempfile::tempdir().expect("temporary directory");
     let cli = Cli::parse_from(["tasks"]);
-    let mut app = test_app(&temporary, &cli, AgentKind::OpenCode);
+    let mut app = test_app(&temporary, &cli, AgentKind::Pi);
     app.receiver.record_intent(true);
     let clock = ReceiverClock::new();
     app.services
@@ -258,6 +259,7 @@ fn expired_claim_during_resume_registration_failure_does_not_fall_back_fresh() {
         ReceiverJobState::AnswerReady
     );
 
+    let _pi = PiSession::create(&temporary, "session-1");
     let second = accept_email_job_in_thread(&app, &db, "resume-registration", "second", 200);
     rusqlite::Connection::open(app.context.state_db_path())
         .expect("registration fault connection")

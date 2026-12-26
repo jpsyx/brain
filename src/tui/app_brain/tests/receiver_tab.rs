@@ -199,7 +199,7 @@ fn receiver_controller_closes_independently_and_shell_shutdown_stops_the_rest() 
 fn interleaved_receiver_tabs_use_the_same_order_for_strip_slots_and_cycles() {
     let temporary = tempfile::tempdir().expect("temporary directory");
     let cli = Cli::parse_from(["tasks"]);
-    let mut app = test_app(&temporary, &cli, AgentKind::OpenCode);
+    let mut app = test_app(&temporary, &cli, AgentKind::Pi);
     let (main, _) = recording_controller(&app, true, "main");
     app.brain.install_main(main);
     let (first_skill_controller, _) = recording_controller(&app, true, "first skill");

@@ -27,11 +27,10 @@ impl App {
             .take_deferred_focus(&PendingLaunchTarget::Main);
         let old_handles = self.brain.projected_handles();
         let now = self.services.monotonic_now();
-        let resumed = resumed_session_id.is_some();
         self.brain
             .record_interactive_session_started(response_id, agent_session_id);
         self.brain
-            .install_main_with_readiness(controller, now, resumed, prompt_started_turn);
+            .install_main_with_readiness(controller, now, prompt_started_turn);
         self.brain.arm_main_startup(resumed_session_id, now);
         if prompt_started_turn {
             self.mark_brain_turn_started();

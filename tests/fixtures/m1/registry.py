@@ -8,15 +8,12 @@ import time
 import urllib.parse
 from dataclasses import dataclass
 
-_PLUGIN_MARKERS = ("@opencode-ai/plugin", "@opencode-ai%2fplugin", "@opencode-ai%2Fplugin")
-
 
 @dataclass(frozen=True)
 class RegistryMetrics:
     """Content-free counters and paths observed by the disposable registry."""
 
     total_requests: int
-    plugin_package_requests: int
     requested_paths: tuple[str, ...]
     elapsed_seconds: float
 
@@ -33,7 +30,6 @@ class LoopbackNpmRegistry:
         self._lock = threading.Lock()
         self._stop_event = threading.Event()
         self._paths: list[str] = []
-        self._plugin_requests = 0
 
         outer = self
 
@@ -78,12 +74,8 @@ class LoopbackNpmRegistry:
         self._thread = threading.Thread(target=self._server.serve_forever, daemon=True)
 
     def _record(self, path: str) -> None:
-        lower = path.lower()
-        is_plugin = any(marker.lower() in lower for marker in _PLUGIN_MARKERS)
         with self._lock:
             self._paths.append(path)
-            if is_plugin:
-                self._plugin_requests += 1
 
     def start(self) -> LoopbackNpmRegistry:
         self._thread.start()
@@ -99,7 +91,6 @@ class LoopbackNpmRegistry:
         with self._lock:
             return RegistryMetrics(
                 total_requests=len(self._paths),
-                plugin_package_requests=self._plugin_requests,
                 requested_paths=tuple(self._paths),
                 elapsed_seconds=time.monotonic() - self._start,
             )

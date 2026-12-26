@@ -61,7 +61,7 @@ impl WorkspaceStamp {
         Ok(())
     }
     fn open(&self) -> Result<Db> {
-        Db::open_path_with_legacy_identity(&self.path, &self.workspace_id, &self.actor_id)
+        Db::open_meta(&self.path, &self.workspace_id, &self.actor_id)
     }
     pub(crate) fn read(&self) -> Result<Option<InstallReceipt>> {
         self.open()?.skills_install_receipt()

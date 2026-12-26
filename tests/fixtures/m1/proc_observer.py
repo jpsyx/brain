@@ -160,8 +160,6 @@ def match_frontend_descendants(
             continue
         if fe == "claude" and (base == "claude" or base.startswith("claude.") or base.startswith("claude-")):
             exact.append((pid, ppid, comm_str))
-        elif fe == "opencode" and (base == "opencode" or base.startswith("opencode.") or base.startswith("opencode-")):
-            exact.append((pid, ppid, comm_str))
         elif fe == "codex":
             if base in ("codex", "codex-cli") or base.startswith("codex."):
                 exact.append((pid, ppid, comm_str))

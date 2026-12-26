@@ -67,6 +67,11 @@ impl App {
                 return;
             }
         };
+        #[cfg(test)]
+        let probed_resume = self
+            .receiver
+            .take_resume_probe_error()
+            .map_or(probed_resume, |error| Some(Err(error)));
         let claimed = probe.claimed;
         let staged_attachments = probe.staged_attachments;
         let local_attachment_paths = staged_attachments

@@ -149,9 +149,8 @@ def _handle_p01(
                     launch_ok = _read_brain_logs(home).count("manual session launch ok") >= 1
                     panel_text = snap.text()
                     starting = "Starting…" in panel_text or "Starting..." in panel_text
-                    oc_ready = frontend != "opencode" or "Ask anything" in panel_text or dt >= 5.0
-                    pre_turn_ready = frontend in ("codex", "opencode") or bool(st["ready_ids"])
-                    if st["sub"] == 0 and launch_ok and cur_side == side and not starting and oc_ready and pre_turn_ready:
+                    pre_turn_ready = frontend == "codex" or bool(st["ready_ids"])
+                    if st["sub"] == 0 and launch_ok and cur_side == side and not starting and pre_turn_ready:
                         st["observed_side"] = cur_side
                         st["sub"] = 1
                         st["t"] = now

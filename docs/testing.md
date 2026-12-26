@@ -147,7 +147,7 @@ first move is a failing test that reproduces it, *then* the fix.
   authenticated SMS routing, task script, UUID CSV merge, triage flag, access
   policy, capability resolution, and `AgentController` launch boundary. The
   only doubles are the provider request and agent transport at external
-  process edges. Claude, Codex, OpenCode, and pi produce selected-root launch specs;
+  process edges. Claude, Codex, and pi produce selected-root launch specs;
   ratatui, PTYs, and live agent providers never start. Lifecycle waits use
   bounded polling or channels, not fixed sleeps.
 - **Workspace documentation contract.** `tests/workspace_docs.rs` runs the
@@ -165,7 +165,7 @@ first move is a failing test that reproduces it, *then* the fix.
   identity plus session attribution contract, selected-root argument and
   `BRAIN_ROOT` precedence, working-directory-independent commands for every
   frontend, actor-scoped Claude,
-  Codex, and OpenCode rotation, atomic target-claim serialization, rollback and retry after
+  Codex, and pi rotation, atomic target-claim serialization, rollback and retry after
   an injected mutation failure, equal opaque IDs with conflicting immutable
   attribution, schema-v2 row preservation, and malformed/ambient no-op
   behavior. The hook-installer
@@ -183,7 +183,7 @@ first move is a failing test that reproduces it, *then* the fix.
   prevents hook refresh.
   `tests/startup_migration.rs` runs the compiled binary to prove an ordinary
   command removes only Brain-owned global lifecycle entries across Claude,
-  Codex, and OpenCode; installs all three workspace integrations into every
+  Codex, and OpenCode's old global plugin; installs all three workspace integrations into every
   existing configured root; proves every legacy workspace hook path forwards
   to the new start or stop hook for already-running frontends; self-heals a
   deleted managed hook; reconciles the receiver schema in every registered
@@ -274,7 +274,7 @@ first move is a failing test that reproduces it, *then* the fix.
   Receiver rows, and leave every per-session row without a direct-shortcut
   annotation. Manual-session modal tests route real key events through App to
   cover blank and duplicate input, editing, cancellation, captive accelerators,
-  rendering, and trimmed fresh launches for Claude, Codex, OpenCode, and pi.
+  rendering, and trimmed fresh launches for Claude, Codex, and pi.
 - **The confirmation modal** (`confirm.rs`). `handle_key` as a pure state
   machine: PDF is Yes-by-default so Enter accepts while Delete is No-by-default
   so a stray Enter cancels, toggling flips it, `y`/`n` answer directly,
@@ -319,12 +319,10 @@ first move is a failing test that reproduces it, *then* the fix.
   only one exact official Claude Code version record is accepted, doctor
   requires Claude and exact Codex (`codex-cli 0.178.0`) compatibility, the
   controller rejects incompatible Claude or Codex builds before transport work,
-  configured commands stay redacted, and OpenCode retains its existing feature
-  probe. Shared bounded-runner
+  and configured commands stay redacted. Shared bounded-runner
   characterization still covers timeout, output, wrapper, and process-group
-  behavior. OpenCode has no dedicated test files or acceptance
-  cases: they were removed ahead of dropping the frontend (BR-44). Installer and doctor tests cover idempotence, rollback, and exact
-  stale plugin/bridge detection. The standalone-installer suite also starts
+  behavior. Installer and doctor tests cover idempotence, rollback, and exact
+  stale extension/bridge detection. The standalone-installer suite also starts
   from stale mixed Codex hooks, runs repair twice, and proves canonical generic
   hooks are installed exactly once while unrelated settings survive.
 - **Portable advisory access policy.** `tests/workspace_access_policy.rs`
@@ -337,24 +335,22 @@ first move is a failing test that reproduces it, *then* the fix.
   unrestricted absence, immutable inbound separation, all actor/session/triage
   contexts, honest themed status, and the deliberately bypassable literal-path
   warning. `tests/agent_access_adapter.rs` proves Claude system-prompt, Codex
-  developer-instruction, and OpenCode Brain-agent installation, selected cwd, the explicit minimal
+  developer-instruction, and pi appended-policy installation, selected cwd, the explicit minimal
   environment, and real shell argv termination for option-looking prompts.
   App-level controller tests capture the actual fresh/resumed main-panel,
   authenticated SMS/email, and triage launch specs for all frontends, including
   exact trusted policy, cwd, separate prompt, actor, and channel. A nested-process PTY test proves unrelated inherited workspace
   secrets do not reach the child after `env_clear`; a temporary-HOME profile
   regression proves the non-profile shell cannot recreate a filtered secret.
-  Adapter environment unit tests prove only OpenCode receives ambient
-  `OPENCODE_*` variables and that Brain's merged `OPENCODE_CONFIG_CONTENT`
-  remains authoritative.
+  Adapter environment unit tests prove each frontend receives only its own
+  configuration variables from the ambient environment.
 - **Workspace capabilities.** `tests/workspace_capabilities.rs` separates
   portable logical selection from selected-record machine material, pins the
   missing-versus-empty skill defaults, normalized/invalid logical names,
   malformed transport data, unavailable credentials, and skill sources. It
   verifies Claude's owner-only strict MCP JSON and conservative direct-command
   evidence, Codex's secret-free documented per-call overrides against the
-  installed parser, OpenCode's inherited-config-preserving Brain layer and
-  secret-free generated MCP schema, collision-free stdio secret remapping, honest enforcement
+  installed parser, pi's exact skill selection and unavailable MCPs, collision-free stdio secret remapping, honest enforcement
   reports, exact symlink-free actor/root-local skill rendering without
   global-registry mutation, canonical machine-source containment, parent-link
   retarget rejection, lifecycle cleanup, safe symlink unlinking, cache-root and
@@ -380,7 +376,7 @@ first move is a failing test that reproduces it, *then* the fix.
   mutation fixture proves that unknown-method rejection. Black-box
   integration tests launch all three frontends through `AgentController` and a
   recording transport. The adapter contract table also drives identical
-  normalized observation requests through Claude, Codex, OpenCode, and pi, proving
+  normalized observation requests through Claude, Codex, and pi, proving
   ordered missed-boundary recovery, pulse-only newer revisions, and explicit
   current/prior/placeholder session rotation behavior. Focused parser tests
   cover the exact eleven fields,
@@ -394,10 +390,8 @@ first move is a failing test that reproduces it, *then* the fix.
   lifecycle order, and a nondecreasing emitted stream while allowing a newer
   progress pulse with no new phase. Producer tests also cover exact
   accepted-turn correlation for every frontend's own payload shape (Claude's
-  `prompt_id`, Codex's `thread_id`, and the `turn_id` OpenCode and pi report),
-  revocation by a later
-  non-marker root prompt, and OpenCode callbacks delivered after a newer
-  accepted message even when they belong to an older assistant parent. They
+  `prompt_id`, Codex's `thread_id`, and the `turn_id` pi reports), and
+  revocation by a later non-marker root prompt. They
   force accepted-to-progressing and progressing-to-completed wall-clock
   rollback, proving each new snapshot clamps to durable producer time and
   validates before publication. Lock-leaf, parent-directory, post-replace, and
@@ -415,7 +409,7 @@ first move is a failing test that reproduces it, *then* the fix.
   direct normalized-reader
   access, and observation-path access outside launch/controller ownership.
   Composed App tests then drive that neutral facade through Claude, Codex, and
-  OpenCode. They prove an unobserved launch remains `launched`, current-session
+  pi. They prove an unobserved launch remains `launched`, current-session
   rotation persists exact acceptance, a newer full snapshot atomically catches
   up accepted plus progressing, and a cursor rebuilt from durable accepted
   evidence sends exactly progressing then completed across the App-to-store
@@ -466,7 +460,7 @@ first move is a failing test that reproduces it, *then* the fix.
   retry. That matrix
   also proves fresh and
   rotated native sessions become the next message's exact resume target for all
-  three frontends, including Codex and OpenCode placeholder rotation, while a
+  three frontends, including Codex placeholder rotation, while a
   forced binding write failure leaves completion retryable. Deterministic cases
   cover missing, malformed,
   unrelated, equal-revision, and completion-only evidence; owner loss between
@@ -479,9 +473,9 @@ first move is a failing test that reproduces it, *then* the fix.
   The final BR-15 parity matrix ticks the App separately after reordered
   progress, exact submit, later progress, and terminal evidence for every
   frontend. Claude and Codex finish through `agent_session_stop_hook.py`;
-  OpenCode finishes through its real `session.idle` to stop-hook path. Normal,
+  pi finishes through its real `agent_settled` to stop-hook path. Normal,
   duplicate, repeated-progress, and completion-first cases preserve every first
-  boundary while advancing only the latest progress evidence. The OpenCode
+  boundary while advancing only the latest progress evidence. The pi
   harness also proves a later unrelated user turn revokes pulse eligibility.
   Replacement tests then send later progress after symlink, permissive,
   malformed, truncated, wrong-token, and ambiguous same-scope entries, proving
@@ -492,12 +486,12 @@ first move is a failing test that reproduces it, *then* the fix.
   reader, controller, App, SQLite, reconstructed cursor, saturated producer,
   and a subsequent no-newer poll without wrap or timestamp loss. Composed
   saturation regressions start from accepted and progressing snapshots, run the
-  real required-write stop path for Claude and Codex plus OpenCode's real
-  `session.idle`, and prove the unchanged maximum snapshot can still yield one
+  real required-write stop path for Claude and Codex plus pi's real
+  `agent_settled`, and prove the unchanged maximum snapshot can still yield one
   artifact-only TUI completion, exact cleanup, and no repeated delivery. The
   focused bridge contract also proves mismatched, nonterminal, malformed, and
   injected failed-write inputs remain rejected. The privacy
-  guard discovers relevant Rust, Python, JavaScript, completion, controller,
+  guard discovers relevant Rust, Python, JavaScript, TypeScript, completion, controller,
   store, migration, and fixture surfaces by both semantic markers and
   observation/receiver-completion path names, so a future module joins the audit
   before it copies an existing symbol. Across every discovered surface, its
@@ -515,7 +509,7 @@ first move is a failing test that reproduces it, *then* the fix.
   repository filenames, generic fixtures, and dotted lifecycle identifiers pass.
   Runtime prompt, body, response, sender,
   recipient, credential, local-path, and private-host canaries cross submit,
-  tool, direct stop-hook completion, OpenCode `session.idle`, Debug, error, and
+  tool, direct stop-hook completion, pi `agent_settled`, Debug, error, and
   diagnostic paths. Snapshots, logs, diagnostics, and process output contain
   none of them; token values stay redacted from Debug and diagnostics, while
   trusted artifacts retain only their intentional opaque identity fields and
@@ -570,7 +564,7 @@ first move is a failing test that reproduces it, *then* the fix.
   compaction, Main protection, foreign-key rollback, lock release without
   mapping deletion, and schema up/down preservation of native history.
   `tui::app_brain::tests::manual_session` composes real App and state-store code
-  with recording transports and an injected clock for all four frontends:
+  with recording transports and an injected clock for all three frontends:
   fresh launch, exact saved restore, first Main adoption, refusal replacement,
   early-exit guards, closable/reopenable Main with reservation, Additional close,
   shutdown persistence, workspace-based default naming, durable rename without
@@ -583,7 +577,7 @@ first move is a failing test that reproduces it, *then* the fix.
   acknowledges only the current input owner. These tests use real temporary SQLite databases;
   the external agent transport and startup clock are injected test boundaries.
   `hook_integration` runs the real lifecycle bridge against isolated databases
-  to prove exact manual mapping rotation for Claude, Codex, OpenCode, and pi,
+  to prove exact manual mapping rotation for Claude, Codex, and pi,
   rejection/rollback isolation, and compatibility without the mapping table.
   `startup_migration::manual_session` runs the real binary's installer migration
   route to prove idempotent v14 downgrade preserves native history and leaves
@@ -741,7 +735,7 @@ first move is a failing test that reproduces it, *then* the fix.
   production durable tick with an injected clock and event barriers. They prove
   that a busy main panel is untouched; equal timestamps use job-ID FIFO order;
   later arrivals stay durable and unclaimed during an active run, then launch on
-  the next tick; Claude, Codex, OpenCode, and pi each receive a new isolated
+  the next tick; Claude, Codex, and pi each receive a new isolated
   controller and PTY; and launch, close, and the next launch preserve view, tab,
   visibility, and focus. Exact-completion tests cover crossed artifacts, claim
   renewal, expiry and replacement after terminal validation, ownership loss,
@@ -808,7 +802,7 @@ first move is a failing test that reproduces it, *then* the fix.
   and that code content is delivered as written; the `plain_text/block.rs` and
   `plain_text/inline.rs` suites cover their own edge cases (fence verbatimness,
   a `#` with no space, a dash rule versus a dash bullet, unpaired spans). The app receiver tests mutate `users.json` and the machine
-  registry after queue acceptance, then prove Claude, Codex, OpenCode, and pi launch
+  registry after queue acceptance, then prove Claude, Codex, and pi launch
   through `AgentController` with the captured actor, channel, response email,
   and allowed participant recipients.
 - **Receiver admission and workspace isolation.**
@@ -1314,7 +1308,7 @@ first move is a failing test that reproduces it, *then* the fix.
   injected headless operations, and the pure
   application logic it calls (`handle_key`, `App::*`, `focus_*`,
   `panel_borders`, `key_to_bytes`, the render helpers); we don't drive a real
-  terminal or a live Claude/Codex/OpenCode/pi provider process.
+  terminal or a live Claude/Codex/pi provider process.
 - **Exhaustive Ratatui frame snapshots.** We normally assert on the `Line`s we
   build. Narrow App/render regressions additionally prove modal containment and
   cross-view failure visibility, since testing a styled line alone cannot
@@ -1324,10 +1318,9 @@ first move is a failing test that reproduces it, *then* the fix.
   (`finder_target`, `edit_shell_command`, `iterm_new_tab_applescript`,
   `build_llm_command`), not the spawn.
 - **Real agent-provider behavior.** The Rust suite executes the exact installed
-  lifecycle commands against temporary roots and SQLite databases, drives a
-  deterministic fake OpenCode process, and loads the real OpenCode plugin in a
-  fake SDK harness. It does not send a prompt to a live Claude, Codex, or
-  OpenCode provider. Provider event emission remains the frontend's documented
+  lifecycle commands against temporary roots and SQLite databases, and
+  loads the real pi extension in a fake host harness. It does not send a prompt
+  to a live Claude, Codex, or pi provider. Provider event emission remains the frontend's documented
   contract, not behavior Brain can manufacture or verify in isolation.
 - **Tautological defaults / getters.** `Bucket::Projects.label()` returns
   `"Projects"` — we keep one stability check, not a battery of getter
@@ -1399,7 +1392,7 @@ nonblocking queue publication, safe unsent-publication rollback, queue
 saturation, cancellation, lost results, fresh-App reconciliation, and
 independent next-job progress without sleeps or network.
 The final producer characterization drives each real Claude, Codex, and
-OpenCode completion producer from its exact artifact through one atomic
+pi completion producer from its exact artifact through one atomic
 transcript append and `answer-ready`, then through the same frontend-neutral
 provider reservation and acknowledgement to `done`. Worker-construction
 coverage proves an unavailable executor publishes one bounded durable attempt
@@ -1430,7 +1423,7 @@ proves no replay plus advancement of a later queued job. Retained fresh-App
 recorders directly distinguish agent launches, provider reservations, and
 provider starts from database-only state changes. A separate crash matrix drops
 the origin without orderly shutdown and repeats the reconstruction. The recovery row runs this
-reconstruction independently for Claude, Codex, OpenCode, and pi through
+reconstruction independently for Claude, Codex, and pi through
 `AgentController`, including exact native-session restoration.
 
 | Durable phase | Restart outcome and primary coverage |
@@ -1440,7 +1433,7 @@ reconstruction independently for Claude, Codex, OpenCode, and pi through
 | `launching` | The fresh App waits out durable launch ambiguity, then resumes or terminalizes explicitly without replay and advances later FIFO work. Directly covered by `receiver_durable_reconstruction_matrix`; slow-launch and shutdown-fence suites remain focused support. |
 | `launched` | The fresh App does not launch the original inbound turn, terminalizes the binding-free stale launch through durable policy, and advances later FIFO work. The retained transport recorder directly proves the absence of an original-token recovery or content replay. Directly covered by `receiver_durable_reconstruction_matrix`; process-restart suites remain focused support. |
 | `accepted`, `processing` | The fresh App launches exactly one recovery for the original token, resumes the exact native session, never includes the original inbound content in any launch, and advances later FIFO work after completion. Directly covered by `receiver_durable_reconstruction_matrix`; process-restart suites remain focused support. |
-| recovery | After direct orderly receiver and generic controller shutdown, and separately after crash-only drop, a fresh App reconstructs Claude, Codex, OpenCode, and pi recovery through `AgentController`, preserves the exact frontend and native session, completes, and advances later FIFO work. Directly covered by `receiver_durable_reconstruction_matrix` and `receiver_recovery_frontend_matrix`. |
+| recovery | After direct orderly receiver and generic controller shutdown, and separately after crash-only drop, a fresh App reconstructs Claude, Codex, and pi recovery through `AgentController`, preserves the exact frontend and native session, completes, and advances later FIFO work. Directly covered by `receiver_durable_reconstruction_matrix` and `receiver_recovery_frontend_matrix`. |
 | `cleanup-gated` response | The fresh App proves the exact cleanup owner stale, acknowledges native/artifact cleanup, promotes the durable response, and advances later FIFO work. Directly covered by `receiver_durable_reconstruction_matrix`; cleanup restart suites remain focused support. |
 | `answer-ready` | A fresh delivery worker performs exactly one provider reservation and start for the immutable response, then later FIFO work advances. Directly covered by `receiver_durable_reconstruction_matrix`; completion-answer and delivery suites remain focused support. |
 | `delivering` | The fresh App reconciles expired durable provider IO by provider policy with zero immediate provider reservations or starts, then advances later FIFO work without the old worker. Directly covered by `receiver_durable_reconstruction_matrix`; delivery-store restart tests remain focused support. |
@@ -1572,8 +1565,8 @@ nested siblings, proving every current and future split part enters the guard.
 | `tests/tui_state_aggregates_architecture.rs` | Focused-state seam: exact owner-body extraction pins private Context/Tasks/Brain/Shell/Services/Status representation and the `SyncEngineService` that groups the v2 engine, the sync routing, the pending legacy request, the binding source and its check deadline, the lease and the runner-restart memory under one `AppServices` field, including the six semantic AppServices effects, and App's exact eight-field composition. It rejects duplicate or flat App declarations across visibility forms. Outside `tui/state/`, direct or aliased representation access and single-owner App forwarding through transitively referenced transparent local bindings are forbidden; focused handlers/renderers and semantic aggregate surfaces are required. Synthetic fixtures cover alternate visibility, typed/parenthesized alias chains, lexical shadowing, dead bindings, and forwarding evasions without rejecting cross-owner mediation. |
 | `tests/tui_receiver_runtime_architecture.rs` | Receiver ownership seam: `App` owns one `ReceiverRuntime`, none of the former receiver-local fields, and no TUI module outside `tui/receiver/` accesses the representation directly. `ReceiverRuntime` retains only intent, freshness gating, transient durable-run effects, and bounded cleanup effects. `AppServices` retains the cross-feature sync effect adapter and nonblocking receiver-attachment coordinator behind semantic operations; the guard rejects those effects, workspace paths, journal/current-state reads, filesystem/process APIs, and detached sync launch from the receiver runtime. A provider-delivery scan also rejects public direct `send_sms` or `send_email` bypass APIs and requires the typed executor seam. |
 | `tests/tui_receiver_dispatch_architecture.rs` | Durable dispatch seam: an exact `cfg(test)`-aware Rust module graph defaults undeclared files to production and audits each as an orphan root while preserving declared module identities. A global symbol graph completes imports and aliases across every production source before collecting definitions, then follows exact receiver-owned call edges through neutral helpers, cross-module aliases, qualified-self UFCS, fields, and controller-return chains without same-basename guessing. Ordinary and qualified-self calls, trait implementation nodes, and method return facts canonicalize a generic aliased self type to its underlying identity while retaining the exact trait; direct and inherent methods remain distinct. Ordinary trait visibility follows exact named imports plus finite module and lexical glob exports, honors local shadowing, and refuses to guess across colliding traits. Type roles resolve modules, named imports, direct and nested public glob imports and re-exports, aliases, and generic arguments to exact production symbol identities. Function bodies add lexical frames for block imports, local type declarations and aliases, ordered variable bindings, and function/method/impl generics. Block aliases retain definition-scope targets, substitutions, defaults, and the full lifetime/type/const parameter sequence. Arguments bind by declared kind, including ambiguous bare const paths; explicit types override defaults; omitted defaults may refer to earlier parameters; omitted no-default parameters remain opaque. Generic struct fields align declaration parameters with explicit use-site types and definition-scope defaults before projection. Active alias frames combine the exact declaration with resolved supplied type facts. Finite same-alias arguments resolve before default and target recursion is guarded, while matching non-progress frames terminate self and mutual cycles. Nearest declarations shadow outer aliases, sibling blocks do not inherit one another, and local or generic types resolve before imports and globs. Sequential bindings replace same-scope predecessors only after initializer analysis; `or` patterns alone merge lexical alternatives. Tuple and tuple-struct rest suffixes map from the end, slice rest bindings retain sequence shape, and outer/ref-pattern borrowing propagates through projections. Alias, default, and export graphs terminate cycles, and unknown or ambiguous glob-owned type operations fail closed, so receiver-local same-named `AgentController`, `App`, `BrainPanelState`, and `InboundJob` types remain harmless while canonical aliased, qualified, module-globbed, and block-globbed Brain types stay guarded. Only the exact typed `ServerClient::refresh_enabled_generation` target is a control-capability boundary; every other `ServerClient` method stays receiver-reachable. The call graph rejects reachable main-panel input, selected-panel takeover, queued prompts, activity sampling, direct or method-based activity waits, Unix socket acceptance or reads before or after job decoding, and broad dead-code masking. Exact `Condvar` coordination remains allowed. Independently, a global semantic pass rejects canonical typed `InboundJob` channel or queue consumption in declared and orphan production modules while allowing unrelated channel/socket code, safe-trait peers, unrelated same-name methods, and ordinary interactive APIs. Receiver-owned declaration facts reject `JobSocket` and recursively recognize actual warm-panel authority from its `Channel`, generation, and deadline types through aliases and wrappers, without classifying unrelated lease names. Mutation fixtures cover every forbidden controller and panel operation, both direct and method timeout forms, queue and channel consumption, warm authority ownership, plus their harmless interactive, transient-effect, `Condvar`, and watchdog peers; durable controls compile in the live coordinator, and production source contains exactly one receiver-consumer tick. |
-| `state::receiver::tests` + `state::database::configuration_tests` | Durable job/conversation identity, semantic UUID token canonicalization and collision-safe bounded reconciliation with full transaction rollback, lifecycle evidence, pure recovery decisions at exact deadline boundaries, separate launch/recovery budgets, authorization-time and saturated deadline arithmetic, lifetime versus current-attempt observation evidence, non-destructive FIFO claim bundles, queued-restart claim exclusion, post-spawn replay fencing, one live workspace claim shared by ordinary and recovery paths with exact-expiry release and rejected-call preservation, globally oldest recovery gating, exact cleanup-pending acknowledgement including complete-tuple frontend/actor/channel mismatch rejection and dead-PID restart proof, ownerless recovery expiry after reopen, exact recovery-failure terminalization, automatic BR-16 notice migration into the generic outbox with cleanup independence, deterministic separate-handle writer serialization, exact-owner launch CAS, atomic claim of an already-persisted recovery plus failed-CAS preservation, exact live-session observation transactions, generic-transition rejection of progressed retry origins, bounded ordinary planning-only retry, unified terminal evidence and artifact completion, future-skew monotonicity, complete receiver-registration tuple attribution, crossed-placeholder and crossed-conversation rejection, Claude equal-ID proof versus rotated Codex/OpenCode binding, provider-first deduplication, atomic queued capacity, concurrent final-slot admission, transcript preservation, scope checks, numeric safety, foreign keys, reopen persistence, conservative mixed-provenance v9-to-v10 repair, v12 semantic-delivery repair and v12-to-v11 no-replay downgrade, v10 recovery down to v9, v9 down to v8, and receiver-specific pre-migration SQLite lock budgeting. |
-| `tui::receiver::planning_tests` + `tui::app_brain::tests::receiver_durable_attachment_prompt` + `agent::adapter_tests::contract` | Table-driven Claude/Codex/OpenCode/pi rendering from an already-authorized Fresh/Resume choice: empty transcript, UTF-8-safe newest-context truncation, complete localized path records with honest omission, composed post-staging prompt and shell-command bounds, and both fresh/resume command translations with a non-blank initial prompt. The all-frontend matrix also proves no transport input follows launch and a busy main controller remains untouched. |
+| `state::receiver::tests` + `state::database::configuration_tests` | Durable job/conversation identity, semantic UUID token canonicalization and collision-safe bounded reconciliation with full transaction rollback, lifecycle evidence, pure recovery decisions at exact deadline boundaries, separate launch/recovery budgets, authorization-time and saturated deadline arithmetic, lifetime versus current-attempt observation evidence, non-destructive FIFO claim bundles, queued-restart claim exclusion, post-spawn replay fencing, one live workspace claim shared by ordinary and recovery paths with exact-expiry release and rejected-call preservation, globally oldest recovery gating, exact cleanup-pending acknowledgement including complete-tuple frontend/actor/channel mismatch rejection and dead-PID restart proof, ownerless recovery expiry after reopen, exact recovery-failure terminalization, automatic BR-16 notice migration into the generic outbox with cleanup independence, deterministic separate-handle writer serialization, exact-owner launch CAS, atomic claim of an already-persisted recovery plus failed-CAS preservation, exact live-session observation transactions, generic-transition rejection of progressed retry origins, bounded ordinary planning-only retry, unified terminal evidence and artifact completion, future-skew monotonicity, complete receiver-registration tuple attribution, crossed-placeholder and crossed-conversation rejection, Claude equal-ID proof versus rotated Codex binding, provider-first deduplication, atomic queued capacity, concurrent final-slot admission, transcript preservation, scope checks, numeric safety, foreign keys, reopen persistence, conservative mixed-provenance v9-to-v10 repair, v12 semantic-delivery repair and v12-to-v11 no-replay downgrade, v10 recovery down to v9, v9 down to v8, and receiver-specific pre-migration SQLite lock budgeting. |
+| `tui::receiver::planning_tests` + `tui::app_brain::tests::receiver_durable_attachment_prompt` + `agent::adapter_tests::contract` | Table-driven Claude/Codex/pi rendering from an already-authorized Fresh/Resume choice: empty transcript, UTF-8-safe newest-context truncation, complete localized path records with honest omission, composed post-staging prompt and shell-command bounds, and both fresh/resume command translations with a non-blank initial prompt. The all-frontend matrix also proves no transport input follows launch and a busy main controller remains untouched. |
 | `tui::receiver::{session_tests,failure_tests}` | Unique isolated-run identities distinct from the main TUI, exact fresh/resume session ownership, explicit fallible registration cleanup with best-effort Drop fallback, main-lineage preservation, concrete shutdown diagnostics, and controller/session/durable retry rollback for planning, registration, and proved synchronous spawn failure. The retryable failure type excludes post-spawn allocation. |
 | `tests/startup_migration.rs` | Compiled ordinary-startup reconciliation plus explicit downgrade for lifecycle integrations and receiver schemas v6/v7/v8/v9/v10/v11 across every registered workspace that already has a state DB, including damaged-state repair; receiver migration alone targets existing DBs, while full current startup may create an empty managed-skill receipt DB; tests require that it invents no sessions or jobs. Help/version remain side-effect free. Adjacent 0.84.7/0.84.8 tests prove upgrade reconstructs either missing cleanup identifier only from one exact registration/session and conversation/job attribution match, preserves terminal redrive and exact acknowledgement across reopen, refuses wrong acknowledgement, and releases the exact registration and lock only after the right acknowledgement. Ambiguity, effective-session mismatch, and every unique frontend, actor, or channel mismatch for both missing halves fail closed without redrive or resource release. Downgrade makes cleanup-pending recovery non-replayable while retaining its exact tuple and locks. The adjacent 0.84.11/0.84.12 boundary owns only the finite notice lease columns. The state receiver suite separately proves v11 notice down to v10, v10 recovery down to v9, and the v9 every-state down-to-v8 old-claim round trip. |
 | `tests/startup_migration/manual_session.rs` | Real installer dispatch for v14 upgrade, current-version table/index repair, byte-identical healthy-state reconciliation, idempotent v14-to-v13 downgrade, preserved native history and receiver v13 DDL, composition with the receiver v13-to-v12 chain, and receipt-created peer DBs without manual/native sessions. |
@@ -1584,7 +1577,7 @@ nested siblings, proving every current and future split part enters the guard.
 | `tests/config_portable_identity.rs` + `settings::portable::tests` + `settings::vars::tests` | The three config variables the portable roster answers. End-to-end: a real `brain receiver setup` (which writes only `users.json`) makes `config list`/`config get` report the phone and email it authorized rather than `(unset)`, the table names `users.json` and `brain user`, an unconfigured workspace still reads `(unset)`, and `config set` on one of the three is refused with the commands that work. Pure tests cover roster collection (inbound-allowed only, deduped, roster order), blank/absent response addresses, the roster outranking a stale legacy value, a legacy value still answering an empty roster, an unreadable roster never hiding the rest of the table, and the refusal landing before any write. |
 | `tests/root_creation.rs` | First-use workspace setup: a workspace registered on another machine has its root created, its manifest written from the registry UUID **when no sync is configured** (a configured remote's manifest is adopted instead — see `sync::identity::adopt`), and `capture/` + PARA + task/habit CSVs + counters seeded; a root under a *missing parent* is reported rather than invented; re-running rewrites nothing and leaves user content alone. The pure halves (`root_setup`, `startup_sync_direction`, `performs_setup_sync`) are unit-tested in `workspace::initialize`. |
 | `tests/persona_cli.rs` + `personalization::{personas,store,command,onboarding}::tests` | Compiled-binary per-user personas: writing one member never disturbs another, `show`/`get`/`list` address the right person and mark the local one, a member with no entry still appears as `(unset)`, an unknown user ID is rejected by name, a schema-1 file migrates onto the reading machine's local user and rewrites keyed, and a headless command reports a missing persona on stderr without failing or skipping its own work. The pure halves (keyed parse/migration, roster block, prompt gate, notice wording) are unit tests. |
-| `tests/env_cli.rs` + `env::breakdown::tests` + `env::render::tests` | Recursive dotted get/set, secret-free confirmations, `default_agent_frontend` canonicalization (`Open-Code` → `opencode`) plus rejection of an unknown frontend without disturbing the stored value, and the `brain env` breakdown: machine-global rows are exactly the non-`workspaces` top-level keys, every registered workspace gets a block resolved against its own root (never a peer's value or default), an undeclared global still lists, a non-selected workspace's secret renders `(set)`, and the pure renderer's section order, default/selected labels, shared name column, `(unset)`/`(empty)` states, and legend footnote. |
+| `tests/env_cli.rs` + `env::breakdown::tests` + `env::render::tests` | Recursive dotted get/set, secret-free confirmations, rejection of an unknown `default_agent_frontend` without disturbing the stored value, the reason given for `opencode_cmd` and an OpenCode default, and the `brain env` breakdown: machine-global rows are exactly the non-`workspaces` top-level keys, every registered workspace gets a block resolved against its own root (never a peer's value or default), an undeclared global still lists, a non-selected workspace's secret renders `(set)`, and the pure renderer's section order, default/selected labels, shared name column, `(unset)`/`(empty)` states, and legend footnote. |
 | `tests/workspace_cli.rs` | Compiled-binary workspace registry behavior with isolated `HOME`, `XDG_CONFIG_HOME`, current directory, and roots: manifest-aware create/attach, persistence failures, record-preserving mutations, selector/validation errors, deterministic `NO_COLOR` list output, and non-destructive removal. `workspace list` reports feature health for every registered workspace, `-w` narrows it to one, and a workspace still needing setup renders a note instead of failing the listing. |
 | `tests/workspace_readiness.rs` | Exhaustive bootstrap policy, strict manifest validation, interactive/headless readiness, repair, and first-create-to-next-command flow. |
 | `tests/workspace_requirements.rs` + `tests/workspace_requirements/` | Central required/optional matrix, fail-closed malformed sync/receiver fields, portable receiver mappings, advisory capability health, redaction, exact selected-record isolation, and focused shared fixtures. |
@@ -1595,6 +1588,7 @@ nested siblings, proving every current and future split part enters the guard.
 | `tests/pi_extension.rs` + `tests/fixtures/pi/extension_harness.js` | The real pi bridge under Bun/Node with a stand-in ExtensionAPI: registered events, `session_start` reason as bridge source, an ephemeral session with no id, last-assistant selection, error and abort suppression, settle-once publication, marker-only receiver authority with a minted turn id bounding its tool events, stdin-only payloads with a minimal environment, a clean no-op without `BRAIN_ROOT`, and one artifact through the real Python bridges and state database. |
 | `agent::pi::probe` tests + `tests/fixtures/pi/fake_pi.sh` | A stand-in `pi` answering the three read-only probe questions, so no test depends on the developer's own pi install, configuration, or provider credentials: version floor (below, exactly at, newer, pre-release, and output from some other program), a `--help` listing missing one flag Brain appends, an unreadable model catalog, an empty one, and a healthy install. `agent::pi::sessions` tests cover pi's working-directory encoding, both directory overrides, and exact session-file matching. |
 | `tests/startup_migration/pi_frontend.rs` | A pre-pi database gains the widened `agent_kind` contract by being opened, then accepts a pi row; a downgrade restores the previous contract, drops only the pi rows, and rebuilds the one-main index the table rebuild removed. |
+| `tests/startup_migration/opencode_removal.rs` + `state::retired_frontend::tests` | Upgrading to 0.123.0 removes every OpenCode file Brain installed, keeps edited, unrelated and symlinked ones without blocking startup, clears the env values and names what launches now, and archives saved sessions while conversations keep their transcripts. A downgrade restores the exact 0.122.100 files, links, env values, contracts and rows, and never overwrites a choice made since. |
 | `tests/startup_migration/capture_directory.rs` | Upgrading to 0.94.0 gives **every** registered workspace root a `capture/` in-basket; reconciling the current version restores one that was deleted; a downgrade removes an empty in-basket but leaves a filled one (and its file) untouched, because a rollback must never trade the user's captured material for a tidy listing. |
 | `tests/workspace_runtime_isolation.rs` + `tests/workspace_runtime_isolation/` | Two-workspace portable-store, env-identity, default-change, state, lock, response, and sync-runtime isolation, split by concern with shared fixture support. |
 | `tests/sync_workspace_paths.rs` | Direct UUID separation for sync paths, concurrent cross-workspace locks, same-workspace serialization, journal reads, and current-state reads. |
@@ -1608,7 +1602,7 @@ nested siblings, proving every current and future split part enters the guard.
 | `tests/workspace_docs.rs` | Stable clap-to-doc workspace commands, selector spellings, storage locations, obsolete root-write rejection, and honest access-language invariants. |
 | `agent::codex::sessions` + `agent::codex::frontend_tests` | Codex resume validation against a temporary rollout tree: an exact trailing-segment id match, refusal of prefix collisions and of ids not following a `-`, unrelated filenames, a missing sessions directory, day-tree search including older days, and no descent past the day level. The frontend half proves the interactive and response-channel predicates agree, that no resolvable home means nothing is resumable, and that a validated id becomes `codex resume '<id>'`. |
 | `tui::app_brain::tests::receiver_durable_reconstruction_matrix` + `receiver_recovery_frontend_matrix` | Composed fresh-App restart proofs for queued, claimed, launching, launched, accepted, processing, recovery, cleanup-gated response, answer-ready, delivering, retrying, acknowledged, failed, and done. The orderly matrix directly invokes receiver-runtime and generic controller shutdown on every originating App and asserts the immediate durable outcome before reconstruction. A separate crash matrix preserves drop-only coverage. Every row proves database-authorized resumption or explicit terminalization and advances a later FIFO job. Retained transport and delivery recorders directly exclude original inbound replay, terminal agent relaunch, and acknowledged provider replay while proving the intended recovery and due-delivery attempts. Recovery repeats reconstruction through `AgentController` for Claude, Codex, OpenCode, and pi while retaining the exact native session. |
-| `tui::app_brain::tests::{receiver_durable_launch,receiver_durable_lifecycle,receiver_durable_binding_completion,receiver_durable_resume_boundaries,receiver_durable_resume_completion,receiver_durable_shutdown,receiver_durable_attachment_worker}` | Composed production-tick coverage for disabled/busy gating, freshness-first exact renewal, timestamp/job-ID FIFO, an arrival waiting unclaimed behind an active run, isolated all-frontend controller launch, exact artifact correlation, atomic native-binding plus terminal evidence commit, exact-session removal after controller validation, expiry and owner replacement after terminal validation, resumed Codex and OpenCode second-run completion when the durable binding already equals the lifecycle-native session, post-validation owner renewal for missing all-frontend history and OpenCode probe errors, post-registration owner renewal for a rejected exact resume claim, live-owner Fresh controls for each fallback, retained planning retry after binding mismatch or SQLite error, barrier-driven lifecycle rotation after validation that preserves the old artifact and active run, successful-spawn owner loss/allocation failure/launch-commit failure fencing, lost ownership without job/retry mutation, progressed stale-state refusal, synchronous spawn retry and post-spawn child-exit fencing, receiver-first claimed/active shutdown, attachment process cancellation and owning cleanup, reply/task/sync terminal effects, and unchanged view, tab, visibility, and focus at launch, close, and next launch. Tests use injected clocks and event barriers rather than fixed sleeps. The two malformed OpenCode resume-error fixtures explicitly seed only their unique command's compatibility cache entry, then retain actual malformed-session discovery and require the validation boundary exactly once. An unseeded unavailable-command control requires a planning retry before that boundary; real compatibility/deadline tests remain separate. |
+| `tui::app_brain::tests::{receiver_durable_launch,receiver_durable_lifecycle,receiver_durable_binding_completion,receiver_durable_resume_boundaries,receiver_durable_resume_completion,receiver_durable_shutdown,receiver_durable_attachment_worker}` | Composed production-tick coverage for disabled/busy gating, freshness-first exact renewal, timestamp/job-ID FIFO, an arrival waiting unclaimed behind an active run, isolated all-frontend controller launch, exact artifact correlation, atomic native-binding plus terminal evidence commit, exact-session removal after controller validation, expiry and owner replacement after terminal validation, resumed Codex second-run completion when the durable binding already equals the lifecycle-native session, post-validation owner renewal for missing all-frontend history and resume-probe errors, post-registration owner renewal for a rejected exact resume claim, live-owner Fresh controls for each fallback, retained planning retry after binding mismatch or SQLite error, barrier-driven lifecycle rotation after validation that preserves the old artifact and active run, successful-spawn owner loss/allocation failure/launch-commit failure fencing, lost ownership without job/retry mutation, progressed stale-state refusal, synchronous spawn retry and post-spawn child-exit fencing, receiver-first claimed/active shutdown, attachment process cancellation and owning cleanup, reply/task/sync terminal effects, and unchanged view, tab, visibility, and focus at launch, close, and next launch. Tests use injected clocks and event barriers rather than fixed sleeps. The resume-error cases inject one probe failure at the validation boundary and require a retry there instead of a fresh session. An unavailable-command control requires a planning retry before that boundary; real compatibility/deadline tests remain separate. |
 | `workspace::templates` tests | The seeded `AGENTS.md`: written when absent, never overwriting an edited copy, idempotent, describing every top-level directory itself (so it needs no companion document, and links none), carrying nothing instance-specific (no `~/brain`, absolute paths, private skills directory, or personal names), and naming only skills Brain actually bundles — checked in passages that discuss skills, so an example project slug is not mistaken for one. Seeding writes **no** `README.md`, and an existing one is left untouched. |
 | `tests/empty_workspace_initialization.rs` | First-run scaffolding through the compiled binary: an empty workspace still counts as empty after automatic lifecycle installation, then gets PARA + CSVs + counters + a schema document declaring v2/`task_uuid`; a sync subcommand seeds the document it needs (sync dispatches before the workspace gate); and **a first sync that fails still leaves the whole task store in place**, since seeding it afterwards left a joining machine merging as `Legacy` against a `Current` remote with an empty `tasks/`. |
 | `sync::csv_merge::remote_csvs` + `sync::csv_sync::tests_sections::remote_schema_publication` + `sync::setup` schema_preflight | Remote task-schema generation decided by CSV *content*: absent/current/legacy classification (header-only current CSVs are current, whitespace proves nothing, one legacy CSV makes the remote legacy), a remote missing only its schema document is healed by publishing it, a failed publication is surfaced rather than assumed healed, and genuinely legacy remote rows still refuse while naming `brain workspace migrate`. Setup's guard refuses on legacy rows instead of on mere CSV existence. |
@@ -1658,7 +1652,7 @@ No test reads or writes a real user workspace.
 
 The suite does not claim a filesystem sandbox, a general prompt-injection
 detector, live cloud migration against a production remote, or live provider
-compatibility beyond the probed OpenCode feature contract. Shared HTTP receiver routing and exact durable
+compatibility beyond the probed version and flag contracts. Shared HTTP receiver routing and exact durable
 TUI consumption are covered by the active Phase 4 integration suites.
 
 ### Phase 5 composed acceptance matrix
@@ -2150,7 +2144,7 @@ rclone boundary uses isolated roots and kills only its own fixture Brain process
 after writing AGENTS but before its extension. Retry verifies exactly one pull,
 required prerequisites, pending-state gates and retained completed conflicts.
 Generation tests use barriers to publish between preparation and adapter launch
-and verify all four frontends retain one instruction/extension generation.
+and verify all three frontends retain one instruction/extension generation.
 Machine-skill coverage proves disabled optional sync cannot read new raw workspace
 extensions; package archive tests validate the retained snapshot too.
 
@@ -2231,7 +2225,7 @@ finish within the registry's existing ten-second acquisition budget.
 Workspace-instruction replacement regressions cover oversized arbitrary documents,
 old mixed managed documents, extension preservation, repair at equal versions, and
 idempotent publication. Historical instruction receipts remain covered by journal
-recovery and downgrade tests. All four frontend delivery tests source customization
+recovery and downgrade tests. All three frontend delivery tests source customization
 from extensions and verify obsolete inline guidance does not reach the launch.
 
 
@@ -2257,7 +2251,7 @@ row and the status-line cancellation message.
 ### Live updates and compatibility-epoch guards
 
 - **Compatibility contract guard** (`startup_migration::compat`).
-  `runtime_compat_epoch_contract_guard` pins `RUNTIME_COMPAT_EPOCH` (`3`) alongside
+  `runtime_compat_epoch_contract_guard` pins `RUNTIME_COMPAT_EPOCH` (`4`) alongside
   `CONTROL_PROTOCOL_VERSION` (`3`), `CURRENT_SCHEMA_VERSION` (`14`),
   `REGISTRY_SCHEMA_VERSION` (`5`), `USERS_SCHEMA_VERSION`, `TASK_SCHEMA_VERSION`,
   managed skill `compatibility_revision`, and sync-v2 `Profile::Current` schema
@@ -2366,12 +2360,12 @@ Without `--lease-brain` every case runs on the shipped binary.
 ## M1 Prompt-Free Trust Acceptance Harness
 
 - **Offline release test (`tests/m1_harness.rs`):** Runs `python3 -B -m unittest discover -s tests/fixtures/m1` with null stdin and zero network or installed frontend requirements. Verifies forged-row rejection (zero turns, leaked sentinel, duplicate delivery, completion-only snapshot, missing/duplicate keys, and repo-local output path refusal).
-- **Real-binary matrix script** (Claude, Codex and pi; OpenCode is not exercised, BR-44):
+- **Real-binary matrix script** (Claude, Codex and pi):
   - `python3 -B scripts/check_m1_trust.py --brain target/release/brain --supported-dir <supported-tools-dir> --matrix all --results <outside-repo.jsonl>`
 - **D42 / M1-F18 launch-compatibility gate (`tests/fixtures/m1/d42.py` & `src/tui/app_brain/tests/launch_compatibility.rs`):**
   - `python3 -B tests/fixtures/m1/d42.py --self-test` verifies 8 negative validator controls (`failed_exec`, `timeout`, `nonzero_exit`, `null_pty_exit`, `multiline_version`, `swap_failed_exec`, `absent_turn`, and `missing_ready`).
   - `python3 -B tests/fixtures/m1/d42.py --brain target/release/brain --supported-dir <codex-0.178.0-dir> --results <outside-repo.jsonl>` runs isolated loopback-only `doctor` and public-PTY end-to-end checks against real `codex-cli 0.178.0` and `0.179.0`: unsupported `0.179.0` refusal with zero spawns, unwrapped real `0.178.0` nonce-correlated `LoopbackModelServer` turn and `0600` ready marker, same-TUI swap from `0.179.0` to `0.178.0` followed by a real nonce-correlated turn, missing-calibration fail-closed refusal, and reverse-swap (`0.178.0` to `0.179.0`) fail-closed refusal.
-  - Unit tests in `src/tui/app_brain/tests/launch_compatibility.rs` and `src/agent/controller/preparation/binding_tests.rs` cover Main, saved-mapping preservation, Additional, Skill, ordinary Email/SMS receiver exhaustion (bounded pre-spawn `launch-planning` retries with zero spawns and zero `brain_sessions` rows), recovery Email/SMS receiver refusal (including OpenCode without `--mini`), Codex Node package missing-vendor fail-closed rejection, and post-spawn failed-shutdown lock retention blocking duplicate spawns.
+  - Unit tests in `src/tui/app_brain/tests/launch_compatibility.rs` and `src/agent/controller/preparation/binding_tests.rs` cover Main, saved-mapping preservation, Additional, Skill, ordinary Email/SMS receiver exhaustion (bounded pre-spawn `launch-planning` retries with zero spawns and zero `brain_sessions` rows), recovery Email/SMS receiver refusal, Codex Node package missing-vendor fail-closed rejection, and post-spawn failed-shutdown lock retention blocking duplicate spawns.
 - **Pinned host builds & PATH:** Verified against `claude 2.1.345`, `codex-cli 0.178.0`, and `pi 1.10.0`. Every evidence row explicitly lists `real_components` separately from `simulated_components` (local model endpoints, simulated SMS/email delivery, and release boundary tests) and writes exclusively to mode `0600` JSONL outside the repository.
 - **Per-case matrix coverage (56 rows):**
   - `A01:<frontend>:{fresh,trusted}-{canonical,alias}-{default,custom}` (24 rows): full frontend × trust-state × workspace-selector × command-variant cross product exercising Main turn, Additional session (`Start new brain session`), `Ctrl+N` conversation rotation, orderly `Ctrl+Q` relaunch with exact Main + Additional native session ID continuity, and unchanged user trust state across all 3 tested frontends (`claude`, `codex`, `pi`, seeding `~/.pi/agent/trust.json` for `pi`). Note: `codex-cli 0.178.0` emits its first root session-start event (writing DB-authorized `lifecycle/ready`) on first thread/turn start rather than at idle composer; A01 and positive A03 rows still strictly require a verified `lifecycle/ready` marker before passing.
@@ -2388,9 +2382,9 @@ Without `--lease-brain` every case runs on the shipped binary.
 - **Failed-row diagnostics (`tests/fixtures/m1/diagnostics.py`):** A case's HOME is disposable, so an A01 manual or restart-palette row that fails after launching appends `diag=hook[..];brain[..]` to its reason: hook `event:reason` counts and Brain launch, readiness-category and restore counts. Only allowlisted tokens are reported, anything else becomes `other`, and exception or exit suffixes keep their family alone. Covered by `tests/fixtures/m1/test_launch_diagnostics.py`.
 - **Current-frame vt100 parser (`m2_screen`):** `examples/m2_screen.rs` (including `tests/fixtures/m1/screen.rs`) wraps the locked `vt100` crate over private pipes (`tests/fixtures/m1/frames.py::ScreenHelper`), enforcing monotonic sequence numbers and asserting only current visible terminal cells (erased split panes, overwritten titles, split UTF-8, and resizes). Build before real PTY runs with `cargo build --release --locked --example m2_screen` and test offline with `cargo test --profile fast-test --example m2_screen`.
 - **Per-case executable provenance & exit normalization (`tests/fixtures/m1/exec_observer.py`):** Probes each case's effective live child executable path (preserving full `comm` from `ps` and resolving `{frontend}_cmd` when the child is a `node` launcher, deduplicating Codex's `node` wrapper once native `codex` spawns, and canonicalizing `ObservedExecEvent.tool` and `_resolve_native_realpath` via `canonical_tool_name`), recording realpath, native realpath, file identity (`dev`/`ino`/`size`/`mtime_ns`), and exact single-line 2s-bounded `--version`, and binds session records to live descendant frontend child `(pid, ppid)` sampled from the running `brain` process (never `os.getpid()` / wrapper PIDs or raw argv/secrets). On M1 rows using `stop_when`, `effective_session_exit_code(run)` remaps `-SIGTERM`/`-SIGHUP` to `0` only when `stopped_early=True`, `not timed_out`, and `run.frontend_children` carries at least one valid `(pid > 0, ppid > 0, pid != ppid, non-empty comm)` tuple; crashes, timeouts, and child-less signal exits stay non-zero, and M2 keeps strict raw `exit_code == 0` (no M2 driver uses `stop_when`).
-- **Deterministic probe & provider holds (`launcher.py`, `providers.py`):** `CompiledFixtureLauncher.hold_next_probe(..., skip_version_help=True)` skips 2.0 s `ProbeStage::VersionHelp` probes across all four frontends so `P07` holds only 5 s / 15 s uncached probes cleanly below probe timeouts. `LoopbackProviderServer.hold_next_delivery(..., match_substring=...)` filters outbound delivery holds against rendered SMS/email bodies so SMS start notices pass untouched while `P12` holds only the committed `final-answer` in flight.
+- **Deterministic probe & provider holds (`launcher.py`, `providers.py`):** `CompiledFixtureLauncher.hold_next_probe(..., skip_version_help=True)` skips 2.0 s `ProbeStage::VersionHelp` probes across all three frontends so `P07` holds only the longer uncached probes cleanly below probe timeouts. `LoopbackProviderServer.hold_next_delivery(..., match_substring=...)` filters outbound delivery holds against rendered SMS/email bodies so SMS start notices pass untouched while `P12` holds only the committed `final-answer` in flight.
 - **Scoped personal-home-path sanitization (`evidence.py`, `m1_evidence.py`, `m2_evidence.py`):** `evidence.has_disallowed_personal_home_path(row)` (enforced by `evidence.validate_row`, `validate_m1_row`, and `validate_m2_row`) exempts only single-line absolute string values in `executable`, `realpath`, and `native_realpath` inside dict elements of a list `observed_execs`, and rejects `/Users/` or `/home/` in `error`, `version`, `tool`, arbitrary extra keys, non-list `observed_execs`, or any non-exec field.
-- **Rust Main readiness-queue unit tests:** `src/tui/app_brain/tests/manual_session/{requests,readiness_queue}.rs` and `src/tui/state/brain/pending.rs` verify prompted and promptless readiness gating across all four frontends (pre-turn-ready Claude/pi/resumed OpenCode vs. first-turn-ready Codex/cold OpenCode with intra-loop readiness re-checks and deferred 90 s idle timeout), deterministic 90 s `TimedOut` and `ExitedBeforeReady` queue discard + `AbsentEvent` remedy + single exit settlement, close-while-awaiting-readiness generation fencing, Live-queue FIFO ordering, no-duplicate tick checks, and `Ready`-triggered transport uncertainty handling.
+- **Rust Main readiness-queue unit tests:** `src/tui/app_brain/tests/manual_session/{requests,readiness_queue}.rs` and `src/tui/state/brain/pending.rs` verify prompted and promptless readiness gating across all three frontends (pre-turn-ready Claude/pi vs. first-turn-ready Codex with intra-loop readiness re-checks and deferred 90 s idle timeout), deterministic 90 s `TimedOut` and `ExitedBeforeReady` queue discard + `AbsentEvent` remedy + single exit settlement, close-while-awaiting-readiness generation fencing, Live-queue FIFO ordering, no-duplicate tick checks, and `Ready`-triggered transport uncertainty handling.
 - **88-key M2 acceptance matrix & independent validator:**
   - `scripts/check_m2_sessions.py --brain target/release/brain --supported-dir <supported-tools-dir> --matrix all --results <outside-repo.jsonl>` (or `--row P01`..`P16`, or `--cases k1,k2` for targeted preflights) executes the 88 unique M2 keys across `P01`–`P16` (9+12+3+6+3+3+3+3+6+6+6+6+6+6+7+3 = 88).
   - `scripts/check_m2_sessions.py --validate <report.jsonl> --suite m1|m2 --revision <sha> --binary-sha256 <hex>` (all four flags required) independently validates both 56-key M1 and 88-key M2 JSONL reports equally, rejecting empty files, duplicate JSON keys, missing/unexpected keys, wrong Git SHA, invalid or mismatched 64-hex `binary_sha256`, non-positive elapsed times, copied phase lists lacking measured per-phase `subchecks`, probe-less or post-hoc session records with null or runner-matching `pid`/`ppid`, multiline or uncharacterized version strings, exec-count mismatches, missing `real_components`/`simulated_components`, missing `readiness_evidence`/trust/network/frame/delivery/cleanup evidence, missing ambient unsupported probes on `P15` and `P16:claude`, same- or cross-frontend relabeling, duplicate healthy terminal deliveries, unauthorized network, trust mutations, raw argv/PTY fields, personal home paths outside verified `observed_execs` path fields, and leaked sentinels.

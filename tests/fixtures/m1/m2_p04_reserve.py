@@ -140,8 +140,7 @@ def _handle_p04(
                 if stage == "turn1":
                     text = snap.text()
                     starting = "Starting…" in text or "Starting..." in text
-                    oc_ready = frontend != "opencode" or "Ask anything" in text or dt >= 4.5
-                    if st["sub"] == 0 and not starting and oc_ready:
+                    if st["sub"] == 0 and not starting:
                         st["sub"] = 1; st["t"] = now; return ALT_L
                     if st["sub"] == 1 and dt >= 0.7: st["sub"] = 2; st["t"] = now; return f"Reply to {n1}".encode()
                     if st["sub"] == 2 and dt >= 0.8: st["sub"] = 3; st["t"] = now; return b"\r"
@@ -159,7 +158,7 @@ def _handle_p04(
                         st["sub"] = 1; st["t"] = now; return CTRL_N
                     if frontend == "codex" and st["sub"] == 1 and dt >= 0.7:
                         st["sub"] = 2; st["t"] = now; return b"\r"
-                    if st["sub"] in (1, 2) and dt >= 2.5 and (frontend != "opencode" or "Ask anything" in text or dt >= 4.0):
+                    if st["sub"] in (1, 2) and dt >= 2.5:
                         st["sub"] = 3; st["t"] = now; return f"Reply to {n2}".encode()
                     if st["sub"] == 3 and dt >= 0.8: st["sub"] = 4; st["t"] = now; return b"\r"
                     if st["sub"] == 4 and dt >= 4.0 and model_srv.metrics().matched_requests < 2:
@@ -225,10 +224,9 @@ def _handle_p04(
                 if stage == "reopen":
                     text = snap.text()
                     starting = "Starting…" in text or "Starting..." in text
-                    oc_ready = frontend != "opencode" or "Ask anything" in text or dt >= 4.5
                     if st["sub"] == 0 and _read_brain_logs(home).count("manual session launch ok") > st["launches_before_close"] and cur_side is not None:
                         st["sub"] = 1; st["t"] = now; return None
-                    if st["sub"] == 1 and not starting and oc_ready and dt >= 0.8:
+                    if st["sub"] == 1 and not starting and dt >= 0.8:
                         st["sub"] = 2; st["t"] = now; return ALT_L
                     if st["sub"] == 2 and dt >= 0.8: st["sub"] = 3; st["t"] = now; return f"Reply to {n3}".encode()
                     if st["sub"] == 3 and dt >= 0.8: st["sub"] = 4; st["t"] = now; return b"\r"

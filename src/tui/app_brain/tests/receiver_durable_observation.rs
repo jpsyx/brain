@@ -225,7 +225,7 @@ fn artifact_and_lifecycle_completion_in_one_tick_finish_once_through_artifact_de
 fn owner_loss_between_observation_and_commit_preserves_evidence_and_cleans_locally() {
     let temporary = tempfile::tempdir().expect("temporary directory");
     let cli = Cli::parse_from(["tasks"]);
-    let mut app = test_app(&temporary, &cli, AgentKind::OpenCode);
+    let mut app = test_app(&temporary, &cli, AgentKind::Pi);
     app.receiver.record_intent(true);
     let db = Db::open(app.context.workspace()).expect("state DB");
     let accepted = accept_email_job(&app, &db, "ownership race", 100);

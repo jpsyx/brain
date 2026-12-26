@@ -1,5 +1,5 @@
 use super::*;
-use crate::env::schema::{DEFAULT_CLAUDE_CMD, DEFAULT_CODEX_CMD, DEFAULT_OPENCODE_CMD, default_of};
+use crate::env::schema::{DEFAULT_CLAUDE_CMD, DEFAULT_CODEX_CMD, default_of};
 
 /// A workspace root that never exists on disk, so root-based resolution reads no
 /// real `config.json`.
@@ -31,7 +31,8 @@ fn resolve_all_lists_root_markdown_to_pdf_path_and_agent_cmds() {
     assert!(rows.iter().any(|r| r.name == "markdown_to_pdf_path"));
     assert!(rows.iter().any(|r| r.name == "claude_cmd"));
     assert!(rows.iter().any(|r| r.name == "codex_cmd"));
-    assert!(rows.iter().any(|r| r.name == "opencode_cmd"));
+    assert!(rows.iter().any(|r| r.name == "pi_cmd"));
+    assert!(!rows.iter().any(|r| r.name == "opencode_cmd"));
     assert!(
         rows.iter()
             .find(|r| r.name == "root")
@@ -55,24 +56,33 @@ fn setting_an_unknown_default_agent_frontend_is_rejected_before_any_write() {
         .expect_err("unknown frontend")
         .to_string();
 
-    assert!(error.contains("claude, codex, opencode"), "{error}");
+    assert!(error.contains("claude, codex, pi"), "{error}");
     assert!(error.contains("gemini"), "{error}");
 }
 
 #[test]
-fn a_hyphenated_open_code_default_is_stored_canonically() {
+fn a_removed_opencode_command_says_why_it_is_gone() {
+    let error = set(&command(), "opencode_cmd", "opencode")
+        .expect_err("removed variable")
+        .to_string();
+
+    assert!(error.contains("removed OpenCode support"), "{error}");
+}
+
+#[test]
+fn a_mixed_case_default_agent_frontend_is_stored_canonically() {
     let (_home, command) = registry_backed_command();
 
-    set(&command, "default_agent_frontend", "Open-Code").expect("set frontend");
+    set(&command, "default_agent_frontend", "CoDex").expect("set frontend");
 
     // Stored canonically, so every reader sees an `AgentKind::as_str` value.
     assert_eq!(
         get(&command, "default_agent_frontend").as_deref(),
-        Some("opencode")
+        Some("codex")
     );
     assert_eq!(
         resolve_one(&command, "default_agent_frontend").as_deref(),
-        Some("opencode")
+        Some("codex")
     );
 }
 
@@ -234,11 +244,6 @@ fn blank_codex_command_defaults_to_codex() {
 }
 
 #[test]
-fn blank_opencode_command_defaults_to_opencode() {
-    assert_eq!(trim_or_default("", DEFAULT_OPENCODE_CMD), "opencode");
-}
-
-#[test]
 fn blank_claude_command_defaults_to_permissionless_claude() {
     assert_eq!(
         trim_or_default("", DEFAULT_CLAUDE_CMD),
@@ -253,7 +258,7 @@ fn agent_command_schema_declares_defaults() {
         Some("claude --dangerously-skip-permissions")
     );
     assert_eq!(default_of("codex_cmd"), Some("codex"));
-    assert_eq!(default_of("opencode_cmd"), Some("opencode"));
+    assert_eq!(default_of("opencode_cmd"), None);
 }
 
 #[test]

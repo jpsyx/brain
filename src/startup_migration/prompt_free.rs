@@ -1,8 +1,9 @@
 //! Reversible 0.121.0 prompt-free managed lifecycle installation migration.
 //!
 //! Verifies all targeted registered workspaces BEFORE mutating any workspace,
-//! then atomically transitions managed scripts, hook commands, and OpenCode
-//! plugin location between the frozen baseline and the prompt-free target.
+//! then atomically transitions managed scripts and hook commands between the
+//! frozen baseline and the prompt-free target. Only `down` still handles the
+//! OpenCode plugin, because every version it returns to runs OpenCode.
 
 mod recognized_digests;
 pub(super) mod transition;
@@ -30,7 +31,7 @@ pub(super) fn up(home: &Path) -> Result<()> {
 pub(super) fn down(home: &Path) -> Result<()> {
     let roots = collect_roots(home, false)?;
     for root in &roots {
-        transition::verify_workspace(root)?;
+        transition::verify_workspace_for_downgrade(root)?;
     }
     for root in &roots {
         transition::apply_down(root)?;

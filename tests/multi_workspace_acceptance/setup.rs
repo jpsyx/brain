@@ -66,7 +66,6 @@ pub(crate) fn prepare(fixture: &DualWorkspaceReceiverFixture) -> Scenario {
     let bin_dir = home.join("fake-bins");
     std::fs::create_dir_all(&bin_dir).expect("fake-bins dir");
     for (key, name, fixture) in [
-        ("opencode_cmd", "fake-opencode", "opencode/fake_opencode.sh"),
         ("claude_cmd", "fake-claude", "claude/claude"),
         ("codex_cmd", "fake-codex", "codex/fake_codex.sh"),
         ("pi_cmd", "fake-pi", "pi/fake_pi.sh"),

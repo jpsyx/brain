@@ -308,6 +308,56 @@ const scenarios = {
     await pi.emit("agent_settled", {}, "rotated-pi-session");
   },
 
+  /// The real receiver bridges, with a private canary in every field the
+  /// extension sees. The Rust test asserts that none of them escapes.
+  async external_observation_privacy() {
+    const root = process.env.BRAIN_ROOT;
+    const token = process.env.BRAIN_RECEIVER_JOB_TOKEN;
+    const sessionId = process.env.TEST_RECEIVER_SESSION_ID;
+    const prompt = process.env.TEST_PROMPT_CANARY;
+    const response = process.env.TEST_RESPONSE_CANARY;
+    const surrounding = {
+      body: process.env.TEST_BODY_CANARY,
+      recipient: process.env.TEST_RECIPIENT_CANARY,
+      credential: process.env.TEST_CREDENTIAL_CANARY,
+      sender: process.env.TEST_SENDER_CANARY,
+      localPath: process.env.TEST_LOCAL_PATH_CANARY,
+      host: process.env.TEST_PRIVATE_HOST_CANARY,
+    };
+    assert(root && token && sessionId && prompt && response);
+    assert(Object.values(surrounding).every(Boolean));
+    const hookDirectory = path.join(root, ".brain", "hooks");
+    fs.mkdirSync(hookDirectory, { recursive: true });
+    for (const name of ["receiver_observation_bridge.py", "agent_session_stop_hook.py"]) {
+      fs.copyFileSync(
+        path.join(path.dirname(extensionPath), name),
+        path.join(hookDirectory, name),
+      );
+    }
+    const pi = createPi();
+    (await loadExtension())(pi.api);
+
+    await pi.emit(
+      "input",
+      {
+        ...surrounding,
+        text: `${prompt}\n<!-- brain:receiver-job-token=${token} -->`,
+        source: "rpc",
+      },
+      sessionId,
+    );
+    for (const toolCallId of ["privacy-turn", "privacy-turn-later"]) {
+      await pi.emit(
+        "tool_execution_end",
+        { ...surrounding, toolCallId, args: { prompt }, result: response },
+        sessionId,
+      );
+    }
+    await pi.emit("message_end", assistantMessage(response, surrounding), sessionId);
+    await pi.emit("agent_settled", surrounding, sessionId);
+    assert.deepEqual(pi.notifications, []);
+  },
+
   async registration() {
     setupCaptureRoot();
     const pi = createPi();

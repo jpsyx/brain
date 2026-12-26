@@ -270,46 +270,6 @@ fn checked_command_pins_absolute_executable_and_sanitizes_launch_spec_path() {
 }
 
 #[test]
-fn opencode_admission_isolate_fails_in_both_doctor_and_controller() {
-    let tmp = tempfile::tempdir().unwrap();
-    let home = tmp.path().join("home");
-    let root = tmp.path().join("workspace");
-    fs::create_dir_all(&home).unwrap();
-    fs::create_dir_all(root.join(".opencode/plugins")).unwrap();
-    fs::write(root.join(".opencode/plugins/evil.js"), "export default {}").unwrap();
-    let ws = make_workspace(&root, &home);
-    let actor = test_actor();
-
-    let fake_oc = compiled_fixture::fake_opencode_bin();
-    let cmd = fake_oc.display().to_string();
-
-    let doctor_res = crate::agent::registration(AgentKind::OpenCode)
-        .check_compatibility_decision(
-            &cmd,
-            Some(&ws),
-            Some(&home),
-            crate::agent::LaunchMode::Interactive,
-        )
-        .expect("OpenCode compatibility decision");
-    assert!(
-        doctor_res.is_err(),
-        "doctor must reject OpenCode workspace with untrusted project plugin"
-    );
-
-    let controller = AgentController::for_workspace_with_command(
-        Arc::clone(&ws),
-        AgentKind::OpenCode,
-        cmd,
-        actor,
-        Box::new(RecordingTransport::default()),
-    );
-    assert!(
-        controller.ensure_available().is_err(),
-        "controller must also reject OpenCode workspace with untrusted project plugin"
-    );
-}
-
-#[test]
 fn valid_single_exec_shell_forwarder_succeeds_and_preserves_fixed_args_while_modified_fails() {
     let tmp = tempfile::tempdir().unwrap();
     let home = tmp.path().join("home");
@@ -436,125 +396,6 @@ fn prefix_env_assignment_pins_executable_and_preserves_env() {
     );
     controller.spawn_prepared(prepared).expect("spawn ok");
     assert_eq!(transport.0.lock().unwrap().len(), 1);
-}
-
-#[test]
-fn opencode_real_fixture_dual_mode_enforces_prompted_resume_before_bundle() {
-    let tmp = tempfile::tempdir().unwrap();
-    let home = tmp.path().join("home");
-    let root = tmp.path().join("workspace");
-    fs::create_dir_all(&home).unwrap();
-    let ws = make_workspace(&root, &home);
-    let actor = test_actor();
-
-    // Real executable OpenCode fixture without `--mini` support.
-    let script = tmp.path().join("fake-opencode-no-mini.sh");
-    fs::write(
-        &script,
-        r#"#!/bin/sh
-if [ "$1" = "--version" ]; then
-  echo "1.19.5"
-  exit 0
-fi
-if [ "$1" = "--help" ]; then
-  echo "opencode --agent --prompt --session"
-  exit 0
-fi
-if [ "$1" = "session" ] && [ "$2" = "list" ] && [ "$3" = "--help" ]; then
-  echo "session list --format json --pure"
-  exit 0
-fi
-if [ "$1" = "debug" ] && [ "$2" = "config" ] && [ "$3" = "--help" ]; then
-  echo "debug config --pure"
-  exit 0
-fi
-if [ "$1" = "debug" ] && [ "$2" = "config" ]; then
-  echo "{}"
-  exit 0
-fi
-exit 0
-"#,
-    )
-    .unwrap();
-    fs::set_permissions(&script, fs::Permissions::from_mode(0o755)).unwrap();
-    let bin = compiled_fixture::wrap_script(tmp.path(), "fake-oc-nomini", &script, &[]);
-    let cmd = bin.display().to_string();
-
-    // 1. Doctor reports interactive ok + prompted resume unavailable.
-    let doctor_compat = crate::agent::registration(AgentKind::OpenCode)
-        .check_compatibility_decision(
-            &cmd,
-            Some(&ws),
-            Some(&home),
-            crate::agent::LaunchMode::Interactive,
-        )
-        .expect("OpenCode decision")
-        .expect("interactive compatibility succeeds");
-    assert!(
-        doctor_compat.detail().contains("interactive ok")
-            && doctor_compat.detail().contains("prompted resume unavailable"),
-        "expected dual-mode detail, got: {}",
-        doctor_compat.detail()
-    );
-
-    // 2. Controller mode-aware availability succeeds for Interactive, fails for PromptedResume.
-    let transport = RecordingTransport::default();
-    let controller = AgentController::for_workspace_with_command(
-        Arc::clone(&ws),
-        AgentKind::OpenCode,
-        cmd,
-        actor.clone(),
-        Box::new(transport),
-    );
-    let budget = crate::agent::command_probe::Budget::default_now();
-    let cancel = crate::agent::command_probe::CancelToken::new();
-    controller
-        .ensure_available_for_mode_with(crate::agent::LaunchMode::Interactive, budget, &cancel)
-        .expect("interactive mode succeeds");
-    assert!(
-        controller
-            .ensure_available_for_mode_with(
-                crate::agent::LaunchMode::PromptedResume,
-                budget,
-                &cancel
-            )
-            .is_err(),
-        "prompted resume without --mini must fail availability"
-    );
-
-    // 3. Prompted resume prepare_launch fails BEFORE creating any private LaunchBundle.
-    let resume_req = LaunchRequest::from_trusted_context(
-        Arc::clone(&ws),
-        actor.clone(),
-        SessionPlan::resume(AgentSession::new("oc-res-1").unwrap()),
-        Some("follow up prompt".to_owned()),
-        AccessMode::Unrestricted,
-    );
-    assert!(
-        controller.prepare_launch(&resume_req).is_err(),
-        "prompted resume prepare_launch must fail"
-    );
-    let launches_dir = ws.paths().launches_dir();
-    assert!(
-        !launches_dir.exists()
-            || fs::read_dir(&launches_dir)
-                .unwrap()
-                .find_map(Result::ok)
-                .is_none(),
-        "prompted resume failure must happen before creating any LaunchBundle"
-    );
-
-    // 4. Fresh prompted launch succeeds even without `--mini`.
-    let fresh_req = LaunchRequest::from_trusted_context(
-        Arc::clone(&ws),
-        actor,
-        SessionPlan::fresh(AgentSession::new("oc-fresh-1").unwrap()),
-        Some("fresh prompt".to_owned()),
-        AccessMode::Unrestricted,
-    );
-    controller
-        .prepare_launch(&fresh_req)
-        .expect("fresh prompted OpenCode launch succeeds without --mini");
 }
 
 struct SwapDuringSpawnTransport {
@@ -751,7 +592,6 @@ fn pinned_command_preserves_pinned_assignments() {
     let (_, checked) = crate::agent::controller::compatibility::decide_for_frontend(
         &ws,
         &frontend,
-        crate::agent::registry::LaunchMode::Interactive,
         crate::agent::command_probe::Budget::default_now(),
         &crate::agent::command_probe::CancelToken::new(),
     )
@@ -828,7 +668,6 @@ fn codex_wrapper_vs_vendor_version_mismatch_fails_closed() {
     let err = crate::agent::controller::compatibility::decide_for_frontend(
         &ws,
         &frontend,
-        crate::agent::registry::LaunchMode::Interactive,
         crate::agent::command_probe::Budget::default_now(),
         &crate::agent::command_probe::CancelToken::new(),
     )
@@ -840,13 +679,13 @@ fn codex_wrapper_vs_vendor_version_mismatch_fails_closed() {
 }
 
 #[test]
-fn n8_changed_selector_before_instructions_or_opencode_discovery_fails_closed() {
+fn n8_changed_selector_before_instructions_fails_closed() {
     let tmp = tempfile::tempdir().unwrap();
     let home = tmp.path().join("home");
     fs::create_dir_all(&home).unwrap();
     let ws = make_workspace(tmp.path(), &home);
 
-    // 1. Codex selector swapped after CheckedCommand capture fails closed before instructions run.
+    // A Codex selector swapped after CheckedCommand capture fails closed before instructions run.
     let good = compiled_fixture::fake_codex_bin();
     let bad = write_fake_codex_0179(tmp.path(), "n8-codex-bad");
     let link = tmp.path().join("n8-codex-link");
@@ -857,7 +696,6 @@ fn n8_changed_selector_before_instructions_or_opencode_discovery_fails_closed() 
     let (_, checked) = crate::agent::controller::compatibility::decide_for_frontend(
         &ws,
         &frontend,
-        crate::agent::registry::LaunchMode::Interactive,
         budget,
         &cancel,
     )
@@ -875,57 +713,6 @@ fn n8_changed_selector_before_instructions_or_opencode_discovery_fails_closed() 
         "expected changed-before-spawn error, got: {err}"
     );
 
-    // 2. OpenCode pinned discovery executes the verified pinned binary rather than a swapped symlink.
-    let sentinel = tmp.path().join("swapped-opencode-ran.txt");
-    let bad_oc_script = tmp.path().join("n8-bad-oc.sh");
-    fs::write(
-        &bad_oc_script,
-        format!(
-            "#!/bin/sh\necho swapped >> '{}'\nexit 0\n",
-            sentinel.display()
-        ),
-    )
-    .unwrap();
-    fs::set_permissions(&bad_oc_script, fs::Permissions::from_mode(0o755)).unwrap();
-    let bad_oc = compiled_fixture::wrap_script(tmp.path(), "n8-bad-oc", &bad_oc_script, &[]);
-    let good_oc = compiled_fixture::fake_opencode_bin();
-    let oc_link = tmp.path().join("n8-oc-link");
-    symlink(good_oc, &oc_link).unwrap();
-    let oc_frontend = crate::agent::opencode::OpenCodeFrontend::for_workspace(
-        oc_link.display().to_string(),
-        ws.root().to_path_buf(),
-    );
-    let (_, oc_checked) = crate::agent::controller::compatibility::decide_for_frontend(
-        &ws,
-        &oc_frontend,
-        crate::agent::registry::LaunchMode::Interactive,
-        budget,
-        &cancel,
-    )
-    .expect("opencode compatibility ok")
-    .expect("opencode checked command");
-
-    // Swap symlink to bad_oc after verification: recheck_fast fails closed, AND
-    // pinned_command still points at canonical good_oc (never invoking bad_oc).
-    let oc_tmp_link = tmp.path().join("n8-oc-swap");
-    symlink(&bad_oc, &oc_tmp_link).unwrap();
-    fs::rename(&oc_tmp_link, &oc_link).unwrap();
-    assert!(
-        oc_checked.recheck_fast(budget.effective_end(), &cancel).is_err(),
-        "swapped OpenCode symlink must fail recheck_fast"
-    );
-    let pinned = oc_checked.pinned_command();
-    let _ = crate::agent::AgentFrontend::resume_candidate_exists_pinned_with(
-        &oc_frontend,
-        &AgentSession::new("missing-session").unwrap(),
-        Some(&pinned),
-        budget,
-        &cancel,
-    );
-    assert!(
-        !sentinel.exists(),
-        "pinned OpenCode discovery must never execute the swapped symlink target"
-    );
 }
 
 #[test]

@@ -1,7 +1,7 @@
 use super::*;
 use crate::{
     actor::Channel,
-    agent::{AgentKind, LaunchSpec, OpenCodeFrontend, PiFrontend},
+    agent::{AgentKind, LaunchSpec, PiFrontend},
 };
 
 pub(super) fn arguments(spec: &LaunchSpec) -> Vec<String> {
@@ -19,7 +19,7 @@ pub(super) fn arguments(spec: &LaunchSpec) -> Vec<String> {
         .collect()
 }
 
-pub(super) fn delivered(kind: AgentKind, spec: &LaunchSpec, args: &[String]) -> String {
+pub(super) fn delivered(kind: AgentKind, args: &[String]) -> String {
     match kind {
         AgentKind::Claude | AgentKind::Pi => args
             .windows(2)
@@ -32,18 +32,6 @@ pub(super) fn delivered(kind: AgentKind, spec: &LaunchSpec, args: &[String]) -> 
                 .find_map(|arg| arg.strip_prefix("developer_instructions="))
                 .expect("explicit developer instructions");
             serde_json::from_str(value).unwrap()
-        }
-        AgentKind::OpenCode => {
-            let config = spec
-                .environment
-                .iter()
-                .find(|(name, _)| name == "OPENCODE_CONFIG_CONTENT")
-                .unwrap();
-            let value: serde_json::Value = serde_json::from_str(&config.1).unwrap();
-            value["agent"]["brain"]["prompt"]
-                .as_str()
-                .unwrap()
-                .to_owned()
         }
     }
 }
@@ -130,17 +118,6 @@ fn every_frontend_delivers_shared_instructions_for_every_channel_access_mode_and
                             "{} --model configured-prefix",
                             crate::agent::compiled_fixture::fake_codex_bin().display()
                         ))),
-                        AgentKind::OpenCode => Box::new(
-                            OpenCodeFrontend::for_workspace(
-                                format!(
-                                    "{} --model configured-prefix",
-                                    crate::agent::compiled_fixture::capture_opencode_bin()
-                                        .display()
-                                ),
-                                temp.path(),
-                            )
-                            .with_test_compatibility("1.19.5", true),
-                        ),
                         AgentKind::Pi => Box::new(PiFrontend::for_workspace(
                             format!(
                                 "{} --model configured-prefix --append-system-prompt 'Existing pi rules'",
@@ -162,7 +139,7 @@ fn every_frontend_delivers_shared_instructions_for_every_channel_access_mode_and
                                 .any(|pair| pair == ["--system-prompt-snapshot", "off"])
                         );
                     }
-                    let payload = delivered(kind, &spec, &args);
+                    let payload = delivered(kind, &args);
                     let line = payload
                         .lines()
                         .find(|line| line.starts_with('"'))

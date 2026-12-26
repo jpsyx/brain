@@ -71,6 +71,34 @@ impl Db {
         Ok(db)
     }
 
+    /// Open an existing DB only to read or write its `meta` rows, leaving its
+    /// schema as it is.
+    ///
+    /// A downgrade settles skill receipts after it has restored the older
+    /// Brain's schema, and an ordinary open would migrate that forward again.
+    /// A DB that is new or has no `meta` table yet opens normally.
+    pub(crate) fn open_meta(path: &Path, workspace_id: &str, local_actor_id: &str) -> Result<Self> {
+        if path.is_file() {
+            let conn = Connection::open(path)
+                .with_context(|| format!("opening sqlite at {}", path.display()))?;
+            Self::configure(&conn)?;
+            let has_meta: bool = conn.query_row(
+                "SELECT EXISTS(SELECT 1 FROM sqlite_schema WHERE type = 'table' AND name = 'meta')",
+                [],
+                |row| row.get(0),
+            )?;
+            if has_meta {
+                return Ok(Self {
+                    conn,
+                    workspace_id: workspace_id.to_owned(),
+                    clock: system_clock,
+                    pid_alive: system_pid_alive,
+                });
+            }
+        }
+        Self::open_path_with_legacy_identity(path, workspace_id, local_actor_id)
+    }
+
     /// In-memory DB for tests: fresh, migrated, deterministic clock, all
     /// pids considered alive (tests opt into deadness via `with_pid_alive`).
     #[cfg(test)]
@@ -110,6 +138,7 @@ impl Db {
 
     fn migrate(&self, workspace_id: &str, local_actor_id: &str) -> Result<()> {
         let version = self.migrate_sessions(workspace_id, local_actor_id)?;
+        super::retired_frontend::retire(&self.conn, version)?;
         super::receiver::schema::up(&self.conn, version)?;
         super::manual_session::schema::up(&self.conn, version)?;
         Ok(())

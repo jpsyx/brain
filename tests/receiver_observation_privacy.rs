@@ -205,25 +205,25 @@ fn submit_tool_and_stop_producers_keep_private_content_out_of_observations_and_o
 }
 
 #[test]
-fn opencode_plugin_submit_tool_and_idle_paths_do_not_log_or_snapshot_private_content() {
+fn pi_extension_submit_tool_and_settled_paths_do_not_log_or_snapshot_private_content() {
     let temporary = tempfile::tempdir().expect("temporary directory");
     let root = temporary.path().join("workspace");
     std::fs::create_dir_all(&root).expect("workspace root");
-    let observation = observation_path(&temporary, "opencode-observation.json");
-    let state_db = temporary.path().join("opencode-state.db");
-    let responses = temporary.path().join("opencode-responses");
-    create_active_session(&state_db, "opencode");
+    let observation = observation_path(&temporary, "pi-observation.json");
+    let state_db = temporary.path().join("pi-state.db");
+    let responses = temporary.path().join("pi-responses");
+    create_active_session(&state_db, "pi");
     let repository = repository_root();
     let mut cmd = Command::new(javascript_runtime());
-    cmd.arg(repository.join("tests/fixtures/opencode/plugin_harness.js"))
-        .arg(repository.join("scripts/opencode_brain_plugin.js"))
+    cmd.arg(repository.join("tests/fixtures/pi/extension_harness.js"))
+        .arg(repository.join("scripts/pi_brain_extension.ts"))
         .arg("external_observation_privacy")
         .env("BRAIN_WORKSPACE_ID", WORKSPACE)
         .env("BRAIN_WORKSPACE", "privacy-workspace")
         .env("BRAIN_ROOT", &root)
         .env("BRAIN_ACTOR_ID", "privacy-actor")
         .env("BRAIN_CHANNEL", "email")
-        .env("BRAIN_AGENT_KIND", "opencode")
+        .env("BRAIN_AGENT_KIND", "pi")
         .env("BRAIN_INSTANCE_ID", INSTANCE)
         .env("BRAIN_PID", "42")
         .env("BRAIN_STATE_DB", &state_db)
@@ -267,7 +267,7 @@ fn opencode_plugin_submit_tool_and_idle_paths_do_not_log_or_snapshot_private_con
         lock.lock_exclusive().unwrap();
         let meta = std::fs::metadata(&lock_path).unwrap();
         let lock_id = format!("{}:{}", meta.dev(), meta.ino());
-        let nonce = "test-opencode-privacy-nonce";
+        let nonce = "test-pi-privacy-nonce";
         let grant = serde_json::json!({
             "schema_version": 1,
             "launch_nonce": nonce,
@@ -277,7 +277,7 @@ fn opencode_plugin_submit_tool_and_idle_paths_do_not_log_or_snapshot_private_con
             "workspace_id": WORKSPACE,
             "actor_id": "privacy-actor",
             "channel": "email",
-            "frontend": "opencode",
+            "frontend": "pi",
             "instance_id": INSTANCE,
             "pid": 42,
             "response_id": INSTANCE,
@@ -289,7 +289,7 @@ fn opencode_plugin_submit_tool_and_idle_paths_do_not_log_or_snapshot_private_con
             .env("BRAIN_LAUNCH_NONCE", nonce);
         lock
     };
-    let output = cmd.output().expect("run OpenCode privacy harness");
+    let output = cmd.output().expect("run pi privacy harness");
     assert_safe_process(&output);
     assert_safe_snapshot(&observation);
     let artifact: serde_json::Value = serde_json::from_slice(

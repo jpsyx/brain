@@ -33,7 +33,6 @@ pub(crate) enum LaunchFailureCategory {
     MissingAuth,
     PolicyRefused,
     ChangedBytes,
-    DependencyStartup,
     UnsupportedVersion,
     AbsentEvent,
 }
@@ -45,7 +44,6 @@ impl LaunchFailureCategory {
             Self::MissingAuth => "missing-auth",
             Self::PolicyRefused => "policy-refused",
             Self::ChangedBytes => "changed-bytes",
-            Self::DependencyStartup => "dependency-startup",
             Self::UnsupportedVersion => "unsupported-version",
             Self::AbsentEvent => "absent-event",
         }
@@ -57,7 +55,6 @@ impl LaunchFailureCategory {
             Self::MissingAuth => "Sign in to the selected frontend or configure provider credentials.",
             Self::PolicyRefused => "Review workspace/user frontend configuration and remove conflicting or untrusted entries.",
             Self::ChangedBytes => "Run `brain tasks doctor -w <workspace>` or reinstall managed hooks so workspace scripts match Brain's expected bytes.",
-            Self::DependencyStartup => "Check local runtime/plugin startup and retry; inspect `brain logs` for the phase code.",
             Self::UnsupportedVersion => "Install a supported frontend build or update the configured command in `brain env`.",
             Self::AbsentEvent => "Verify managed lifecycle hooks are enabled and retry the launch.",
         }
@@ -70,7 +67,6 @@ pub(crate) enum LaunchFailureStage {
     Auth,
     Policy,
     Integrity,
-    DependencyStartup,
     Compatibility,
     ReadinessTimeout,
     AuthorityLost,
@@ -86,7 +82,6 @@ pub(crate) const fn classify_stage_failure(stage: LaunchFailureStage) -> LaunchF
             LaunchFailureCategory::PolicyRefused
         }
         LaunchFailureStage::Integrity => LaunchFailureCategory::ChangedBytes,
-        LaunchFailureStage::DependencyStartup => LaunchFailureCategory::DependencyStartup,
         LaunchFailureStage::Compatibility => LaunchFailureCategory::UnsupportedVersion,
         LaunchFailureStage::ReadinessTimeout => LaunchFailureCategory::AbsentEvent,
     }
@@ -96,15 +91,11 @@ pub(crate) const fn classify_stage_failure(stage: LaunchFailureStage) -> LaunchF
 /// during startup without waiting for a first user turn.
 ///
 /// - Claude and pi publish `lifecycle/ready` during startup.
-/// - Resumed OpenCode publishes `lifecycle/ready` at plugin load via
-///   `BRAIN_OPENCODE_RESUME_ID`.
-/// - Codex (`codex-cli 0.178.0`) and cold fresh OpenCode (`1.19.5`) publish
-///   `lifecycle/ready` only once their first turn begins.
+/// - Codex (`codex-cli 0.178.0`) publishes it only once its first turn begins.
 #[must_use]
-pub(crate) const fn launch_ready_before_first_turn(kind: AgentKind, resumed: bool) -> bool {
+pub(crate) const fn launch_ready_before_first_turn(kind: AgentKind) -> bool {
     match kind {
         AgentKind::Claude | AgentKind::Pi => true,
-        AgentKind::OpenCode => resumed,
         AgentKind::Codex => false,
     }
 }
@@ -141,7 +132,7 @@ impl ReadinessTracker {
 
     /// Track `lifecycle/ready` without starting the 90 s timeout until a turn
     /// actually begins (used for promptless launches on first-turn-ready
-    /// frontends such as Codex and cold fresh OpenCode).
+    /// frontends such as Codex).
     #[must_use]
     pub(crate) const fn new_deferred(expected_kind: AgentKind, lifecycle_dir: PathBuf) -> Self {
         Self {

@@ -5,7 +5,7 @@ use crate::{
         AgentError, AgentFrontend, Preflight,
         command_probe::{Budget, CancelToken},
         preflight::{PreflightError, binding::CheckedCommand, unavailable_error},
-        registry::{Compatibility, LaunchMode, registration},
+        registry::{Compatibility, registration},
     },
     workspace::WorkspaceContext,
 };
@@ -20,7 +20,6 @@ use crate::{
 pub(crate) fn decide_for_frontend(
     workspace: &WorkspaceContext,
     frontend: &dyn AgentFrontend,
-    mode: LaunchMode,
     budget: Budget,
     cancel: &CancelToken,
 ) -> Result<Option<(Compatibility, CheckedCommand)>, AgentError> {
@@ -41,7 +40,7 @@ pub(crate) fn decide_for_frontend(
         PreflightError::NotFound => unavailable_error(kind),
         PreflightError::Rejected(err) => err,
     })?;
-    let compatibility = registration(kind).decide(&preflight, mode)?;
+    let compatibility = registration(kind).decide(&preflight)?;
     let checked = preflight.checked_command();
     Ok(Some((compatibility, checked)))
 }

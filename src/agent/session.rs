@@ -11,15 +11,13 @@ pub enum AgentKind {
     Claude,
     /// OpenAI Codex.
     Codex,
-    /// OpenCode.
-    OpenCode,
     /// pi.
     Pi,
 }
 
 impl AgentKind {
     /// Every functional frontend in stable display order.
-    pub const ALL: [Self; 4] = [Self::Claude, Self::Codex, Self::OpenCode, Self::Pi];
+    pub const ALL: [Self; 3] = [Self::Claude, Self::Codex, Self::Pi];
 
     /// Human label for UI copy.
     #[must_use]
@@ -33,7 +31,6 @@ impl AgentKind {
         match self {
             Self::Claude => "claude",
             Self::Codex => "codex",
-            Self::OpenCode => "opencode",
             Self::Pi => "pi",
         }
     }
@@ -215,12 +212,7 @@ mod tests {
     fn all_frontends_are_listed_once_in_display_order() {
         assert_eq!(
             AgentKind::ALL,
-            [
-                AgentKind::Claude,
-                AgentKind::Codex,
-                AgentKind::OpenCode,
-                AgentKind::Pi
-            ]
+            [AgentKind::Claude, AgentKind::Codex, AgentKind::Pi]
         );
     }
 
@@ -235,7 +227,7 @@ mod tests {
                 "{kind:?}"
             );
         }
-        for unknown in ["", "Claude", "open-code", "gemini", " pi"] {
+        for unknown in ["", "Claude", "opencode", "gemini", " pi"] {
             assert_eq!(AgentKind::parse_exact(unknown), None, "{unknown:?}");
         }
     }

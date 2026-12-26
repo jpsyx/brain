@@ -2,7 +2,7 @@ use super::*;
 
 #[test]
 fn wrong_workspace_actor_and_channel_cannot_rotate_a_registered_lineage() {
-    for agent_kind in ["claude", "codex", "opencode"] {
+    for agent_kind in ["claude", "codex", "pi"] {
         for (name, value) in [
             ("BRAIN_WORKSPACE_ID", "22222222-2222-4222-8222-222222222222"),
             ("BRAIN_ACTOR_ID", "other-actor"),
@@ -30,7 +30,7 @@ fn wrong_workspace_actor_and_channel_cannot_rotate_a_registered_lineage() {
 
 #[test]
 fn child_session_start_payload_is_a_noop_for_every_frontend() {
-    for agent_kind in ["claude", "codex", "opencode"] {
+    for agent_kind in ["claude", "codex", "pi"] {
         let (_temporary, db) = fresh_db();
         register_manual_session(&db, agent_kind, "instance", "pending", "Atlas", 1);
         let payload = serde_json::json!({
@@ -54,7 +54,7 @@ fn child_session_start_payload_is_a_noop_for_every_frontend() {
 
 #[test]
 fn a_fork_cannot_displace_a_manual_mapping_for_any_frontend() {
-    for agent_kind in ["claude", "codex", "opencode"] {
+    for agent_kind in ["claude", "codex", "pi"] {
         let (_temporary, db) = fresh_db();
         register_manual_session(&db, agent_kind, "instance", "pending", "Atlas", 1);
 

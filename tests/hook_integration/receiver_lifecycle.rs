@@ -35,7 +35,7 @@ fn late_exact_start_cannot_relock_a_released_receiver_session() {
 
 #[test]
 fn live_exact_receiver_start_remains_authorized_for_every_frontend() {
-    for frontend in [AgentKind::Claude, AgentKind::Codex, AgentKind::OpenCode] {
+    for frontend in [AgentKind::Claude, AgentKind::Codex, AgentKind::Pi] {
         let fixture = registered_receiver(frontend, "bound-native-session", "live-instance");
         assert!(
             SessionStore::mark_completed(&fixture.db, &fixture.session, &fixture.scope)
@@ -59,7 +59,7 @@ fn live_exact_receiver_start_remains_authorized_for_every_frontend() {
 
 #[test]
 fn live_receiver_rotation_and_exact_refire_remain_authorized_for_every_frontend() {
-    for frontend in [AgentKind::Claude, AgentKind::Codex, AgentKind::OpenCode] {
+    for frontend in [AgentKind::Claude, AgentKind::Codex, AgentKind::Pi] {
         let fixture = registered_receiver(frontend, "pending-session", "rotating-instance");
         register_manual_session(
             &fixture.state_path,

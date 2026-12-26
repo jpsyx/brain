@@ -110,7 +110,6 @@ pub fn probe_frontend_compatibility(
                     &command,
                     Some(&context.workspace),
                     Some(home),
-                    crate::agent::LaunchMode::Interactive,
                 )
                 .map(|result| (registration.kind(), result.map(|compat| Some(compat.detail()))))
         })
@@ -283,7 +282,7 @@ fn check_db_schema(path: &Path) -> anyhow::Result<()> {
     // Smoke query: the migration we shipped creates this table. If it's
     // absent the DB is stale or corrupted.
     let conn = rusqlite::Connection::open_with_flags(
-        immutable_sqlite_uri(path),
+        crate::sqlite_snapshot::immutable_uri(path),
         rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY
             | rusqlite::OpenFlags::SQLITE_OPEN_NO_MUTEX
             | rusqlite::OpenFlags::SQLITE_OPEN_URI,
@@ -294,19 +293,6 @@ fn check_db_schema(path: &Path) -> anyhow::Result<()> {
         |_| Ok(()),
     )?;
     Ok(())
-}
-
-fn immutable_sqlite_uri(path: &Path) -> String {
-    let mut uri = String::from("file:");
-    for byte in path.as_os_str().as_encoded_bytes() {
-        if byte.is_ascii_alphanumeric() || matches!(byte, b'/' | b'-' | b'_' | b'.' | b'~') {
-            uri.push(char::from(*byte));
-        } else {
-            write!(uri, "%{byte:02X}").expect("writing to a String cannot fail");
-        }
-    }
-    uri.push_str("?immutable=1");
-    uri
 }
 
 #[cfg(test)]

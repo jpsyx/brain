@@ -318,7 +318,7 @@ fn build_llm_command_rejects_unsafe_or_conflicting_configured_commands() {
         "sh -c 'pi'",
         "pi -a",
         "BRAIN_LIFECYCLE_DIR=x pi",
-        "env BRAIN_OPENCODE_RESUME_ID=x pi",
+        "env BRAIN_LAUNCH_NONCE=x pi",
         "pi --",
         "pi --model",
         "pi $(touch sentinel)",

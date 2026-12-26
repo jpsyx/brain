@@ -361,7 +361,7 @@ def run_brain_receiver_webhook_e2e(
                 "XDG_CACHE_HOME": str(home / ".cache"),
                 "XDG_DATA_HOME": str(home / ".local" / "share"),
                 "XDG_STATE_HOME": str(home / ".local" / "state"),
-                # Prepend private curl shim + supported dir + pinned opencode dir ahead of host PATH.
+                # Prepend private curl shim + supported dir ahead of host PATH.
                 "PATH": build_child_path(prepend_dirs=[shim_dir]),
                 "M1_PROVIDER_BASE_URL": provider.base_url,
             }

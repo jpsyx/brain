@@ -207,8 +207,9 @@ fn ordinary_startup_removes_global_hooks_and_installs_every_workspace_frontend()
         let scripts = root.join(".brain/hooks");
         assert!(scripts.join("agent_session_start_hook.py").is_file());
         assert!(scripts.join("agent_session_stop_hook.py").is_file());
-        assert!(scripts.join("opencode_brain_plugin.js").is_file());
-        assert!(!root.join(".opencode/plugins/brain.js").exists());
+        assert!(scripts.join("pi_brain_extension.ts").is_file());
+        assert!(!scripts.join("opencode_brain_plugin.js").exists());
+        assert!(!root.join(".opencode").exists());
         assert_eq!(
             configured_commands(&root.join(".claude/settings.json"), "SessionStart"),
             vec![
@@ -529,6 +530,12 @@ mod pi_frontend {
     use super::*;
 
     include!("startup_migration/pi_frontend.rs");
+}
+
+mod opencode_removal {
+    use super::*;
+
+    include!("startup_migration/opencode_removal.rs");
 }
 
 mod capture_directory {

@@ -31,13 +31,9 @@ fn long_staged_paths(app: &App) -> Vec<PathBuf> {
         .collect()
 }
 
-fn prompt_from_command(kind: AgentKind, command: &str) -> String {
-    let marker = match kind {
-        AgentKind::OpenCode => " --prompt ",
-        AgentKind::Claude | AgentKind::Codex | AgentKind::Pi => " -- ",
-    };
+fn prompt_from_command(command: &str) -> String {
     let quoted = command
-        .rsplit_once(marker)
+        .rsplit_once(" -- ")
         .map(|(_, quoted)| quoted)
         .expect("frontend prompt argument");
     let output = std::process::Command::new("/bin/sh")
@@ -170,7 +166,6 @@ fn localized_attachment_prompts_are_bounded_after_final_paths_for_every_frontend
                         .as_str()
                         .to_owned(),
                     AgentKind::Codex => "019feb9e-edc0-7252-945a-5e06a30e0eec".to_owned(),
-                    AgentKind::OpenCode => "session-1".to_owned(),
                     AgentKind::Pi => "0199feb9-edc0-7252-945a-5e06a30e0eec".to_owned(),
                 };
                 match kind {
@@ -181,7 +176,7 @@ fn localized_attachment_prompts_are_bounded_after_final_paths_for_every_frontend
                         ));
                         publish_valid_completion(&app, "seed response");
                     }
-                    AgentKind::Codex | AgentKind::OpenCode | AgentKind::Pi => {
+                    AgentKind::Codex | AgentKind::Pi => {
                         publish_valid_rotated_completion(&app, &native_id, "seed response");
                     }
                 }
@@ -253,7 +248,7 @@ fn localized_attachment_prompts_are_bounded_after_final_paths_for_every_frontend
                 "{} with {history:?} touched the main controller",
                 kind.label()
             );
-            let prompt = prompt_from_command(kind, &specifications[0].command);
+            let prompt = prompt_from_command(&specifications[0].command);
             assert!(
                 prompt.len() <= crate::tui::receiver::planning::RECOVERY_PROMPT_BUDGET_BYTES,
                 "{} with {history:?} exceeded the recovery prompt budget",

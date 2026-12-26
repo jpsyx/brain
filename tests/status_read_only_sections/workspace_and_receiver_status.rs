@@ -41,7 +41,7 @@ fn tasks_doctor_is_grouped_by_workspace_and_does_not_write_state() {
     assert!(stdout.contains("Workspace brain"), "{stdout}");
     assert!(stdout.contains("Claude SessionStart"), "{stdout}");
     assert!(stdout.contains("Codex SessionStart"), "{stdout}");
-    assert!(stdout.contains("OpenCode Brain plugin"), "{stdout}");
+    assert!(stdout.contains("pi Brain extension"), "{stdout}");
     assert!(stdout.contains("Features"), "{stdout}");
     assert!(stdout.contains("state database: ready"), "{stdout}");
     assert!(stdout.contains("task schema: incomplete"), "{stdout}");

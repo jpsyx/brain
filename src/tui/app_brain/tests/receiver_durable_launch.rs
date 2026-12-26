@@ -263,17 +263,7 @@ fn every_frontend_uses_initial_launch_data_without_borrowing_the_main_controller
                 .environment
                 .contains(&("BRAIN_CHANNEL".to_owned(), "email".to_owned()))
         );
-        if kind == AgentKind::OpenCode {
-            let policy = specs[0]
-                .environment
-                .iter()
-                .find(|(name, _)| name == "OPENCODE_CONFIG_CONTENT")
-                .map(|(_, value)| value.as_str())
-                .expect("OpenCode inline policy");
-            assert!(policy.contains("advisory prompt enforcement"));
-        } else {
-            assert!(specs[0].command.contains("advisory prompt enforcement"));
-        }
+        assert!(specs[0].command.contains("advisory prompt enforcement"));
         assert_eq!(
             (
                 app.shell.main_view(),

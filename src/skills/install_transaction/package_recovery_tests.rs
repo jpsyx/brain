@@ -23,7 +23,7 @@ fn complete(root: &Path) -> ManagedWorkspacePackage {
 #[test]
 fn every_package_rename_boundary_restores_the_complete_before_generation() {
     let mut points = vec![Checkpoint::Staged];
-    for index in 0..7 {
+    for index in 0..6 {
         points.extend([Checkpoint::BackedUp(index), Checkpoint::Installed(index)]);
     }
     for stop in points {
@@ -145,7 +145,7 @@ fn package_disposal_resumes_after_partial_commit_and_rollback_cleanup() {
                                 != if committed {
                                     Checkpoint::ManifestPublished
                                 } else {
-                                    Checkpoint::Installed(6)
+                                    Checkpoint::Installed(5)
                                 },
                             "process loss"
                         );

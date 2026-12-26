@@ -191,6 +191,8 @@ pub(super) fn journal(journal: &Journal, identity: &InstallIdentity) -> Result<(
             continue;
         }
         let parts: Vec<_> = entry.live.split('/').collect();
+        // A journal written before 0.123.0 also lists the `.opencode` links of the
+        // interrupted sync, and recovery must still be able to finish it.
         ensure!(
             parts.len() == 3
                 && [".agents", ".claude", ".codex", ".opencode"].contains(&parts[0])
@@ -263,7 +265,7 @@ pub(super) fn journal(journal: &Journal, identity: &InstallIdentity) -> Result<(
         }
     }
     for name in &roots {
-        for parent in [".agents", ".claude", ".codex", ".opencode"] {
+        for parent in [".agents", ".claude", ".codex"] {
             ensure!(
                 paths.contains(&format!("{parent}/skills/{name}")),
                 "incomplete recovery inventory"

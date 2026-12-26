@@ -156,13 +156,6 @@ def _hash_trust_files(home: pathlib.Path, frontend: str) -> dict[str, str]:
         if trust.is_file():
             hashes["trust.json"] = hashlib.sha256(trust.read_bytes()).hexdigest()
         return hashes
-    if frontend == "opencode":
-        oc_cfg = home / ".config" / "opencode" / "opencode.json"
-        if oc_cfg.is_file():
-            doc = json.loads(oc_cfg.read_text(encoding="utf-8"))
-            perm_bytes = json.dumps(doc.get("permission", {}), sort_keys=True).encode("utf-8")
-            hashes["opencode.json:permission"] = hashlib.sha256(perm_bytes).hexdigest()
-        return hashes
     return hashes
 
 
@@ -191,14 +184,6 @@ def _seed_pretrusted_root(home: pathlib.Path, ws: pathlib.Path, frontend: str) -
             existing + f'\n[projects."{canonical_ws}"]\ntrust_level = "trusted"\n',
             encoding="utf-8",
         )
-    elif frontend == "opencode":
-        oc_cfg = home / ".config" / "opencode" / "opencode.json"
-        oc_cfg.parent.mkdir(parents=True, exist_ok=True)
-        doc = json.loads(oc_cfg.read_text(encoding="utf-8")) if oc_cfg.is_file() else {}
-        perm = doc.setdefault("permission", {})
-        ext = perm.setdefault("external_directory", {})
-        ext[canonical_ws] = "allow"
-        oc_cfg.write_text(json.dumps(doc, indent=2) + "\n", encoding="utf-8")
     elif frontend == "pi":
         # Installed pi 1.10.0 stores project trust in ~/.pi/agent/trust.json (ProjectTrustStore).
         trust_path = home / ".pi" / "agent" / "trust.json"
@@ -217,8 +202,6 @@ def _compatible_custom_command(frontend: str, model_id: str) -> str:
         return f"{fe_bin} --model {model_id}"
     if frontend == "codex":
         return f"{fe_bin} --model {model_id}"
-    if frontend == "opencode":
-        return f"{fe_bin} --log-level WARN"
     if frontend == "pi":
         return f"{fe_bin} --model {model_id}"
     raise ValueError(f"unsupported frontend: {frontend}")
@@ -233,11 +216,10 @@ def _open_optional_screen(stack: contextlib.ExitStack) -> ScreenHelper | None:
 
 def _allows_startup_turn_retry(frontend: str, *, pre_turn_ready: bool) -> bool:
     """Permit bounded startup-only retries ONLY for frontends without pre-turn lifecycle/ready."""
-    return (not pre_turn_ready) and frontend in ("codex", "opencode")
+    return (not pre_turn_ready) and frontend == "codex"
 
 
 _CODEX_COMPOSER_READY_FALLBACK_SECONDS = 20.0
-_OPENCODE_COMPOSER_READY_FALLBACK_SECONDS = 10.0
 
 
 def _display_width(ch: str) -> int:
@@ -372,8 +354,6 @@ def _composer_ready_from_screen(
     if panel_text is None:
         if frontend == "codex":
             return elapsed >= _CODEX_COMPOSER_READY_FALLBACK_SECONDS
-        if frontend == "opencode":
-            return elapsed >= _OPENCODE_COMPOSER_READY_FALLBACK_SECONDS
         full_text = screen if isinstance(screen, str) else screen.text()
         return "Starting…" not in full_text and "Starting..." not in full_text
     if "Starting…" in panel_text or "Starting..." in panel_text:
@@ -384,12 +364,6 @@ def _composer_ready_from_screen(
             or "›" in panel_text
             or "for shortcuts" in panel_text
             or elapsed >= _CODEX_COMPOSER_READY_FALLBACK_SECONDS
-        )
-    if frontend == "opencode":
-        return (
-            "Ask anything" in panel_text
-            or "ctrl+p" in panel_text.lower()
-            or elapsed >= _OPENCODE_COMPOSER_READY_FALLBACK_SECONDS
         )
     return True
 
@@ -406,8 +380,6 @@ def _turn_in_flight_from_screen(
     text_l = panel_text.lower()
     if frontend == "codex":
         return "esc to interrupt" in text_l or "working (" in text_l
-    if frontend == "opencode":
-        return "esc interrupt" in text_l
     return False
 
 
@@ -652,7 +624,7 @@ def run_a01_manual_variant(
                 "cleared_at": None,
                 "rot_matched_at": None,
             }
-            pre_turn_ready_l1 = frontend not in ("codex", "opencode")
+            pre_turn_ready_l1 = frontend != "codex"
             allow_retry_l1 = _allows_startup_turn_retry(frontend, pre_turn_ready=pre_turn_ready_l1)
 
             with contextlib.ExitStack() as l1_stack:
@@ -666,7 +638,7 @@ def run_a01_manual_variant(
 
                     if st == "wait_main_ready":
                         l1["verified_ids"].update(find_verified_ready_launch_ids(home, ws_id, frontend))
-                        ready_ok = True if frontend in ("codex", "opencode") else bool(l1["verified_ids"])
+                        ready_ok = True if frontend == "codex" else bool(l1["verified_ids"])
                         if (
                             ready_ok
                             and _read_brain_logs(home).count("manual session launch ok") >= 1
@@ -679,7 +651,7 @@ def run_a01_manual_variant(
                         return None
 
                     if st == "send_main_turn":
-                        first_type = 2.8 if frontend == "opencode" else 2.0
+                        first_type = 2.0
                         if model_srv.metrics().matched_requests >= 1:
                             if l1["turn"].get("composer_dirty"):
                                 return _step_interactive_turn_submit(
@@ -732,7 +704,7 @@ def run_a01_manual_variant(
                             l1["verified_ids"].update(
                                 find_verified_ready_launch_ids(home, ws_id, frontend)
                             )
-                            ready_ok = True if frontend in ("codex", "opencode") else (len(l1["verified_ids"]) >= 2)
+                            ready_ok = True if frontend == "codex" else (len(l1["verified_ids"]) >= 2)
                             if (
                                 ready_ok
                                 and _read_brain_logs(home).count("manual session launch ok") >= 2
@@ -745,7 +717,7 @@ def run_a01_manual_variant(
                         return None
 
                     if st == "send_additional_turn":
-                        add_type = 3.0 if frontend == "opencode" else 2.4
+                        add_type = 2.4
                         if model_srv.metrics().matched_requests >= 2:
                             if l1["turn"].get("composer_dirty"):
                                 l1["cleared_at"] = now
@@ -872,7 +844,7 @@ def run_a01_manual_variant(
                 "matched_at": None,
                 "turn": {"sub": 0, "t": time.monotonic(), "attempts": 0, "composer_dirty": False},
             }
-            pre_turn_ready_l2 = frontend not in ("codex", "opencode")
+            pre_turn_ready_l2 = frontend != "codex"
             allow_retry_l2 = _allows_startup_turn_retry(frontend, pre_turn_ready=pre_turn_ready_l2)
 
             with contextlib.ExitStack() as l2_stack:
@@ -887,7 +859,7 @@ def run_a01_manual_variant(
                         l2["new_ids"].update(
                             find_verified_ready_launch_ids(home, ws_id, frontend) - before_ids
                         )
-                        ready_ok = True if frontend in ("codex", "opencode") else (len(l2["new_ids"]) >= 2)
+                        ready_ok = True if frontend == "codex" else (len(l2["new_ids"]) >= 2)
                         if (
                             ready_ok
                             and _read_brain_logs(home).count("manual session launch ok")
@@ -899,7 +871,7 @@ def run_a01_manual_variant(
                             l2["turn"] = {"sub": 0, "t": now, "attempts": 0, "composer_dirty": False}
                         return None
                     if st == "send_resumed_turn":
-                        res_type = 3.0 if frontend == "opencode" else 2.2
+                        res_type = 2.2
                         return _step_interactive_turn_submit(
                             l2["turn"],
                             now=now,
@@ -1100,7 +1072,7 @@ def run_a01_restart_palette(
                 "turn_retries": 0,
             }
             allow_retry_rst = _allows_startup_turn_retry(
-                frontend, pre_turn_ready=(frontend not in ("codex", "opencode"))
+                frontend, pre_turn_ready=(frontend != "codex")
             )
 
             with contextlib.ExitStack() as rst_stack:
@@ -1116,7 +1088,7 @@ def run_a01_restart_palette(
                         ids = find_verified_ready_launch_ids(home, ws_id, frontend)
                         ok_cnt = _read_brain_logs(home).count("manual session launch ok")
                         brows = _query_brain_sessions(state_db, frontend)
-                        ready_ok = True if frontend in ("codex", "opencode") else bool(ids)
+                        ready_ok = True if frontend == "codex" else bool(ids)
                         if ready_ok and ok_cnt >= 1 and brows:
                             st["stage"] = "send_pre_restart_turn"
                             st["t_stage"] = now
@@ -1155,7 +1127,7 @@ def run_a01_restart_palette(
                             composer_ready=_composer_ready_from_screen(frontend, snap, elapsed=dt),
                             turn_in_flight=_turn_in_flight_from_screen(frontend, snap),
                             initial_focus_delay=1.2,
-                            initial_type_delay=2.8 if frontend == "opencode" else 2.0,
+                            initial_type_delay=2.0,
                         )
 
                     if cur == "trigger_restart":
@@ -1177,7 +1149,7 @@ def run_a01_restart_palette(
                                 - st["before_ids"]
                             )
                             ok_cnt = _read_brain_logs(home).count("manual session launch ok")
-                            ready_ok = True if frontend in ("codex", "opencode") else bool(new_ids)
+                            ready_ok = True if frontend == "codex" else bool(new_ids)
                             if ready_ok and ok_cnt > st["before_ok"]:
                                 st["after_ids"].update(new_ids)
                                 st["stage"] = "send_post_restart_turn"
@@ -1197,7 +1169,7 @@ def run_a01_restart_palette(
                             composer_ready=_composer_ready_from_screen(frontend, snap, elapsed=dt),
                             turn_in_flight=_turn_in_flight_from_screen(frontend, snap),
                             initial_focus_delay=1.5,
-                            initial_type_delay=3.0 if frontend == "opencode" else 2.2,
+                            initial_type_delay=2.2,
                         )
 
                     return None

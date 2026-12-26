@@ -84,7 +84,12 @@ pub(super) fn render(
         output.insert(name, files);
     }
     ensure!(!output.is_empty(), "target produced no skills");
-    for frontend in [".claude/skills", ".codex/skills", ".opencode/skills"] {
+    let mut frontends = vec![".claude/skills", ".codex/skills"];
+    // Targets before 0.123.0 also link every skill for OpenCode.
+    if root.join(".opencode/skills").try_exists()? {
+        frontends.push(".opencode/skills");
+    }
+    for frontend in frontends {
         let mut names = Vec::new();
         for entry in fs::read_dir(root.join(frontend))? {
             let entry = entry?;

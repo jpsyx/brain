@@ -261,7 +261,6 @@ fn d42_bare_default_codex_vs_custom_codex_cmd_both_refuse_unsupported_0179() {
             &custom_bin.display().to_string(),
             Some(app.context.workspace()),
             Some(&home),
-            crate::agent::LaunchMode::Interactive,
         )
         .expect("Codex decision")
         .expect_err("custom codex_cmd 0.179.0 must fail closed");
@@ -452,73 +451,34 @@ fn d42_ordinary_email_and_sms_receiver_refuse_unsupported_codex_and_exhaust_plan
 }
 
 #[test]
-fn d42_recovery_email_and_sms_receiver_refuse_unsupported_codex_and_opencode_without_mini() {
+fn d42_recovery_email_and_sms_receiver_refuse_unsupported_codex() {
     use super::receiver_durable_support::{ReceiverClock, accept_email_job};
     use crate::state::{ReceiverJobState, ReceiverSessionBinding};
 
+    let kind = AgentKind::Codex;
     let cases = [
-        (
-            "codex-email-recovery",
-            Channel::Email,
-            AgentKind::Codex,
-            "codex_cmd",
-            "echo 'codex-cli 0.179.0'",
-        ),
-        (
-            "codex-sms-recovery",
-            Channel::Sms,
-            AgentKind::Codex,
-            "codex_cmd",
-            "echo 'codex-cli 0.179.0'",
-        ),
-        (
-            "opencode-no-mini-email-recovery",
-            Channel::Email,
-            AgentKind::OpenCode,
-            "opencode_cmd",
-            "if [ \"$1\" = \"--version\" ]; then echo '1.19.5'; exit 0; fi\nif [ \"$1\" = \"--help\" ]; then echo 'Usage: opencode --agent --prompt --session'; exit 0; fi\nif [ \"$1\" = \"session\" ] && [ \"$2\" = \"list\" ]; then echo 'session list --format json --pure'; exit 0; fi\nif [ \"$1\" = \"debug\" ] && [ \"$2\" = \"config\" ] && [ \"$3\" = \"--help\" ]; then echo 'debug config --pure'; exit 0; fi\nif [ \"$1\" = \"debug\" ] && [ \"$2\" = \"config\" ]; then echo '{}'; exit 0; fi",
-        ),
-        (
-            "opencode-no-mini-sms-recovery",
-            Channel::Sms,
-            AgentKind::OpenCode,
-            "opencode_cmd",
-            "if [ \"$1\" = \"--version\" ]; then echo '1.19.5'; exit 0; fi\nif [ \"$1\" = \"--help\" ]; then echo 'Usage: opencode --agent --prompt --session'; exit 0; fi\nif [ \"$1\" = \"session\" ] && [ \"$2\" = \"list\" ]; then echo 'session list --format json --pure'; exit 0; fi\nif [ \"$1\" = \"debug\" ] && [ \"$2\" = \"config\" ] && [ \"$3\" = \"--help\" ]; then echo 'debug config --pure'; exit 0; fi\nif [ \"$1\" = \"debug\" ] && [ \"$2\" = \"config\" ]; then echo '{}'; exit 0; fi",
-        ),
+        ("codex-email-recovery", Channel::Email),
+        ("codex-sms-recovery", Channel::Sms),
     ];
 
-    for (label, channel, kind, env_key, body) in cases {
+    for (label, channel) in cases {
         let tmp = tempfile::tempdir().unwrap();
         let probe_log = tmp.path().join(format!("{label}-probes.log"));
-        let bad_bin = if kind == AgentKind::Codex {
-            let version_file = tmp.path().join(format!("{label}-version.txt"));
-            std::fs::write(&version_file, "codex-cli 0.179.0\n").unwrap();
-            let cfg = format!(
-                "VERSION_FILE={}\nTOUCH_FLAG=--version|{}\nTOUCH_FLAG=app-server|{}\n",
-                version_file.display(),
-                probe_log.display(),
-                probe_log.display(),
-            );
-            crate::agent::compiled_fixture::install_fixture(tmp.path(), label, &cfg)
-        } else {
-            let script = tmp.path().join(format!("{label}.sh"));
-            std::fs::write(
-                &script,
-                format!(
-                    "#!/bin/sh\necho \"$1\" >> '{}'\n{body}\nexit 0\n",
-                    probe_log.display()
-                ),
-            )
-            .unwrap();
-            std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o755)).unwrap();
-            crate::agent::compiled_fixture::wrap_script(tmp.path(), label, &script, &[])
-        };
+        let version_file = tmp.path().join(format!("{label}-version.txt"));
+        std::fs::write(&version_file, "codex-cli 0.179.0\n").unwrap();
+        let cfg = format!(
+            "VERSION_FILE={}\nTOUCH_FLAG=--version|{}\nTOUCH_FLAG=app-server|{}\n",
+            version_file.display(),
+            probe_log.display(),
+            probe_log.display(),
+        );
+        let bad_bin = crate::agent::compiled_fixture::install_fixture(tmp.path(), label, &cfg);
         let bad_cmd = bad_bin.display().to_string();
 
         let cli = Cli::parse_from(["tasks"]);
         let mut app = fixtures::test_app_with_agent_command(&tmp, &cli, kind, &bad_cmd);
         // Recovery resolves the configured command from env.json, so write bad_cmd there!
-        set_workspace_env_cmd(tmp.path(), env_key, &bad_cmd);
+        set_workspace_env_cmd(tmp.path(), "codex_cmd", &bad_cmd);
         app.receiver.record_intent(true);
         let clock = ReceiverClock::new();
         app.services
@@ -580,7 +540,7 @@ fn d42_recovery_email_and_sms_receiver_refuse_unsupported_codex_and_opencode_wit
             "{label}: recovery MUST actually invoke bad_bin compatibility probe (log={logged:?})"
         );
         assert!(
-            !logged.lines().any(|l| l == "app-server" || l == "--agent"),
+            !logged.lines().any(|l| l == "app-server"),
             "{label}: incompatible frontend must fail before app-server/spawn (log={logged:?})"
         );
         assert!(

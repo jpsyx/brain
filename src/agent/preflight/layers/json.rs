@@ -8,11 +8,6 @@ use serde::{
 };
 use serde_json::{Map, Number, Value};
 
-const BUNDLED_OPENCODE_PLUGIN: &str = include_str!(concat!(
-    env!("CARGO_MANIFEST_DIR"),
-    "/scripts/opencode_brain_plugin.js"
-));
-
 struct UniqueValue;
 
 impl<'de> DeserializeSeed<'de> for UniqueValue {
@@ -156,12 +151,6 @@ pub(in crate::agent::preflight) fn has_unsafe_substitution(value: &str) -> bool 
         || value.contains('`')
         || value.contains("{env:")
         || value.contains("{file:")
-}
-
-/// Whether `bytes` exactly match Brain's bundled OpenCode lifecycle plugin.
-#[must_use]
-pub(super) fn is_known_brain_opencode_plugin(bytes: &[u8]) -> bool {
-    bytes == BUNDLED_OPENCODE_PLUGIN.as_bytes()
 }
 
 /// Whether `value` is a non-empty array, object, non-blank string, or `true`.

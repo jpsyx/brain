@@ -43,7 +43,7 @@ fn lifecycle_completion_waits_for_the_answer_artifact_before_cleanup() {
 
 #[test]
 fn child_exit_removes_only_the_exact_instance_files() {
-    let (_temporary, mut app, db, accepted, transport) = launched_receiver(AgentKind::OpenCode);
+    let (_temporary, mut app, db, accepted, transport) = launched_receiver(AgentKind::Pi);
     let durable_before = db.receiver_job(accepted.job_id()).unwrap().unwrap();
     let files = ReceiverInstanceFiles::seed(&app, false);
     transport.set_alive(false);

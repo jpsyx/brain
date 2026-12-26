@@ -46,7 +46,6 @@ impl TestWorkspaceFixture {
         .expect("write habits");
         let fake_claude = crate::agent::compiled_fixture::fake_claude_bin();
         let fake_codex = crate::agent::compiled_fixture::fake_codex_bin();
-        let fake_opencode = crate::agent::compiled_fixture::fake_opencode_bin();
         let fake_pi = crate::agent::compiled_fixture::fake_pi_bin();
         std::fs::write(
             root.join(".config/config.json"),
@@ -91,10 +90,6 @@ impl TestWorkspaceFixture {
                             (
                                 "codex_cmd".to_owned(),
                                 serde_json::Value::String(fake_codex.display().to_string()),
-                            ),
-                            (
-                                "opencode_cmd".to_owned(),
-                                serde_json::Value::String(fake_opencode.display().to_string()),
                             ),
                             (
                                 "pi_cmd".to_owned(),
@@ -260,29 +255,10 @@ pub(super) fn assert_workspace_only_launch_spec(
     let trusted_argument = match kind {
         AgentKind::Claude | AgentKind::Pi => "--append-system-prompt ",
         AgentKind::Codex => "developer_instructions=",
-        AgentKind::OpenCode => "--agent brain",
     };
-    let prompt_argument = match kind {
-        AgentKind::OpenCode => format!("--prompt {}", crate::session::shell_quote(prompt)),
-        AgentKind::Claude | AgentKind::Codex | AgentKind::Pi => {
-            format!("-- {}", crate::session::shell_quote(prompt))
-        }
-    };
+    let prompt_argument = format!("-- {}", crate::session::shell_quote(prompt));
 
     assert_eq!(spec.cwd, root);
-    if kind == AgentKind::OpenCode {
-        let config = spec
-            .environment
-            .iter()
-            .find(|(name, _)| name == "OPENCODE_CONFIG_CONTENT")
-            .and_then(|(_, value)| serde_json::from_str::<serde_json::Value>(value).ok())
-            .expect("OpenCode inline configuration");
-        assert!(
-            config["agent"]["brain"]["prompt"]
-                .as_str()
-                .is_some_and(|value| value.contains("advisory prompt enforcement"))
-        );
-    }
     let policy_offset = spec
         .command
         .find(trusted_argument)
@@ -291,7 +267,7 @@ pub(super) fn assert_workspace_only_launch_spec(
         .command
         .find(&prompt_argument)
         .expect("separate user prompt after the option terminator");
-    assert!(kind == AgentKind::OpenCode || policy_offset < prompt_offset);
+    assert!(policy_offset < prompt_offset);
     assert!(spec.command.ends_with(&prompt_argument));
     assert_eq!(
         environment_value(spec, "BRAIN_ACTOR_ID"),
@@ -318,20 +294,7 @@ pub(super) fn environment_value<'a>(spec: &'a LaunchSpec, name: &str) -> &'a str
 }
 
 pub(super) fn assert_shared_launch_instructions(spec: &LaunchSpec, kind: AgentKind, channel: &str) {
-    let payload = if kind == AgentKind::OpenCode {
-        let (_, config) = spec
-            .environment
-            .iter()
-            .find(|(name, _)| name == "OPENCODE_CONFIG_CONTENT")
-            .unwrap();
-        let config: serde_json::Value = serde_json::from_str(config).unwrap();
-        config["agent"]["brain"]["prompt"]
-            .as_str()
-            .unwrap()
-            .to_owned()
-    } else {
-        spec.command.clone()
-    };
+    let payload = &spec.command;
     assert!(
         payload.contains("Shared fixture instructions."),
         "missing workspace guidance for {kind:?}"

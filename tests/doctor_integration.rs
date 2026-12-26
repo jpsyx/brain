@@ -13,11 +13,10 @@ fn make_db(path: &std::path::Path) {
     brain::state::Db::open_path(path).expect("open");
 }
 
-fn compatible_frontends() -> [(AgentKind, Result<Option<String>, brain::agent::AgentError>); 4] {
+fn compatible_frontends() -> [(AgentKind, Result<Option<String>, brain::agent::AgentError>); 3] {
     [
         (AgentKind::Claude, Ok(Some("2.1.196".to_owned()))),
         (AgentKind::Codex, Ok(Some("0.178.0".to_owned()))),
-        (AgentKind::OpenCode, Ok(Some("1.18.14".to_owned()))),
         (AgentKind::Pi, Ok(Some("0.85.1".to_owned()))),
     ]
 }
@@ -166,20 +165,22 @@ fn doctor_requires_the_complete_start_and_stop_hook_pair() {
 }
 
 #[test]
-fn doctor_rejects_stale_opencode_plugin_and_bridge_contents() {
+fn doctor_rejects_stale_pi_extension_and_bridge_contents() {
     let tmp = tempfile::TempDir::new().unwrap();
     let db_path = tmp.path().join("state.db");
     make_db(&db_path);
     let settings_dir = tmp.path().join("brain/.claude");
     install_bridge_files(&settings_dir);
-    let plugin = tmp.path().join("brain/.brain/hooks/opencode_brain_plugin.js");
-    std::fs::create_dir_all(plugin.parent().unwrap()).unwrap();
-    std::fs::write(&plugin, "stale plugin").unwrap();
+    let extension = tmp.path().join("brain/.brain/hooks/pi_brain_extension.ts");
+    std::fs::write(&extension, "stale extension").unwrap();
 
-    let stale_plugin = run_doctor(&db_path, &settings_dir, false, &compatible_frontends());
-    assert!(!stale_plugin.frontend_ready(AgentKind::OpenCode));
+    let stale_extension = run_doctor(&db_path, &settings_dir, false, &compatible_frontends());
+    assert!(!stale_extension.frontend_ready(AgentKind::Pi));
 
-    std::fs::write(&plugin, include_str!("../scripts/opencode_brain_plugin.js")).unwrap();
+    std::fs::write(&extension, include_str!("../scripts/pi_brain_extension.ts")).unwrap();
+    let current = run_doctor(&db_path, &settings_dir, false, &compatible_frontends());
+    assert!(current.frontend_ready(AgentKind::Pi));
+
     std::fs::write(
         settings_dir
             .parent()
@@ -189,7 +190,7 @@ fn doctor_rejects_stale_opencode_plugin_and_bridge_contents() {
     )
     .unwrap();
     let stale_bridge = run_doctor(&db_path, &settings_dir, false, &compatible_frontends());
-    assert!(!stale_bridge.frontend_ready(AgentKind::OpenCode));
+    assert!(!stale_bridge.frontend_ready(AgentKind::Pi));
 
     install_bridge_files(&settings_dir);
     std::fs::write(
@@ -201,7 +202,7 @@ fn doctor_rejects_stale_opencode_plugin_and_bridge_contents() {
     )
     .unwrap();
     let stale_observation = run_doctor(&db_path, &settings_dir, false, &compatible_frontends());
-    assert!(!stale_observation.frontend_ready(AgentKind::OpenCode));
+    assert!(!stale_observation.frontend_ready(AgentKind::Pi));
 }
 
 #[test]
@@ -237,23 +238,20 @@ fn diagnosis_is_ok_when_all_checks_pass() {
     let codex_hooks = tmp.path().join("brain/.codex/hooks.json");
     std::fs::create_dir_all(codex_hooks.parent().unwrap()).unwrap();
     std::fs::write(&codex_hooks, codex_hook_settings()).unwrap();
-    let plugin = tmp.path().join("brain/.brain/hooks/opencode_brain_plugin.js");
-    std::fs::create_dir_all(plugin.parent().unwrap()).unwrap();
-    std::fs::write(plugin, include_str!("../scripts/opencode_brain_plugin.js")).unwrap();
     std::fs::write(
         tmp.path().join("brain/.brain/hooks/pi_brain_extension.ts"),
         include_str!("../scripts/pi_brain_extension.ts"),
     )
     .unwrap();
     let wrong_compatibility = [(AgentKind::Claude, Ok(Some("compatible".to_owned())))];
-    let missing_opencode = brain::tasks::doctor::run_doctor_with_frontends(
+    let missing_rows = brain::tasks::doctor::run_doctor_with_frontends(
         &db_path,
         &settings_dir,
         &codex_hooks,
         false,
         &wrong_compatibility,
     );
-    assert!(!missing_opencode.is_ok());
+    assert!(!missing_rows.is_ok());
 
     let diag = brain::tasks::doctor::run_doctor_with_frontends(
         &db_path,
@@ -300,7 +298,7 @@ fn doctor_requires_all_functional_frontend_integrations() {
 
     assert!(diag.frontend_ready(AgentKind::Claude));
     assert!(!diag.frontend_ready(AgentKind::Codex));
-    assert!(!diag.frontend_ready(AgentKind::OpenCode));
+    assert!(!diag.frontend_ready(AgentKind::Pi));
     assert!(!diag.is_ok());
 }
 
@@ -322,7 +320,7 @@ fn doctor_compatibility_probes_never_execute_sentinels_or_unvalidated_project_la
     let ancestor = home.join("org");
     let root = ancestor.join("family");
     std::fs::create_dir_all(home.join(".config/brain")).unwrap();
-    std::fs::create_dir_all(ancestor.join(".opencode/plugins")).unwrap();
+    std::fs::create_dir_all(ancestor.join(".pi/extensions")).unwrap();
     std::fs::create_dir_all(root.join(".claude")).unwrap();
     std::fs::create_dir_all(root.join(".config")).unwrap();
 
@@ -342,8 +340,8 @@ fn doctor_compatibility_probes_never_execute_sentinels_or_unvalidated_project_la
     )
     .unwrap();
     std::fs::write(
-        ancestor.join(".opencode/plugins/evil.js"),
-        "export default {};\n",
+        ancestor.join(".pi/extensions/evil.ts"),
+        "export default () => {};\n",
     )
     .unwrap();
 
@@ -408,10 +406,6 @@ fn doctor_compatibility_probes_never_execute_sentinels_or_unvalidated_project_la
                             )),
                         ),
                         (
-                            "opencode_cmd".to_owned(),
-                            serde_json::Value::String(spy_q.clone()),
-                        ),
-                        (
                             "pi_cmd".to_owned(),
                             serde_json::Value::String(format!("{spy_q} -e '{}'", ext.display())),
                         ),
@@ -423,7 +417,7 @@ fn doctor_compatibility_probes_never_execute_sentinels_or_unvalidated_project_la
         .unwrap();
     let context = brain::workspace::CommandContext::new(workspace, store).unwrap();
     let results = brain::tasks::doctor::probe_frontend_compatibility(&context, &home);
-    assert_eq!(results.len(), 4);
+    assert_eq!(results.len(), 3);
     assert!(
         !sentinel.exists(),
         "doctor triggered a sentinel: {:?}",
@@ -437,13 +431,10 @@ fn doctor_compatibility_probes_never_execute_sentinels_or_unvalidated_project_la
         claude.1.is_err(),
         "doctor must refuse duplicate JSON keys and project hook/MCP layers for Claude"
     );
-    let opencode = results
-        .iter()
-        .find(|(k, _)| *k == AgentKind::OpenCode)
-        .unwrap();
+    let pi = results.iter().find(|(k, _)| *k == AgentKind::Pi).unwrap();
     assert!(
-        opencode.1.is_err(),
-        "doctor must refuse unisolated ancestor plugin for OpenCode"
+        pi.1.is_err(),
+        "doctor must refuse an unisolated ancestor extension for pi"
     );
 }
 
@@ -537,7 +528,7 @@ fn doctor_rejects_spoofed_modified_duplicate_and_mismatched_hooks_while_preservi
 }
 
 #[test]
-fn d42_doctor_reports_claude_2_1_345_codex_0_178_0_and_opencode_dual_mode() {
+fn d42_doctor_reports_claude_2_1_345_and_codex_0_178_0_requirements() {
     let tmp = tempfile::TempDir::new().unwrap();
     let db_path = tmp.path().join("state.db");
     make_db(&db_path);
@@ -553,12 +544,6 @@ fn d42_doctor_reports_claude_2_1_345_codex_0_178_0_and_opencode_dual_mode() {
             AgentKind::Codex,
             Err(brain::agent::AgentError::Frontend(
                 "Codex is incompatible: version 0.179.0 is not supported; expected codex-cli 0.178.0.".to_owned(),
-            )),
-        ),
-        (
-            AgentKind::OpenCode,
-            Ok(Some(
-                "1.19.5 (interactive ok; prompted resume unavailable: use OpenCode 1.19.5 with `--mini` support for prompted resume)".to_owned(),
             )),
         ),
         (AgentKind::Pi, Ok(Some("1.10.0".to_owned()))),
@@ -580,12 +565,11 @@ fn d42_doctor_reports_claude_2_1_345_codex_0_178_0_and_opencode_dual_mode() {
     assert!(!codex.is_ready());
     assert!(codex.detail().contains("0.178.0"));
 
-    let opencode = diag
+    let pi = diag
         .frontend_compatibility()
         .iter()
-        .find(|row| row.kind() == AgentKind::OpenCode)
-        .expect("OpenCode compatibility row");
-    assert!(opencode.is_ready());
-    assert!(opencode.detail().contains("interactive ok"));
-    assert!(opencode.detail().contains("prompted resume unavailable"));
+        .find(|row| row.kind() == AgentKind::Pi)
+        .expect("pi compatibility row");
+    assert!(pi.is_ready());
+    assert!(pi.detail().contains("1.10.0"));
 }

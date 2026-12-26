@@ -11,7 +11,7 @@ fn fresh_lifecycle(
     let instance = match agent_kind {
         "claude" => "22222222-2222-4222-8222-222222222222",
         "codex" => "33333333-3333-4333-8333-333333333333",
-        "opencode" => "44444444-4444-4444-8444-444444444444",
+        "pi" => "44444444-4444-4444-8444-444444444444",
         _ => unreachable!("complete frontend fixture"),
     }
     .to_owned();
@@ -23,7 +23,7 @@ fn fresh_lifecycle(
 #[test]
 fn normalized_completion_contract_preserves_exact_identity_for_every_frontend() {
     const JOB_TOKEN: &str = "33333333-3333-4333-8333-333333333333";
-    for agent_kind in ["claude", "codex", "opencode"] {
+    for agent_kind in ["claude", "codex", "pi"] {
         let session_id = format!("{agent_kind}-session");
         let (_temporary, state_db, response_dir, instance) =
             fresh_lifecycle(agent_kind, &session_id);
@@ -95,7 +95,7 @@ fn normalized_completion_contract_preserves_exact_identity_for_every_frontend() 
 
 #[test]
 fn thread_id_is_a_codex_only_compatibility_input() {
-    for agent_kind in ["claude", "opencode"] {
+    for agent_kind in ["claude", "pi"] {
         let session_id = format!("{agent_kind}-session");
         let (_temporary, state_db, response_dir, instance) =
             fresh_lifecycle(agent_kind, &session_id);
@@ -121,7 +121,7 @@ fn thread_id_is_a_codex_only_compatibility_input() {
 
 #[test]
 fn transcript_fallback_is_claude_only() {
-    for agent_kind in ["codex", "opencode"] {
+    for agent_kind in ["codex", "pi"] {
         let session_id = format!("{agent_kind}-session");
         let (temporary, state_db, response_dir, instance) =
             fresh_lifecycle(agent_kind, &session_id);
@@ -154,7 +154,7 @@ fn transcript_fallback_is_claude_only() {
 #[test]
 fn duplicate_and_mismatched_completion_events_are_noops() {
     let session_id = "protected-session";
-    let (_temporary, state_db, response_dir, instance) = fresh_lifecycle("opencode", session_id);
+    let (_temporary, state_db, response_dir, instance) = fresh_lifecycle("pi", session_id);
     let target = response_dir.join("response.json");
     let complete = || {
         run_hook(
@@ -162,7 +162,7 @@ fn duplicate_and_mismatched_completion_events_are_noops() {
                 "agent_session_stop_hook.py",
                 &state_db,
                 &response_dir,
-                "opencode",
+                "pi",
                 &instance,
                 "response",
             ),
@@ -180,7 +180,7 @@ fn duplicate_and_mismatched_completion_events_are_noops() {
         b"preserve duplicate target"
     );
 
-    for (agent_kind, instance) in [("claude", instance.as_str()), ("opencode", "other-shell")] {
+    for (agent_kind, instance) in [("claude", instance.as_str()), ("pi", "other-shell")] {
         if target.exists() {
             std::fs::remove_file(&target).unwrap();
         }
@@ -211,13 +211,12 @@ fn wrong_workspace_actor_and_channel_cannot_complete_a_registered_lineage() {
         ("BRAIN_CHANNEL", "email"),
     ] {
         let session_id = "protected-session";
-        let (_temporary, state_db, response_dir, instance) =
-            fresh_lifecycle("opencode", session_id);
+        let (_temporary, state_db, response_dir, instance) = fresh_lifecycle("pi", session_id);
         let mut command = attributed_hook_command(
             "agent_session_stop_hook.py",
             &state_db,
             &response_dir,
-            "opencode",
+            "pi",
             &instance,
             "response",
         );
@@ -239,7 +238,7 @@ fn wrong_workspace_actor_and_channel_cannot_complete_a_registered_lineage() {
 
 #[test]
 fn child_completion_payload_is_a_noop_for_every_frontend() {
-    for agent_kind in ["claude", "codex", "opencode"] {
+    for agent_kind in ["claude", "codex", "pi"] {
         let session_id = format!("{agent_kind}-child");
         let (_temporary, state_db, response_dir, instance) =
             fresh_lifecycle(agent_kind, &session_id);
@@ -268,7 +267,7 @@ fn child_completion_payload_is_a_noop_for_every_frontend() {
 #[test]
 fn sqlite_commit_failure_restores_exact_prior_artifact_and_active_status() {
     let session_id = "commit-failure";
-    let (_temporary, state_db, response_dir, instance) = fresh_lifecycle("opencode", session_id);
+    let (_temporary, state_db, response_dir, instance) = fresh_lifecycle("pi", session_id);
     std::fs::create_dir_all(&response_dir).unwrap();
     let target = response_dir.join("response.json");
     std::fs::write(&target, b"prior artifact bytes").unwrap();
@@ -295,7 +294,7 @@ fn sqlite_commit_failure_restores_exact_prior_artifact_and_active_status() {
             "agent_session_stop_hook.py",
             &state_db,
             &response_dir,
-            "opencode",
+            "pi",
             &instance,
             "response",
         ),

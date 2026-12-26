@@ -127,14 +127,12 @@ fn fresh_registration_guard_releases_only_the_exact_run_owner_unless_committed()
 #[test]
 fn resume_registration_claims_only_the_exact_matching_native_session() {
     let db = Db::open_in_memory().expect("state DB");
-    let scope = scope(crate::agent::AgentKind::OpenCode);
+    let scope = scope(crate::agent::AgentKind::Pi);
     let conversation_id = conversation_id(&db, &scope);
     let candidate = AgentSession::new("native-session").expect("native session");
-    let binding = crate::state::ReceiverSessionBinding::new(
-        crate::agent::AgentKind::OpenCode,
-        candidate.as_str(),
-    )
-    .expect("native binding");
+    let binding =
+        crate::state::ReceiverSessionBinding::new(crate::agent::AgentKind::Pi, candidate.as_str())
+            .expect("native binding");
     db.update_receiver_conversation(conversation_id, "", Some(&binding), 100)
         .expect("seed exact receiver binding");
     SessionStore::register(&db, &candidate, "old-owner", 10, &scope).expect("register candidate");

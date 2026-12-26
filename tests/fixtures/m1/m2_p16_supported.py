@@ -52,7 +52,7 @@ def _handle_p16(
     _, frontend = case_key.split(":")
     helper_path = require_m2_screen()
     flag = FRONTEND_CLI_FLAGS[frontend]
-    label = {"claude": "Claude", "codex": "Codex", "opencode": "OpenCode", "pi": "pi"}[frontend]
+    label = {"claude": "Claude", "codex": "Codex", "pi": "pi"}[frontend]
     uid = uuid.uuid4().hex[:6]
     n1, n2 = f"m2p16f{uid}", f"m2p16r{uid}"
     turns = [
@@ -118,13 +118,12 @@ def _handle_p16(
                 dt = now - p1["t"]
                 text = snap.text()
                 starting = "Starting…" in text or "Starting..." in text
-                oc_ready = frontend != "opencode" or "Ask anything" in text or dt >= 5.0
                 if p1["stage"] == "wait":
                     if _read_brain_logs(home).count("manual session launch ok") >= 1 and _query_brain_sessions(state_db, frontend):
                         p1["stage"], p1["t"], p1["sub"] = "turn", now, 0
                     return None
                 if p1["stage"] == "turn":
-                    if p1["sub"] == 0 and not starting and oc_ready and dt >= 0.8:
+                    if p1["sub"] == 0 and not starting and dt >= 0.8:
                         p1["sub"] = 1; p1["t"] = now; return ALT_L
                     if p1["sub"] == 1 and dt >= 0.8: p1["sub"] = 2; p1["t"] = now; return f"Reply concisely to {n1}".encode()
                     if p1["sub"] == 2 and dt >= 0.8: p1["sub"] = 3; p1["t"] = now; return b"\r"
@@ -169,13 +168,12 @@ def _handle_p16(
                 dt = now - p2["t"]
                 text = snap.text()
                 starting = "Starting…" in text or "Starting..." in text
-                oc_ready = frontend != "opencode" or "Ask anything" in text or dt >= 5.0
                 if p2["stage"] == "wait":
                     if _read_brain_logs(home).count("manual session launch ok") > before_l2:
                         p2["stage"], p2["t"], p2["sub"] = "turn", now, 0
                     return None
                 if p2["stage"] == "turn":
-                    if p2["sub"] == 0 and not starting and oc_ready and dt >= 0.8:
+                    if p2["sub"] == 0 and not starting and dt >= 0.8:
                         p2["sub"] = 1; p2["t"] = now; return ALT_L
                     if p2["sub"] == 1 and dt >= 0.8: p2["sub"] = 2; p2["t"] = now; return f"Reply concisely to {n2}".encode()
                     if p2["sub"] == 2 and dt >= 0.8: p2["sub"] = 3; p2["t"] = now; return b"\r"

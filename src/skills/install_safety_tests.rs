@@ -115,7 +115,6 @@ fn every_split_successor_refuses_user_source_and_destination_collisions_before_p
             ".agents/skills",
             ".claude/skills",
             ".codex/skills",
-            ".opencode/skills",
         ] {
             let root = tempfile::tempdir().unwrap();
             let source = root.path().join(parent).join(name).join("SKILL.md");

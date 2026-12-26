@@ -63,7 +63,7 @@ fn first_published_artifact_failure_restores_instructions_skills_extras_and_fron
     locked.recover(&mut NoStamp).unwrap();
     assert_eq!(fs::read(root.path().join("AGENTS.md")).unwrap(), old);
     assert_eq!(fs::read(extra).unwrap(), b"custom");
-    for parent in [".agents", ".claude", ".codex", ".opencode"] {
+    for parent in [".agents", ".claude", ".codex"] {
         assert_eq!(
             fs::read(root.path().join(parent).join("skills/todo/SKILL.md")).unwrap(),
             b"old"

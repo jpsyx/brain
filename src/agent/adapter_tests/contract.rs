@@ -6,7 +6,7 @@ use crate::{
     agent::{
         AgentController, AgentError, AgentKind, AgentObservationBoundary, AgentObservationCursor,
         AgentObservationPhase, AgentObservationRequest, AgentObservationResult, AgentTransport,
-        LaunchSpec, OpenCodeFrontend, PiFrontend, SessionScope, SessionStore,
+        LaunchSpec, PiFrontend, SessionScope, SessionStore,
     },
     state::Db,
     workspace::{CommandContext, MachineRegistry, RegistryStore, WorkspaceRecord},
@@ -65,10 +65,6 @@ fn codex_frontend(command: &str) -> Box<dyn AgentFrontend> {
     Box::new(CodexFrontend::new(command))
 }
 
-fn opencode_frontend(command: &str) -> Box<dyn AgentFrontend> {
-    Box::new(OpenCodeFrontend::new(command).with_test_compatibility("1.19.5", true))
-}
-
 /// pi's session discovery is pinned at a directory that cannot exist, so the
 /// contract's resume assertions never depend on the developer's own `~/.pi`.
 fn pi_frontend(command: &str) -> Box<dyn AgentFrontend> {
@@ -78,7 +74,7 @@ fn pi_frontend(command: &str) -> Box<dyn AgentFrontend> {
     )
 }
 
-fn frontend_contracts() -> [FrontendContract; 4] {
+fn frontend_contracts() -> [FrontendContract; 3] {
     [
         FrontendContract {
             kind: AgentKind::Claude,
@@ -111,22 +107,6 @@ fn frontend_contracts() -> [FrontendContract; 4] {
             resume_prompt_command: "codex-contract resume 'resume-1' -- 'receiver prompt'",
             completion: CompletionStrategy::Hook,
             receiver_resume: Some(false),
-        },
-        FrontendContract {
-            kind: AgentKind::OpenCode,
-            label: "OpenCode",
-            configured_key: "opencode_cmd",
-            configured_value: "opencode-contract",
-            frontend: opencode_frontend,
-            submit: b"\r",
-            busy_turn_follow_up: b"\x1b[200~follow\x1b[201~\r",
-            new_session: b"/new\r",
-            fresh_command: "opencode-contract --agent brain",
-            resume_command: "opencode-contract --agent brain --session 'resume-1'",
-            fresh_prompt_command: "opencode-contract --agent brain --prompt 'receiver prompt'",
-            resume_prompt_command: "opencode-contract --mini --agent brain --session 'resume-1' --prompt 'receiver prompt'",
-            completion: CompletionStrategy::Hook,
-            receiver_resume: None,
         },
         FrontendContract {
             kind: AgentKind::Pi,
@@ -238,10 +218,6 @@ fn configured_command_context() -> (tempfile::TempDir, CommandContext) {
             serde_json::json!("claude-contract"),
         ),
         ("codex_cmd".to_owned(), serde_json::json!("codex-contract")),
-        (
-            "opencode_cmd".to_owned(),
-            serde_json::json!("opencode-contract"),
-        ),
         ("pi_cmd".to_owned(), serde_json::json!("pi-contract")),
     ]);
     let registry = MachineRegistry {
@@ -309,7 +285,7 @@ fn every_frontend_satisfies_the_current_characterization_contract() {
             case.label
         );
         // Only Claude was measured losing the submit when the key shares the
-        // paste's write; Codex and OpenCode submitted either way. Every
+        // paste's write; Codex submitted either way. Every
         // frontend is paced anyway — the pacing costs one injected follow-up
         // 400ms, and which frontends have the flaw is a fact about their
         // current builds, not something to re-derive after each upgrade.
@@ -333,26 +309,12 @@ fn every_frontend_satisfies_the_current_characterization_contract() {
             "{} new session",
             case.label
         );
-        if case.kind == AgentKind::OpenCode {
-            assert_eq!(
-                new_session.writes().len(),
-                2,
-                "OpenCode must pace /new and submit in separate writes so autocomplete settles"
-            );
-            assert_eq!(new_session.writes()[0].bytes, b"/new");
-            assert_eq!(new_session.writes()[1].bytes, b"\r");
-            assert!(
-                new_session.writes()[1].settle > std::time::Duration::ZERO,
-                "OpenCode must settle between /new and Enter"
-            );
-        } else {
-            assert_eq!(
-                new_session,
-                InputSequence::bytes(case.new_session),
-                "{} new session single write",
-                case.label
-            );
-        }
+        assert_eq!(
+            new_session,
+            InputSequence::bytes(case.new_session),
+            "{} new session single write",
+            case.label
+        );
         assert_eq!(
             frontend
                 .launch_spec(&fresh("fresh-1"))

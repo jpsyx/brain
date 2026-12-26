@@ -175,7 +175,7 @@ fn child_exit_after_launch_cleans_locally_without_replaying_or_changing_correlat
 fn expired_launched_lease_stops_local_child_without_mutating_durable_correlation() {
     let temporary = tempfile::tempdir().expect("temporary directory");
     let cli = Cli::parse_from(["tasks"]);
-    let mut app = test_app(&temporary, &cli, AgentKind::OpenCode);
+    let mut app = test_app(&temporary, &cli, AgentKind::Pi);
     app.receiver.record_intent(true);
     let clock = ReceiverClock::new();
     app.services

@@ -247,8 +247,8 @@ fn env_set_interactive(
 
 /// What the store actually holds for `name` after a write.
 ///
-/// Enum-valued variables are canonicalized on the way in (`Open-Code` →
-/// `opencode`), so echoing the typed text back would confirm something that is
+/// Enum-valued variables are canonicalized on the way in (`CoDex` →
+/// `codex`), so echoing the typed text back would confirm something that is
 /// not what a later read returns.
 fn stored_value(context: &crate::workspace::CommandContext, name: &str, written: &str) -> String {
     crate::env::get(context, name).unwrap_or_else(|| written.to_owned())

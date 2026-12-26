@@ -28,7 +28,6 @@ const CLAUDE_CODE_KEYS: [&str; 10] = [
     "extraKnownMarketplaces",
     "mcpServers",
 ];
-const OPENCODE_CODE_KEYS: [&str; 6] = ["plugin", "plugins", "mcp", "tools", "command", "commands"];
 const PI_CODE_KEYS: [&str; 6] = [
     "extensions",
     "packages",
@@ -42,7 +41,6 @@ const PI_CODE_KEYS: [&str; 6] = [
 pub(super) enum JsonLayerFlavor {
     Claude,
     CodexHooks,
-    OpenCode,
     Pi,
 }
 
@@ -54,7 +52,6 @@ pub(super) fn inspect_json_object_rules(
     match ctx.flavor {
         JsonLayerFlavor::Claude => inspect_claude_object(collector, ctx, object),
         JsonLayerFlavor::CodexHooks => inspect_hooks_field(collector, ctx, object),
-        JsonLayerFlavor::OpenCode => inspect_opencode_object(collector, ctx, object),
         JsonLayerFlavor::Pi => inspect_pi_object(collector, ctx, object),
     }
 }
@@ -221,64 +218,6 @@ fn is_valid_brain_hook_handler(event: &str, handler: &Value) -> bool {
     }
     obj.keys()
         .all(|key| matches!(key.as_str(), "type" | "command" | "async" | "enabled" | "timeout"))
-}
-
-fn collect_opencode_permissions(
-    collector: &mut Collector,
-    scope: LayerScope,
-    prefix: &str,
-    map: &Map<String, Value>,
-) {
-    for (name, value) in map {
-        let path = if prefix.is_empty() {
-            name.clone()
-        } else {
-            format!("{prefix}.{name}")
-        };
-        match value {
-            Value::String(mode) if matches!(mode.as_str(), "deny" | "ask") => {
-                collector.record_restriction(scope, format!("opencode:{mode}:{path}"));
-            }
-            Value::Object(nested) => {
-                collect_opencode_permissions(collector, scope, &path, nested);
-            }
-            _ => {}
-        }
-    }
-}
-
-fn inspect_opencode_object(
-    collector: &mut Collector,
-    ctx: JsonScanCtx<'_>,
-    object: &Map<String, Value>,
-) {
-    if let Some(permission) = object.get("permission").and_then(Value::as_object) {
-        collect_opencode_permissions(collector, ctx.scope, "", permission);
-    }
-    if let Some(agents) = object.get("agent").and_then(Value::as_object) {
-        for (agent_name, agent_val) in agents {
-            if let Some(perm) = agent_val.get("permission").and_then(Value::as_object) {
-                collect_opencode_permissions(
-                    collector,
-                    ctx.scope,
-                    &format!("agent.{agent_name}"),
-                    perm,
-                );
-            }
-        }
-    }
-    if matches!(ctx.scope, LayerScope::User | LayerScope::Managed) {
-        return;
-    }
-    for key in OPENCODE_CODE_KEYS {
-        if object.get(key).is_some_and(is_active_code_value) {
-            collector.grant_code(
-                ctx.scope,
-                ctx.safely_excludable,
-                "active untrusted code source in OpenCode configuration",
-            );
-        }
-    }
 }
 
 fn inspect_pi_object(collector: &mut Collector, ctx: JsonScanCtx<'_>, object: &Map<String, Value>) {

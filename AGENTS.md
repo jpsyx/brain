@@ -22,8 +22,7 @@ panel** (interactive manual agent sessions — Main plus named Additional tabs �
 plus ephemeral **skill sessions**, each a single-prompt run that closes itself,
 and background **receiver runs**, running this machine's
 `default_agent_frontend` env value — Claude unless set — and overridden for one
-run by `--claude` / `-cl`, `--codex` / `-cx`, `--open-code` / `-oc`, or `--pi`
-/ `-pi`, shared by all views). Ordinary startup restores saved manual sessions
+run by `--claude` / `-cl`, `--codex` / `-cx`, or `--pi` / `-pi`, shared by all views). Ordinary startup restores saved manual sessions
 into the panel; `--no-manual-sessions` starts at full width without opening
 manual sessions, and closing every admitted session collapses the panel to full
 width while reserving Main's exact conversation until TUI quit. Switch views
@@ -47,11 +46,10 @@ agent work flows through `AgentController`. The persistent shell keeps
 UUID-scoped state
 (`~/.cache/brain/workspaces/<workspace-uuid>/state.db`, table
 `brain_sessions`) for frontend session locks, completion delivery, and panel
-layout. Claude validates transcripts and its live-session registry, OpenCode
-validates exact-root live sessions, Codex validates its exact on-disk
-rollout, and pi validates its exact session file on disk; each resumes an
-eligible workspace-scoped session and starts fresh when its evidence is
-missing. All four use the same frontend-neutral state and completion schema
+layout. Claude validates transcripts and its live-session registry, Codex
+validates its exact on-disk rollout, and pi validates its exact session file on
+disk; each resumes an eligible workspace-scoped session and starts fresh when
+its evidence is missing. All three use the same frontend-neutral state and completion schema
 through registry-declared lifecycle integrations.
 One machine-wide shared HTTP process exists only for the lifetime of live TUI
 leases and stops after the final orderly close or expired crashed lease.
@@ -83,8 +81,8 @@ is the source-of-truth for *how*. They must agree on *what*.
 | `Bucket` / `Entry`, the picker match model, the `Task`/sub-view model | `docs/data-model.md` |
 | **Any keyboard shortcut** (tasks view, brain directory, or app-level) | `docs/keybindings.md`, the `src/tasks/shortcuts/` table — including each row's `commands` field, which the parity guard test reads — `compact_footer_line` in `src/tasks/render/chrome.rs`, the pure classifiers in `src/main_view.rs` / `src/tui/keymap.rs`, **and** the matching palette command (see the shortcut-parity rule below) |
 | **A command-palette command** (the `Command` vocabulary, the catalog order, a row's wording, or what a command needs before it runs) | `docs/keybindings.md` + `docs/features.md`, `src/tui/palette/command/` (`mod` for the vocabulary, `catalog` for the order, `naming` for the wording, `labels` for elision), `src/tui/palette/context.rs` for target resolution, and `src/tui/app_actions/` for what running it does |
-| How the brain panel launches Claude, Codex, OpenCode, or pi (`claude_cmd`, `codex_cmd`, `opencode_cmd`, `pi_cmd`, frontend selectors), or the file-open / Finder path | `docs/integrations.md` (controller/adapters in `src/agent/`; compatibility builders in `src/session.rs`; agent commands in `src/env/`; openers in `src/open_target.rs`) |
-| The session-start/session-stop bridges, frontend registry, frontend-neutral state DB schema, or `BRAIN_*` env | `docs/integrations.md`, `scripts/{agent_session_start_hook,agent_session_stop_hook}.py`, `scripts/opencode_brain_plugin.js`, `scripts/pi_brain_extension.ts`, `src/agent/registry.rs`, `src/agent/registry/contract.rs`, `src/command/server/receiver/hooks.rs`, `src/state.rs` |
+| How the brain panel launches Claude, Codex, or pi (`claude_cmd`, `codex_cmd`, `pi_cmd`, frontend selectors), or the file-open / Finder path | `docs/integrations.md` (controller/adapters in `src/agent/`; compatibility builders in `src/session.rs`; agent commands in `src/env/`; openers in `src/open_target.rs`) |
+| The session-start/session-stop bridges, frontend registry, frontend-neutral state DB schema, or `BRAIN_*` env | `docs/integrations.md`, `scripts/{agent_session_start_hook,agent_session_stop_hook}.py`, `scripts/pi_brain_extension.ts`, `src/agent/registry.rs`, `src/agent/registry/contract.rs`, `src/command/server/receiver/hooks.rs`, `src/state.rs` |
 | Brain-config schema, the `brain config` command, or the config dir location (`<brain-root>/.config/`) | `docs/config.md` (store + schema in `src/settings/`; typed knobs in `src/config.rs`) |
 | Brain-env schema, the `brain env` command, the `markdown-to-pdf` prerequisite, `claude_cmd`, `codex_cmd`, `pi_cmd`, `default_agent_frontend`, the `sync` block's fields, or **root resolution** (`root` is structural workspace-registry data in `~/.config/brain/env.json`, never writable free-form env; the legacy `~/.config/brain-root` pointer is read-only migration input) | `docs/config.md` + `docs/data-model.md` (env store + schema + migration in `src/env/`; legacy compatibility in `src/paths.rs`; selected roots in `src/workspace/`; the `sync` block schema in `src/sync/config.rs`) |
 | `brain sync` itself (the `sync`/`--push`/`--pull`/`setup`/`repair`/`status`/`conflicts` surface), the rclone bisync transport, keep-both conflict naming, the `--max-delete` guard, or the sync journal | `docs/features.md` + `docs/integrations.md` + `docs/architecture.md` + `docs/data-model.md` (pipeline in `src/sync/`: `config`, `remote`, `args`, `run`, `conflicts`, `verify`, `journal`, `setup`, `command`; dispatched before the gate in `src/main.rs`) |
@@ -99,7 +97,7 @@ is the source-of-truth for *how*. They must agree on *what*.
 | The interactive `brain config set <var>` mode (checklist for `namespaces`/`tags`, value prompt for scalars) | `docs/config.md` (dispatch in `src/main.rs` `config_set_interactive`; personalization editors in `src/personalization/command.rs`) |
 | The skill pipeline (bundling, rendering, install/fan-out, `brain skills sync`, `resync_skills()`, the `skills_auto_sync` gate) | `docs/architecture.md` + `docs/features.md` + `docs/decisions.md` (pipeline in `src/skills/`; bundled skills under `skills/`) |
 | The brain HTTP server (`brain server {status\|logs}`, the elected shared process + `~/.cache/brain/server/` state, `brain habits`, the `/habits` route, or a **new server endpoint / web view**) | `docs/architecture.md` + `docs/features.md` + `docs/integrations.md` (server in `src/server/`: `router` for path dispatch, `lifecycle` for election and process ownership, `routes/<name>/` per-endpoint MVC; add a route module + one `routes/mod.rs` line, never a giant endpoints file; web views under `web/<name>/`, embedded via `include_str!`) |
-| **A new agent frontend** (a fourth/fifth CLI the brain panel can run) | `docs/adding-an-agent-frontend.md` is the contract; it names every other doc and seam the change touches |
+| **A new agent frontend** (a fourth CLI the brain panel can run) | `docs/adding-an-agent-frontend.md` is the contract; it names every other doc and seam the change touches |
 | **Pigeon** (anything under `pigeon/`, or a `brain` command, frontend seam, or skill change made for it): its prompt, injected facts, tools, guard, look, evals, or how it plugs into brain | `docs/pigeon-architecture.md` (the living end-state architecture: update the status of each part you built, any design that changed, and its change log) + `docs/pigeon.md` (what exists today) + the status table in `docs/superpowers/plans/2026-12-06-pigeon-roadmap.md` |
 | Testing strategy, what we test vs. skip | `docs/testing.md` |
 | A non-obvious design choice | `docs/decisions.md` |
@@ -378,7 +376,7 @@ users in `skills/`.)
   rule): it touches no source, triggers no release, and must **not** bump the
   version.
 - **Every LLM capability must flow through `AgentController` and work with
-  Claude, Codex, OpenCode, and pi.** When adding or changing brain-panel behavior,
+  Claude, Codex, and pi.** When adding or changing brain-panel behavior,
   implement and test equivalent lifecycle, prompt, completion, and delivery
   behavior for every registered frontend. If one exposes a different
   integration surface

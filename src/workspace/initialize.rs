@@ -37,6 +37,7 @@ const SCAFFOLD_DIRECTORIES: [&str; 6] = [
 /// Brain or an agent organizes: the user dumps notes, photos, and files into
 /// it, and a later pass files them. Brain only guarantees it exists.
 pub(crate) const CAPTURE_DIRECTORY: &str = "capture";
+/// `.opencode` is what a Brain before 0.123.0 may have left in the root.
 const INFRASTRUCTURE_DIRECTORIES: [&str; 7] = [
     ".brain",
     ".agents",

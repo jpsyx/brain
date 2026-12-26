@@ -144,7 +144,7 @@ thread_local! {
 
 /// Point every pi adapter built on this thread at one session directory.
 #[cfg(test)]
-pub(crate) fn override_sessions_dir_for_test(session_dir: &Path) -> impl Drop {
+pub(crate) fn override_sessions_dir_for_test(session_dir: &Path) -> impl Drop + use<> {
     let previous =
         TEST_SESSION_DIR.with(|current| current.replace(Some(session_dir.to_path_buf())));
     TestSessionDirOverride { previous }

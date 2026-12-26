@@ -21,12 +21,6 @@ pub(super) fn produce_stage(
     path: &Path,
     stage: ProducerStage,
 ) {
-    if kind == AgentKind::OpenCode
-        && matches!(stage, ProducerStage::ReorderedProgress | ProducerStage::Accepted)
-    {
-        run_opencode_stage(app, session, path, stage);
-        return;
-    }
     match stage {
         ProducerStage::ReorderedProgress => {
             run_bridge(
@@ -53,56 +47,6 @@ pub(super) fn produce_stage(
 
 pub(super) fn produce_completion(app: &App, kind: AgentKind, session: &AgentSession, path: &Path) {
     produce_stage(app, kind, session, path, ProducerStage::Completed);
-}
-
-fn run_opencode_stage(app: &App, session: &AgentSession, path: &Path, stage: ProducerStage) {
-    let stage = match stage {
-        ProducerStage::ReorderedProgress => "reordered_progress",
-        ProducerStage::Accepted => "accepted",
-        ProducerStage::Progressing => "progressing",
-        ProducerStage::Completed => "completed",
-    };
-    let root = Path::new(env!("CARGO_MANIFEST_DIR"));
-    let active = app.receiver.active_durable_run().expect("active receiver");
-    let scope = active.attribution.scope();
-    let mut cmd = Command::new(javascript_runtime());
-    cmd.arg(root.join("tests/fixtures/opencode/plugin_harness.js"))
-        .arg(root.join("scripts/opencode_brain_plugin.js"))
-        .arg("external_observation_stage")
-        .env("BRAIN_WORKSPACE_ID", scope.workspace_id().to_string())
-        .env("BRAIN_WORKSPACE", app.context.workspace().name().as_str())
-        .env("BRAIN_ROOT", app.context.workspace().root())
-        .env("BRAIN_ACTOR_ID", scope.actor().user_id().as_str())
-        .env("BRAIN_CHANNEL", scope.actor().channel().as_str())
-        .env("BRAIN_AGENT_KIND", "opencode")
-        .env("BRAIN_INSTANCE_ID", active.attribution.instance())
-        .env("BRAIN_PID", std::process::id().to_string())
-        .env("BRAIN_STATE_DB", app.context.state_db_path())
-        .env(
-            "BRAIN_RESPONSE_DIR",
-            app.context.workspace().paths().responses_dir(),
-        )
-        .env("BRAIN_RESPONSE_ID", active.attribution.instance())
-        .env(
-            "BRAIN_RECEIVER_JOB_TOKEN",
-            active.claim.job().token().to_string(),
-        )
-        .env("BRAIN_RECEIVER_OBSERVATION_PATH", path)
-        .env("TEST_RECEIVER_SESSION_ID", session.as_str())
-        .env("TEST_RECEIVER_STAGE", stage);
-    let ws_id = scope.workspace_id().to_string();
-    #[cfg(unix)]
-    let _grant = attach_receiver_producer_grant(
-        &mut cmd,
-        &ws_id,
-        scope.actor().user_id().as_str(),
-        scope.actor().channel().as_str(),
-        "opencode",
-        active.attribution.instance(),
-        active.attribution.instance(),
-    );
-    let output = cmd.output().expect("run OpenCode producer harness");
-    assert_process_succeeded(&output);
 }
 
 pub(super) fn run_stop_hook(app: &App, kind: AgentKind, session: &AgentSession, path: &Path) {
@@ -280,12 +224,7 @@ fn acceptance_payload(app: &App, kind: AgentKind, session: &AgentSession) -> ser
         "prompt": marker,
     });
     payload[session_field(kind)] = serde_json::json!(session.as_str());
-    let turn_id = if kind == AgentKind::OpenCode {
-        "matrix-user"
-    } else {
-        RECEIVER_TURN_ID
-    };
-    payload[accepted_turn_field(kind)] = serde_json::json!(turn_id);
+    payload[accepted_turn_field(kind)] = serde_json::json!(RECEIVER_TURN_ID);
     payload
 }
 
@@ -294,7 +233,7 @@ fn acceptance_payload(app: &App, kind: AgentKind, session: &AgentSession) -> ser
 const fn session_field(kind: AgentKind) -> &'static str {
     match kind {
         AgentKind::Codex => "thread_id",
-        AgentKind::Claude | AgentKind::OpenCode | AgentKind::Pi => "session_id",
+        AgentKind::Claude | AgentKind::Pi => "session_id",
     }
 }
 
@@ -303,7 +242,7 @@ const fn session_field(kind: AgentKind) -> &'static str {
 const fn accepted_turn_field(kind: AgentKind) -> &'static str {
     match kind {
         AgentKind::Claude => "prompt_id",
-        AgentKind::Codex | AgentKind::OpenCode | AgentKind::Pi => "turn_id",
+        AgentKind::Codex | AgentKind::Pi => "turn_id",
     }
 }
 
@@ -313,12 +252,7 @@ fn progress_payload(kind: AgentKind, session: &AgentSession, turn: &str) -> serd
         "tool_use_id": turn,
     });
     payload[session_field(kind)] = serde_json::json!(session.as_str());
-    let turn_id = if kind == AgentKind::OpenCode {
-        "matrix-user"
-    } else {
-        RECEIVER_TURN_ID
-    };
-    payload[accepted_turn_field(kind)] = serde_json::json!(turn_id);
+    payload[accepted_turn_field(kind)] = serde_json::json!(RECEIVER_TURN_ID);
     payload
 }
 
@@ -336,13 +270,6 @@ fn assert_process_succeeded(output: &Output) {
         output.status.success(),
         "receiver observation producer process failed"
     );
-}
-
-fn javascript_runtime() -> &'static str {
-    ["bun", "node"]
-        .into_iter()
-        .find(|runtime| Command::new(runtime).arg("--version").output().is_ok())
-        .expect("the OpenCode producer matrix requires Bun or Node")
 }
 
 fn active_instance(app: &App) -> String {

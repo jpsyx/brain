@@ -27,7 +27,7 @@ Do not collide with an existing bundled or user-owned skill name.
 
 Edit the durable source, then run `brain skills sync`. It renders the plugin
 into `<brain-root>/.agents/skills/<skill-name>/` and refreshes project-local
-Claude, Codex, and OpenCode links. Brain's frontend integrations expose the
+Claude and Codex links. Brain's frontend integrations expose the
 selected workspace's skills; do not create a second implementation per frontend.
 Inspect the rendered result and verify referenced files and any scripts.
 

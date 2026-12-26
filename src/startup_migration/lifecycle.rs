@@ -29,10 +29,9 @@ const BRAIN_HOOK_COMMANDS: &[&str] = &[
     "python3 .claude/brain-hooks/agent_turn_complete_hook.py",
 ];
 
-const SESSION_START_SCRIPT: &str = include_str!(concat!(
-    env!("CARGO_MANIFEST_DIR"),
-    "/scripts/agent_session_start_hook.py"
-));
+/// Frozen at the last release that ran OpenCode: the versions this `down`
+/// returns to still launch it, and the current script refuses its events.
+const SESSION_START_SCRIPT: &str = include_str!("assets/v0_122_100/agent_session_start_hook.py");
 const SESSION_STOP_SCRIPT: &str = include_str!(concat!(
     env!("CARGO_MANIFEST_DIR"),
     "/scripts/agent_session_stop_hook.py"
@@ -77,10 +76,7 @@ const SESSION_STOP_SHIM: &str = concat!(
     "    run_name=\"__main__\",\n",
     ")\n",
 );
-const OPENCODE_PLUGIN: &str = include_str!(concat!(
-    env!("CARGO_MANIFEST_DIR"),
-    "/scripts/opencode_brain_plugin.js"
-));
+const OPENCODE_PLUGIN: &str = include_str!("assets/v0_122_100/opencode_brain_plugin.js");
 
 pub(super) fn up(home: &Path) -> Result<()> {
     remove_global_json_hooks(&home.join(".claude/settings.json"))?;
@@ -365,16 +361,20 @@ fn restore_previous_workspace_lifecycle(root: &Path) -> Result<()> {
         r#"python3 "${CLAUDE_PROJECT_DIR:-${BRAIN_ROOT:-$HOME/brain}}/.claude/brain-hooks/agent_session_start_hook.py""#,
         r#"python3 "${CLAUDE_PROJECT_DIR:-${BRAIN_ROOT:-$HOME/brain}}/.claude/brain-hooks/agent_turn_complete_hook.py""#,
     )?;
-    let legacy_plugin = OPENCODE_PLUGIN
-        .replace(".brain/hooks", ".claude/brain-hooks")
-        .replace("agent_session_stop_hook.py", "agent_turn_complete_hook.py")
-        .replace("session_stop_bridge", "turn_complete_bridge");
     crate::command::server::write_agent_workspace_artifact(
         root,
         Path::new(".opencode/plugins/brain.js"),
-        &legacy_plugin,
+        &legacy_opencode_plugin(),
         0o644,
     )
+}
+
+/// The plugin a downgrade past 0.71.0 writes, pointed at that layout's hooks.
+pub(super) fn legacy_opencode_plugin() -> String {
+    OPENCODE_PLUGIN
+        .replace(".brain/hooks", ".claude/brain-hooks")
+        .replace("agent_session_stop_hook.py", "agent_turn_complete_hook.py")
+        .replace("session_stop_bridge", "turn_complete_bridge")
 }
 
 fn restore_previous_global_codex_hooks(path: &Path) -> Result<()> {

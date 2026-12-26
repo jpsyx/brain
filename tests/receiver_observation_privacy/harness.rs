@@ -253,7 +253,7 @@ pub(super) fn javascript_runtime() -> &'static str {
     ["bun", "node"]
         .into_iter()
         .find(|runtime| Command::new(runtime).arg("--version").output().is_ok())
-        .expect("OpenCode privacy requires Bun or Node")
+        .expect("pi privacy requires Bun or Node")
 }
 
 pub(super) fn repository_root() -> &'static Path {

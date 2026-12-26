@@ -164,7 +164,6 @@ def _handle_p05(
                     dt = now - p1["t"]
                     text = snap.text()
                     starting = "Starting…" in text or "Starting..." in text
-                    oc_ready = frontend != "opencode" or "Ask anything" in text or dt >= 5.0
                     if detect_brain_panel_side(snap)[0] is not None:
                         geom_open_seen = True
                     if p1["stage"] == "wait":
@@ -172,7 +171,7 @@ def _handle_p05(
                             p1["stage"], p1["t"], p1["sub"] = "turn", now, 0
                         return None
                     if p1["stage"] == "turn":
-                        if p1["sub"] == 0 and not starting and oc_ready and dt >= 0.8:
+                        if p1["sub"] == 0 and not starting and dt >= 0.8:
                             p1["sub"] = 1; p1["t"] = now; return ALT_L
                         if p1["sub"] == 1 and dt >= 0.8: p1["sub"] = 2; p1["t"] = now; return f"Reply to {n_fresh}".encode()
                         if p1["sub"] == 2 and dt >= 0.8: p1["sub"] = 3; p1["t"] = now; return b"\r"
@@ -297,7 +296,6 @@ def _handle_p05(
                         cur_side, _ = detect_brain_panel_side(snap)
                         text = snap.text()
                         starting = "Starting…" in text or "Starting..." in text
-                        oc_ready = frontend != "opencode" or "Ask anything" in text or dt >= 5.0
                         if p3["stage"] == "open_and_close_early":
                             if p3["sub"] == 0 and detect_main_view(snap) is not None:
                                 p3["sub"] = 1; p3["t"] = now; return CTRL_M_KITTY
@@ -318,7 +316,7 @@ def _handle_p05(
                                 p3["unbound_alert_seen"] = True
                             if p3["sub"] == 0 and _read_brain_logs(home).count("manual session launch ok") > before_l3 and cur_side is not None:
                                 p3["sub"] = 1; p3["t"] = now; return None
-                            if p3["sub"] == 1 and not starting and oc_ready and dt >= 0.8:
+                            if p3["sub"] == 1 and not starting and dt >= 0.8:
                                 if "closed before its conversation started" in text.lower():
                                     p3["unbound_alert_seen"] = True
                                 p3["sub"] = 2; p3["t"] = now; return ALT_L

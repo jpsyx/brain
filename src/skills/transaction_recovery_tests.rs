@@ -60,7 +60,7 @@ fn recovery_refuses_forged_paths_and_keeps_journal() {
 fn recovery_authenticates_every_entry_before_restoring_anything() {
     let root = tempfile::tempdir().unwrap();
     let cache = tempfile::tempdir().unwrap();
-    let identity = interrupted(root.path(), cache.path(), 3);
+    let identity = interrupted(root.path(), cache.path(), 2);
     let skill = root.path().join(".agents/skills/todo/SKILL.md");
     fs::write(&skill, "post-crash edit").unwrap();
     let frontend = root.path().join(".codex/skills");
@@ -86,8 +86,6 @@ fn every_rename_boundary_restores_the_complete_original_install() {
         Checkpoint::Installed(1),
         Checkpoint::BackedUp(2),
         Checkpoint::Installed(2),
-        Checkpoint::BackedUp(3),
-        Checkpoint::Installed(3),
     ];
     for point in points {
         let root = tempfile::tempdir().unwrap();
@@ -111,7 +109,7 @@ fn every_rename_boundary_restores_the_complete_original_install() {
             fs::read(cache.path().join("skills-install/managed.json")).unwrap(),
             manifest
         );
-        for parent in [".agents", ".claude", ".codex", ".opencode"] {
+        for parent in [".agents", ".claude", ".codex"] {
             assert_eq!(
                 fs::read(
                     root.path()
@@ -211,7 +209,7 @@ fn identical_manifest_complete_state_finishes_but_tampered_state_is_retained() {
         let _ = catch_unwind(AssertUnwindSafe(|| {
             let _ = locked.install_with(rendered("old"), &version, &mut NoStamp, &mut |point| {
                 assert!(
-                    point != Checkpoint::Installed(3),
+                    point != Checkpoint::Installed(2),
                     "interrupted before equivalent manifest publication"
                 );
                 Ok(())

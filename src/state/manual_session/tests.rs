@@ -288,11 +288,7 @@ fn cross_scope_mutation_is_rejected_without_changing_the_mapping_or_lock() {
     );
     db.register_fresh_manual_session(&atlas, 42, &scope)
         .unwrap();
-    let other_scope = SessionScope::new(
-        AgentKind::OpenCode,
-        scope.workspace_id(),
-        scope.actor().clone(),
-    );
+    let other_scope = SessionScope::new(AgentKind::Pi, scope.workspace_id(), scope.actor().clone());
 
     assert!(db.close_manual_session(atlas.id(), &other_scope).is_err());
 

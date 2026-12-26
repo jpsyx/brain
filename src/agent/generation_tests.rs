@@ -200,9 +200,7 @@ fn launch_preparation_obeys_sync_then_install_ownership() {
 
 #[test]
 fn all_frontends_use_one_prepared_generation_across_concurrent_publication() {
-    use crate::agent::{
-        AgentFrontend, AgentKind, ClaudeFrontend, CodexFrontend, OpenCodeFrontend, PiFrontend,
-    };
+    use crate::agent::{AgentFrontend, AgentKind, ClaudeFrontend, CodexFrontend, PiFrontend};
     for kind in AgentKind::ALL {
         let home = tempfile::tempdir().unwrap();
         let workspace = workspace(home.path());
@@ -241,12 +239,6 @@ fn all_frontends_use_one_prepared_generation_across_concurrent_publication() {
                 crate::agent::compiled_fixture::fake_codex_bin()
                     .display()
                     .to_string(),
-            )),
-            AgentKind::OpenCode => Box::new(OpenCodeFrontend::for_workspace(
-                crate::agent::compiled_fixture::capture_opencode_bin()
-                    .display()
-                    .to_string(),
-                workspace.root(),
             )),
             AgentKind::Pi => Box::new(PiFrontend::for_workspace(
                 "printf '%s\\0'",

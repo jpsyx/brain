@@ -76,7 +76,7 @@ fn orderly_shell_shutdown_cleans_launched_run_without_replay_or_correlation_loss
 fn orderly_shutdown_after_lease_expiry_preserves_launched_job_and_correlation() {
     let temporary = tempfile::tempdir().expect("temporary directory");
     let cli = Cli::parse_from(["tasks"]);
-    let mut app = test_app(&temporary, &cli, AgentKind::OpenCode);
+    let mut app = test_app(&temporary, &cli, AgentKind::Pi);
     app.receiver.record_intent(true);
     let clock = ReceiverClock::new();
     app.services

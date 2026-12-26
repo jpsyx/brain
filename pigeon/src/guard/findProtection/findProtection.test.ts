@@ -68,14 +68,11 @@ describe("findProtection", () => {
     expect(_at("tasks/sub/idea.md")).toBeUndefined();
   });
 
-  it("protects the opencode plugin, CLAUDE.md, and config json", () => {
-    expect(_at(".opencode/plugins/brain.js")).toContain("brain skills sync");
-    expect(_at(".opencode/skills/x/SKILL.md")).toContain("brain skills sync");
+  it("protects CLAUDE.md, and config json", () => {
     expect(_at("CLAUDE.md")).toContain("brain skills sync");
     expect(_at(".config/config.json")).toContain("brain config set");
     expect(_at(".config/personalization.json")).toContain("brain config set");
     expect(_at(".config/extensions/workspace.md")).toBeUndefined();
-    expect(_at(".opencode/other.js")).toBeUndefined();
     expect(_at("areas/CLAUDE.md")).toBeUndefined();
   });
 

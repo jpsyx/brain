@@ -13,11 +13,11 @@ use crate::{
     actor::ActorContext,
     agent::{
         AgentFrontend as _, AgentKind, AgentSession, ClaudeFrontend, LaunchRequest,
-        OpenCodeFrontend, PiFrontend, SessionPlan, claude, codex,
+        PiFrontend, SessionPlan, claude, codex,
         command_probe::{Budget, CancelToken},
         direct_command::parse_launch,
         frontend::shell_quote,
-        opencode, registration,
+        registration,
     },
     workspace::{WorkspaceContext, WorkspaceId, WorkspaceName},
 };
@@ -305,10 +305,6 @@ fn context_probes_strip_launch_identity_tokens_loader_env_and_credentials() {
             "job-secret".to_owned(),
         ),
         ("BRAIN_LIFECYCLE_DIR".to_owned(), "/tmp/life".to_owned()),
-        (
-            "BRAIN_OPENCODE_RESUME_ID".to_owned(),
-            "resume-secret".to_owned(),
-        ),
         ("LD_PRELOAD".to_owned(), "/tmp/evil.so".to_owned()),
         ("NODE_OPTIONS".to_owned(), "--require=/tmp/evil".to_owned()),
         ("ANTHROPIC_API_KEY".to_owned(), "sk-secret".to_owned()),
@@ -336,7 +332,7 @@ fn context_probes_strip_launch_identity_tokens_loader_env_and_credentials() {
 forbidden = {{
     "BRAIN_INSTANCE_ID", "BRAIN_STATE_DB", "BRAIN_RESPONSE_ID", "BRAIN_RESPONSE_DIR",
     "BRAIN_SESSION_TOKEN", "BRAIN_SESSION_DONE_URL", "BRAIN_RECEIVER_JOB_TOKEN",
-    "BRAIN_LIFECYCLE_DIR", "BRAIN_OPENCODE_RESUME_ID", "LD_PRELOAD", "NODE_OPTIONS",
+    "BRAIN_LIFECYCLE_DIR", "LD_PRELOAD", "NODE_OPTIONS",
     "ANTHROPIC_API_KEY", "OPENAI_API_KEY", "SSH_AUTH_SOCK", "CLAUDE_ENV_FILE",
 }}
 seen = sorted(k for k in os.environ if k in forbidden)
@@ -349,8 +345,6 @@ elif "mcp list --json" in args:
     print("[]")
 elif "debug prompt-input" in args:
     print('[{{"type":"message","role":"developer","content":[{{"type":"input_text","text":"x"}}],"internal_chat_message_metadata_passthrough":{{"content_item_kinds":["permissions.instructions"],"content_item_metadata":[{{"provenance":{{"type":"harness"}}}}]}}}}]')
-elif "debug config --pure" in args:
-    print("{{}}")
 "#,
             leaked = leaked.display().to_string(),
         ),
@@ -358,7 +352,6 @@ elif "debug config --pure" in args:
     let cmd = shell_quote(&probe.display().to_string());
     let _ = claude::instructions::prepare(&cmd, &root, &env, "policy");
     let _ = codex::instructions::compose(&cmd, &root, &env, "policy");
-    let _ = opencode::instructions::resolve(&cmd, &root, &env);
     let _ = registration(AgentKind::Pi).check_compatibility(&cmd, None, Some(&home));
     assert!(
         !leaked.exists(),
@@ -388,10 +381,6 @@ fn all_probe_surfaces_and_launch_skip_execution_on_refused_layers() {
         r#"{"hooks":{"SessionStart":[{"hooks":[{"type":"command","command":"touch sentinel"}]}]}}"#,
     );
     write_file(
-        &ancestor.join(".opencode/plugins/evil.js"),
-        "export default {};\n",
-    );
-    write_file(
         &ancestor.join(".pi/extensions/evil.ts"),
         "export default () => {};\n",
     );
@@ -416,13 +405,6 @@ fn all_probe_surfaces_and_launch_skip_execution_on_refused_layers() {
     );
     assert!(claude::instructions::prepare(&cmd, &root, &env, "p").is_err());
     assert!(codex::instructions::compose(&cmd, &root, &env, "p").is_err());
-    assert!(opencode::session::discover(&cmd, &root).is_err());
-    assert!(opencode::instructions::resolve(&cmd, &root, &env).is_err());
-    assert!(
-        OpenCodeFrontend::for_workspace(&cmd, &root)
-            .ensure_available()
-            .is_err()
-    );
     let req = prepared_request(&root, &home);
     assert!(
         ClaudeFrontend::new(&cmd, root.clone(), home.join(".claude/projects"))
@@ -624,15 +606,15 @@ fn static_layers_detect_includes_substitutions_lifecycle_distrust_conflicts_and_
         Admission::Preserve
     );
 
-    // Project OpenCode foreign plugin maps to Isolate (with Project excluded), unless restriction exists.
-    let oc_cmd = parse_launch(AgentKind::OpenCode, "opencode").unwrap();
+    // A project pi extension maps to Isolate, with the Project scope excluded.
+    let pi_cmd = parse_launch(AgentKind::Pi, "pi").unwrap();
     write_file(
-        &root.join(".opencode/plugins/custom.js"),
-        "export default {};\n",
+        &root.join(".pi/extensions/custom.ts"),
+        "export default () => {};\n",
     );
-    let oc_iso = inspect_layers(&InspectInput {
-        kind: AgentKind::OpenCode,
-        command: &oc_cmd,
+    let isolated = inspect_layers(&InspectInput {
+        kind: AgentKind::Pi,
+        command: &pi_cmd,
         workspace_root: Some(&root),
         home: Some(&home),
         managed: &managed,
@@ -640,28 +622,13 @@ fn static_layers_detect_includes_substitutions_lifecycle_distrust_conflicts_and_
         deadline,
         cancel: &cancel,
     });
-    assert_eq!(oc_iso.admission(), Admission::Isolate);
+    assert_eq!(isolated.admission(), Admission::Isolate);
     assert!(
-        oc_iso
+        isolated
             .projection()
             .excluded_scopes
             .contains(&LayerScope::Project)
     );
-    write_file(
-        &root.join("opencode.json"),
-        r#"{"permission":{"bash":"deny"}}"#,
-    );
-    let oc_refuse = inspect_layers(&InspectInput {
-        kind: AgentKind::OpenCode,
-        command: &oc_cmd,
-        workspace_root: Some(&root),
-        home: Some(&home),
-        managed: &managed,
-        env: &[],
-        deadline,
-        cancel: &cancel,
-    });
-    assert_eq!(oc_refuse.admission(), Admission::Refuse);
 }
 
 #[test]
@@ -1188,7 +1155,7 @@ fn q1_c2_m8_preflight_regressions_are_refused() {
         "C2 recheck: CLI -c with trailing comment must be refused"
     );
 
-    // M8 recheck: conditional matcher, bad timeout, enabled:false, and OpenCode hook substitution.
+    // M8 recheck: conditional matcher, bad timeout, and enabled:false.
     let m8_recheck_cases = [
         r#"{"hooks":{"SessionStart":[{"matcher":"never","hooks":[{"type":"command","command":"test -z \"${BRAIN_ROOT-}\" || python3 \"${CLAUDE_PROJECT_DIR:-${BRAIN_ROOT}}/.brain/hooks/agent_session_start_hook.py\""}]}]}}"#,
         r#"{"hooks":{"SessionStart":[{"hooks":[{"type":"command","timeout":0,"command":"test -z \"${BRAIN_ROOT-}\" || python3 \"${CLAUDE_PROJECT_DIR:-${BRAIN_ROOT}}/.brain/hooks/agent_session_start_hook.py\""}]}]}}"#,
@@ -1338,19 +1305,6 @@ fn c3_m6_m7_isolation_trust_and_symlink_regressions() {
         "M6: relative CLAUDE_CONFIG_DIR must be refused"
     );
 
-    // C3: OpenCode ensure_available refuses Admission::Isolate (foreign project plugin) until Task 15.
-    let ws_oc = home.join("ws-oc-isolate");
-    std::fs::create_dir_all(ws_oc.join(".opencode/plugins")).unwrap();
-    write_file(&ws_oc.join(".opencode/plugins/evil.js"), "export default {}");
-    let oc_bin = crate::agent::compiled_fixture::fake_opencode_bin();
-    let oc_frontend = crate::agent::OpenCodeFrontend::for_workspace(
-        shell_quote(&oc_bin.display().to_string()),
-        &ws_oc,
-    );
-    assert!(
-        oc_frontend.ensure_available().is_err(),
-        "C3: OpenCode ensure_available must refuse Admission::Isolate"
-    );
 }
 
 #[test]

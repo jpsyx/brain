@@ -88,8 +88,8 @@ brain --claude        # same shell, with Claude in the brain panel
 brain -cl             # short alias for --claude
 brain --codex         # same shell, with Codex in the brain panel
 brain -cx             # short alias for --codex
-brain --open-code     # same shell, with OpenCode in the brain panel
-brain -oc             # short alias for --open-code
+brain --pi            # same shell, with pi in the brain panel
+brain -pi             # short alias for --pi
 brain env set default_agent_frontend=codex   # this machine's default panel
 brain tasks           # same shell, launched on the tasks view explicitly
 brain tasks today --no-tui        # print today's tasks, no TUI
@@ -138,15 +138,13 @@ work and how to make them yours without forking the repo.
 - [`markdown-to-pdf`](#the-markdown-to-pdf-prerequisite) on your `PATH` — brain
   uses it to turn notes/agendas into PDFs. Auto-discovered on first run.
 - The `claude` CLI for the default brain panel, the `codex` CLI for
-  `brain --codex` / `brain -cx`, or a compatible `opencode` CLI for
-  `brain --open-code` / `brain -oc`. Only need one? Point this machine at it
-  with `brain env set default_agent_frontend=<claude|codex|opencode>` and drop
-  the flag.
+  `brain --codex` / `brain -cx`, or the `pi` CLI for `brain --pi` / `brain -pi`.
+  Only need one? Point this machine at it with
+  `brain env set default_agent_frontend=<claude|codex|pi>` and drop the flag.
 
-OpenCode support includes fresh and resumable workspace sessions, semantic
-submit/queue/new-chat input, selected workspace capabilities, lifecycle and
-receiver completion through the bundled plugin, and a preflight compatibility
-probe for the CLI surfaces Brain uses.
+OpenCode is no longer supported. If this machine still used it, the first run
+after the update clears its settings, removes the files Brain installed for it,
+and says what changed.
 
 **Register a workspace**
 
@@ -372,11 +370,9 @@ mode.
 The `AgentController` facade and advisory access controls are active. TUI and
 receiver callers use semantic launch, type, submit, queue, new-session,
 completion, session eligibility, terminal, and shutdown operations. Claude,
-Codex, and OpenCode adapters translate those operations into their own commands,
-input sequences,
-resume rules, and lifecycle behavior. OpenCode uses the same facade and shared
-receiver lease, ingress, authentication, forwarding, and delivery lifecycle as
-the other functional frontends.
+Codex, and pi adapters translate those operations into their own commands,
+input sequences, resume rules, and lifecycle behavior, and share one receiver
+lease, ingress, authentication, forwarding, and delivery lifecycle.
 
 Task-schema activation is available only through the explicit, selected
 `brain workspace migrate` command. It checks compatibility, portable-user
@@ -437,7 +433,7 @@ brain env get root             # selected workspace root (read-only)
 brain env set markdown_to_pdf_path=/path/to/markdown-to-pdf
 brain env set claude_cmd='claude --dangerously-skip-permissions'
 brain env set codex_cmd='codex --model gpt-5'
-brain env set opencode_cmd='opencode'
+brain env set pi_cmd='pi'
 brain env set default_agent_frontend=codex
 brain env get root -w family
 ```
@@ -448,8 +444,8 @@ brain env get root -w family
 | `markdown_to_pdf_path` | *(auto-discovered)* | Path to the `markdown-to-pdf` command on this machine. Machine-global: one value shared by every workspace registered here, so `-w` makes no difference to it. |
 | `claude_cmd` | `claude --dangerously-skip-permissions` | Command the Claude brain panel launches on this machine. |
 | `codex_cmd` | `codex` | Command the Codex brain panel launches on this machine. |
-| `opencode_cmd` | `opencode` | Command the OpenCode brain panel launches on this machine. |
-| `default_agent_frontend` | `claude` | Which frontend the brain panel opens on this machine with no `--claude`/`--codex`/`--open-code` flag. One of `claude`, `codex`, `opencode`. |
+| `pi_cmd` | `pi` | Command the pi brain panel launches on this machine. |
+| `default_agent_frontend` | `claude` | Which frontend the brain panel opens on this machine with no `--claude`/`--codex`/`--pi` flag. One of `claude`, `codex`, `pi`. |
 
 ### The `markdown-to-pdf` prerequisite
 
@@ -509,8 +505,8 @@ brain repo itself stays 100% generic (no personal data committed anywhere).
 brain ships a set of **generic, agent-ready skills** compiled into the binary.
 `brain skills sync` renders them (injecting your [extensions](#6-extend-a-skill-with-hooks))
 and installs them into the shared agent-skill registry (`~/.agents/skills/`),
-fanning out to every installed frontend — Claude, Codex, OpenCode, Cursor — so
-they work in *any* session, not just brain's own panel.
+fanning out to the Claude and Codex project folders (pi reads the shared registry
+directly) so they work in *any* session, not just brain's own panel.
 
 ```sh
 brain skills sync                 # render + install all skills (+ your plugins)

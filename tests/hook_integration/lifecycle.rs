@@ -2,7 +2,7 @@ use super::*;
 
 #[test]
 fn native_rotation_updates_the_matching_manual_mapping_for_every_frontend() {
-    for agent_kind in ["claude", "codex", "opencode"] {
+    for agent_kind in ["claude", "codex", "pi"] {
         let (_temporary, db) = fresh_db();
         register_manual_session(&db, agent_kind, "manual-id", "pending", "Atlas", 1);
         let payload = if agent_kind == "codex" {
@@ -23,7 +23,7 @@ fn native_rotation_updates_the_matching_manual_mapping_for_every_frontend() {
 
 #[test]
 fn native_rotation_remains_compatible_without_the_manual_sessions_table() {
-    for agent_kind in ["claude", "codex", "opencode"] {
+    for agent_kind in ["claude", "codex", "pi"] {
         let (_temporary, db) = fresh_db();
         register_session(&db, agent_kind, "pablo", "pending", "old-instance", 4242);
         Connection::open(&db)
@@ -49,7 +49,7 @@ fn native_rotation_remains_compatible_without_the_manual_sessions_table() {
 
 #[test]
 fn manual_rotation_preserves_peer_sessions_and_metadata_for_every_frontend() {
-    for agent_kind in ["claude", "codex", "opencode"] {
+    for agent_kind in ["claude", "codex", "pi"] {
         let (_temporary, db) = fresh_db();
         register_manual_session(&db, agent_kind, "manual-id", "pending", "Atlas", 1);
         register_manual_session(&db, agent_kind, "peer-id", "peer-native", "Beacon", 2);
@@ -129,7 +129,7 @@ fn hook_rejects_an_unregistered_workspace_session_tuple() {
 
 #[test]
 fn normalized_session_id_records_exact_identity_for_every_frontend() {
-    for agent_kind in ["claude", "codex", "opencode"] {
+    for agent_kind in ["claude", "codex", "pi"] {
         let (_tmp, db) = fresh_db();
         let pending = format!("pending-{agent_kind}");
         let real = format!("real-{agent_kind}");

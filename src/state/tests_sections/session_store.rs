@@ -147,7 +147,7 @@ fn locked_session_for_instance_is_scoped_and_tracks_frontend_rotation() {
         Some("frontend-real-id")
     );
     let other = SessionScope::new(
-        crate::session::AgentKind::OpenCode,
+        crate::session::AgentKind::Pi,
         selected.workspace_id(),
         selected.actor().clone(),
     );

@@ -94,6 +94,16 @@ const PRE_PI_AGENT_KINDS: &str = "'claude', 'codex', 'opencode'";
 /// Rows naming a frontend the older Brain cannot launch are dropped: leaving
 /// one behind would make the older binary reject the whole table.
 pub(crate) fn down_path(path: &std::path::Path) -> Result<()> {
+    rebuild_path(path, PRE_PI_AGENT_KINDS, |_| Ok(()))
+}
+
+/// Rebuild every contract in the database at `path` to `agent_kinds`, then run
+/// `finish` in the same transaction. A missing database is left missing.
+pub(super) fn rebuild_path(
+    path: &std::path::Path,
+    agent_kinds: &str,
+    finish: impl FnOnce(&Connection) -> Result<()>,
+) -> Result<()> {
     if !path.exists() {
         return Ok(());
     }
@@ -105,47 +115,46 @@ pub(crate) fn down_path(path: &std::path::Path) -> Result<()> {
     // copy's foreign keys are otherwise resolved mid-rebuild.
     connection.pragma_update(None, "legacy_alter_table", true)?;
     connection.pragma_update(None, "foreign_keys", false)?;
-    let result = rebuild_to_previous_contract(&connection);
+    let result = rebuild_contracts(&connection, agent_kinds, finish);
     connection.pragma_update(None, "foreign_keys", true)?;
     connection.pragma_update(None, "legacy_alter_table", false)?;
     result
 }
 
-fn rebuild_to_previous_contract(connection: &Connection) -> Result<()> {
+fn rebuild_contracts(
+    connection: &Connection,
+    agent_kinds: &str,
+    finish: impl FnOnce(&Connection) -> Result<()>,
+) -> Result<()> {
     let transaction =
         rusqlite::Transaction::new_unchecked(connection, rusqlite::TransactionBehavior::Immediate)?;
     for (table, columns, create) in [
         (
             super::manual_session::schema::TABLE,
             super::manual_session::schema::COLUMNS,
-            super::manual_session::schema::create_table_with(PRE_PI_AGENT_KINDS),
+            super::manual_session::schema::create_table_with(agent_kinds),
         ),
         (
             super::receiver::schema::REGISTRATION_TABLE,
             super::receiver::schema::REGISTRATION_COLUMNS,
-            super::receiver::schema::registration_table_with(PRE_PI_AGENT_KINDS),
+            super::receiver::schema::registration_table_with(agent_kinds),
         ),
         (
             super::receiver::schema::answer_cleanup_table(),
             super::receiver::schema::answer_cleanup_columns(),
-            super::receiver::schema::answer_cleanup_table_with(PRE_PI_AGENT_KINDS),
+            super::receiver::schema::answer_cleanup_table_with(agent_kinds),
         ),
     ] {
         if table_exists(&transaction, table)
             && !table_contract_matches(&transaction, table, &create)
         {
-            rebuild_with_agent_kind_contract(
-                &transaction,
-                table,
-                &create,
-                columns,
-                PRE_PI_AGENT_KINDS,
-            )?;
+            rebuild_with_agent_kind_contract(&transaction, table, &create, columns, agent_kinds)?;
         }
     }
     if table_exists(&transaction, super::manual_session::schema::TABLE) {
         transaction.execute_batch(super::manual_session::schema::ONE_MAIN_INDEX)?;
     }
+    finish(&transaction)?;
     transaction.commit()?;
     Ok(())
 }
@@ -174,6 +183,6 @@ mod tests {
 
     #[test]
     fn the_check_list_is_the_frontend_registry_in_order() {
-        assert_eq!(agent_kind_values(), "'claude', 'codex', 'opencode', 'pi'");
+        assert_eq!(agent_kind_values(), "'claude', 'codex', 'pi'");
     }
 }

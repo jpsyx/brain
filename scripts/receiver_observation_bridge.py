@@ -431,7 +431,7 @@ def same_authorization_scope(
 def accepted_turn_id(payload: dict[str, object], kind: str) -> object:
   if kind == "claude":
     return payload.get("prompt_id")
-  if kind in ("codex", "opencode", "pi"):
+  if kind in ("codex", "pi"):
     return payload.get("turn_id")
   return None
 
@@ -763,7 +763,7 @@ def main() -> bool:
     not token
     or not observation_path
     or not instance_id
-    or agent_kind not in ("claude", "codex", "opencode", "pi")
+    or agent_kind not in ("claude", "codex", "pi")
   ):
     _hook_log("observation", "missing-env")
     return False

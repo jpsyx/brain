@@ -20,7 +20,7 @@ fn production_callers_do_not_name_concrete_frontend_types() {
             continue;
         }
         let source = std::fs::read_to_string(path).expect("read production source");
-        for concrete in ["ClaudeFrontend", "CodexFrontend", "OpenCodeFrontend"] {
+        for concrete in ["ClaudeFrontend", "CodexFrontend", "PiFrontend"] {
             assert!(
                 !source.contains(concrete),
                 "{} names {concrete}",
@@ -40,7 +40,7 @@ fn concrete_frontends_and_adapter_operations_are_not_publicly_exported() {
         "pub mod input",
         "pub use claude::ClaudeFrontend",
         "pub use codex::CodexFrontend",
-        "pub use opencode::OpenCodeFrontend",
+        "pub use pi::PiFrontend",
         "pub use frontend::{AgentAction, AgentFrontend",
     ] {
         assert!(
@@ -67,14 +67,14 @@ fn shared_installation_and_rollback_code_do_not_branch_on_frontend_artifacts() {
     for concrete in [
         "LifecycleInstallation::ClaudeHooks",
         "LifecycleInstallation::CodexHooks",
-        "LifecycleInstallation::OpenCodePlugin",
+        "LifecycleInstallation::PiExtension",
     ] {
         assert!(
             !installer.contains(concrete),
             "installer contains {concrete}"
         );
     }
-    for frontend_path in [".claude/", ".codex/", ".opencode/"] {
+    for frontend_path in [".claude/", ".codex/", ".pi/"] {
         assert!(
             !transaction.contains(frontend_path),
             "rollback hard-codes frontend path {frontend_path}"
@@ -92,24 +92,22 @@ fn observation_boundary_violation(relative: &str, source: &str) -> Option<&'stat
     for forbidden in [
         "ClaudeFrontend",
         "CodexFrontend",
-        "OpenCodeFrontend",
+        "PiFrontend",
         "AgentKind::Claude",
         "AgentKind::Codex",
-        "AgentKind::OpenCode",
+        "AgentKind::Pi",
         r#""claude""#,
         r#""codex""#,
-        r#""opencode""#,
-        r#""open-code""#,
+        r#""pi""#,
         r#""Claude""#,
         r#""Codex""#,
-        r#""OpenCode""#,
         ".claude/",
         ".codex/",
-        ".opencode/",
+        ".pi/",
         ".jsonl",
         "rollout-",
-        "message.part.updated",
-        "session.updated",
+        "session_start",
+        "agent_settled",
         "UserPromptSubmit",
         "PostToolUse",
         "read_normalized_snapshot",
@@ -150,7 +148,7 @@ fn receiver_observation_guard_rejects_provider_branches_literals_and_bypasses() 
         (
             "concrete adapter",
             "tui/state/brain/sessions/receiver.rs",
-            "OpenCodeFrontend::new(command)",
+            "PiFrontend::new(command)",
         ),
         (
             "concrete parser",

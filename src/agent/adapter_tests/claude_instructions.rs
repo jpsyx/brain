@@ -85,7 +85,7 @@ fn claude_retains_configured_inline_and_file_append_instructions_on_resume() {
                 .is_some_and(|pair| pair[1] == "off")
         );
         assert_eq!(spec.cwd, temp.path());
-        assert!(instructions::delivered(AgentKind::Claude, &spec, &args).contains("Existing"));
+        assert!(instructions::delivered(AgentKind::Claude, &args).contains("Existing"));
     }
 }
 
@@ -121,7 +121,7 @@ fn claude_composes_double_quoted_append_instructions_without_changing_literals()
     let frontend = ClaudeFrontend::new(command, temp.path().into(), temp.path().join("projects"));
     let spec = frontend.launch_spec(&prepared(temp.path())).unwrap();
     let args = instructions::arguments(&spec);
-    let delivered = instructions::delivered(AgentKind::Claude, &spec, &args);
+    let delivered = instructions::delivered(AgentKind::Claude, &args);
     assert!(delivered.starts_with(r#"ordinary\q literal\n slash\ quote" dollar$ tick` é\🙂"#));
     assert!(delivered.contains("Workspace rule"));
 }
@@ -203,7 +203,7 @@ fn assert_composed_append_option(root: &std::path::Path, option: &str, prior: &s
     );
     let spec = frontend.launch_spec(&prepared(root)).unwrap();
     let args = instructions::arguments(&spec);
-    let payload = instructions::delivered(AgentKind::Claude, &spec, &args);
+    let payload = instructions::delivered(AgentKind::Claude, &args);
     assert!(
         payload.starts_with(&format!("{prior}\n\n")),
         "{option}: {payload}"

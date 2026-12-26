@@ -1404,8 +1404,7 @@ remain only in `LaunchRequest::initial_prompt`; it cannot change the policy
 snapshot. Unrestricted mode has no boundary prompt. Workspace-only mode builds
 one advisory prompt naming the selected root and actor, then every interactive,
 SMS, email, fresh, resumed, and triage request carries it to the selected
-frontend. Claude/Codex use an option terminator and OpenCode uses one quoted
-`--prompt` value, so a leading `-` remains prompt data. `workspace_only` is advisory prompt
+frontend after an option terminator, so a leading `-` remains prompt data. `workspace_only` is advisory prompt
 enforcement plus best-effort capability filtering, easy to bypass, and not
 tenant isolation. It reduces accidents and naive leakage among trusted users;
 adversarial or sensitive isolation requires an external OS, VM, machine, or
@@ -1457,15 +1456,20 @@ bypass it.
 The persistent shell tracks frontend-scoped actor sessions and the layout
 preference in SQLite (WAL). Receiver completion uses the same generic lifecycle
 bridge for all registered frontends.
-The state schema has seven tables. Every column that stores a frontend name is
+The state schema has eight tables, plus `retired_frontend_rows` in a database
+that held OpenCode sessions before 0.123.0. Every column that stores a frontend name is
 constrained to the registered set, and that `CHECK` list is generated from the
 frontend registry, so a database created before Brain learned a frontend is
 rebuilt when it is opened rather than left rejecting the new name
-(`state/frontend_contract.rs`).
+(`state/frontend_contract.rs`). When Brain stops running a frontend, opening the
+database first moves that frontend's rows into `retired_frontend_rows`
+(`source_table`, `row_json`), which only a downgrade reads
+(`state/retired_frontend.rs`). A receiver conversation keeps its row and
+transcript and loses only its session pair.
 
 ```sql
 brain_sessions(
-  agent_kind         TEXT NOT NULL,  -- claude | codex | opencode | pi
+  agent_kind         TEXT NOT NULL,  -- claude | codex | pi
   agent_session_id   TEXT NOT NULL,
   brain_instance_id  TEXT NOT NULL,  -- one per running `brain` shell (a lineage)
   locked_pid         INTEGER,        -- live brain holding it, or NULL when free
@@ -1583,7 +1587,7 @@ receiver_answer_cleanups(
 receiver_session_registrations(
   workspace_id           TEXT NOT NULL,
   conversation_id        TEXT NOT NULL REFERENCES receiver_conversations,
-  agent_kind             TEXT NOT NULL,  -- claude | codex | opencode | pi
+  agent_kind             TEXT NOT NULL,  -- claude | codex | pi
                                          -- CHECKed against the frontend registry
   actor_id               TEXT NOT NULL,
   channel                TEXT NOT NULL,  -- sms | email
@@ -2077,7 +2081,7 @@ maintained Brain-owned markdown transcript plus an optional paired
 `(agent_kind, agent_session_id)` binding. A same-frontend request may resume
 the opaque native session ID. A frontend change must start a fresh native
 session from the markdown transcript, because native IDs and histories are not
-portable between Claude, Codex, OpenCode, and pi. The transcript and binding are
+portable between Claude, Codex, and pi. The transcript and binding are
 replaced atomically with an explicit observed-at millisecond timestamp. At
 answer completion after a fresh or resumed launch, the answer-ready job
 transition, portable transcript append, immutable final-answer insert, native
@@ -2089,10 +2093,10 @@ The store permits equality for a fresh Claude registration with exact locked
 lifecycle evidence. The receiver launch coordinator uses a separate native
 UUID and internal `pending-receiver-…` placeholder, so its fresh SessionStart
 rotates the registered placeholder before observations can advance.
-Fresh Codex and OpenCode launches must rotate their placeholder to a distinct
+Fresh Codex launches must rotate their placeholder to a distinct
 lifecycle-reported native ID. A resumed launch is different: its registered ID
 already equals the exact same-frontend durable conversation binding, so that
-equality confirms resume for Claude, Codex, OpenCode, and pi. Unbound placeholders
+equality confirms resume for Claude, Codex, and pi. Unbound placeholders
 remain rejected. The transaction appends the authenticated user and assistant
 turn exactly once, writes the native ID to the conversation binding, and makes
 `answer-ready` visible only when every answer mutation can commit. Provider
@@ -2188,10 +2192,7 @@ journal for recovery. There is no second success-stamp file or global done marke
   Claude process owns (a background agent, or a second attached CLI) is one
   `claude --resume` refuses outright. Either way the candidate is
   skipped (and the user gets a status-line alert when that forces a fresh
-  chat). OpenCode snapshots `session list --format json --pure` in the selected root
-  and accepts only a live root session whose reported directory resolves to
-  that exact workspace; archived, deleted, child, malformed, and cross-root
-  rows are rejected. A stale DB candidate therefore falls through to the next
+  chat). A stale DB candidate therefore falls through to the next
   row or a fresh launch. Codex resolves the same question against its own rollout
   store: a stored id is resumable when
   `~/.codex/sessions/<YYYY>/<MM>/<DD>/rollout-<timestamp>-<id>.jsonl` exists, which
@@ -2260,7 +2261,7 @@ key from each mapping to its `brain_sessions` row.
 | Column | Contract |
 | --- | --- |
 | `manual_session_id` | Stable `ManualSessionId`, generated as a UUID and passed as this tab's `BRAIN_INSTANCE_ID`. It survives native-session replacement. |
-| `agent_kind`, `workspace_id`, `actor_id`, `channel` | Immutable lookup scope; frontend is Claude, Codex, OpenCode, or pi, and channel must be `interactive`. |
+| `agent_kind`, `workspace_id`, `actor_id`, `channel` | Immutable lookup scope; frontend is Claude, Codex, or pi, and channel must be `interactive`. |
 | `agent_session_id` | The exact current native conversation, including the fresh placeholder before the frontend's first accepted start event. |
 | `title` | Trimmed nonblank name. Uniqueness uses ASCII case-insensitive comparison, matching SQLite `NOCASE`; Main reserves `Brain`. New Additional rows default to `<workspace>-<three random lowercase letters>`. |
 | `position` | Nonnegative saved order, unique within scope. Main is 0; Additional positions are positive and compact after a close. |
@@ -2491,15 +2492,7 @@ See [config.md](config.md) for migration and storage details.
 | `agenda_markdown_dir` | `String` | `/tmp` | Directory holding the day's agenda markdown, `<YYYY-MM-DD>.md`. Tilde-expanded. Read by `tasks::agenda::resolve_targets`. |
 | `claude_cmd` | `String` | `claude --dangerously-skip-permissions` | Command used to launch the Claude brain-panel frontend on this machine. Resolved by `agent::configured_command`; blank falls back to the default, and a legacy portable config value is honored only when env is unset. |
 | `codex_cmd` | `String` | `codex` | Command used to launch the Codex brain-panel frontend on this machine. Resolved by `agent::configured_command`; blank falls back to `codex`. |
-| `opencode_cmd` | `String` | `opencode` | Machine-local command used to launch OpenCode. Blank falls back to `opencode`; Brain appends `--agent brain`, optional validated `--session`, and optional `--prompt`, after isolated compatibility probes. |
 | `agent_capabilities` | `Object` | *(unset)* | Selected-workspace machine material. `mcps[]` contains a logical `name`, exactly one `command` plus optional `args` or `url`, and optional `credentials` (`environment`, `headers`, `bearer_token`). `skills[]` contains a logical `name` and machine-local directory `path`. Credential descendants render as `(set)` in env listings. |
-
-For OpenCode, the effective inline config is an inherited JSON object plus a
-reserved Brain layer. Brain owns `agent.brain`, `default_agent`, generated
-`mcp.brain_ws_*` keys, and the selected actor's rendered skill-path entry.
-Every unrelated key survives. The generated MCP values contain environment
-variable names, never credential values, and OpenCode capability enforcement
-remains advisory because inherited global sources cannot be proven absent.
 
 All declared env variables and recursively flattened nested values render
 through the same `Resolved { name, value, description }` type `brain config`

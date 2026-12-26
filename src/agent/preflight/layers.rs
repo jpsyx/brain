@@ -197,7 +197,6 @@ pub(super) struct LayerProjection {
 pub(super) struct ManagedPaths {
     pub(super) claude: Vec<PathBuf>,
     pub(super) codex: Vec<PathBuf>,
-    pub(super) opencode: Vec<PathBuf>,
     pub(super) pi: Vec<PathBuf>,
 }
 
@@ -216,7 +215,6 @@ impl ManagedPaths {
                 PathBuf::from("/etc/codex/managed_config.toml"),
                 PathBuf::from("/etc/codex/requirements.toml"),
             ],
-            opencode: Vec::new(),
             pi: Vec::new(),
         }
     }
@@ -349,7 +347,6 @@ pub(super) fn inspect_layers(input: &InspectInput<'_>) -> LayerInventory {
     match input.kind {
         AgentKind::Claude => claude::inspect_claude(&mut collector, &ctx),
         AgentKind::Codex => frontends::inspect_codex(&mut collector, &ctx),
-        AgentKind::OpenCode => frontends::inspect_opencode(&mut collector, &ctx),
         AgentKind::Pi => frontends::inspect_pi(&mut collector, &ctx),
     }
 

@@ -39,7 +39,7 @@ impl LockedInstall {
         let mut missing = ownership::check_owned(&self.identity, &manifest)?;
         missing.extend(super::package::check_owned(&self.identity, &manifest)?);
         for name in ownership::roots(&manifest) {
-            for frontend in [".claude", ".codex", ".opencode"] {
+            for frontend in [".claude", ".codex"] {
                 let path = format!("{frontend}/skills/{name}");
                 snapshot::check_parent(&self.identity.root, &path)?;
                 let observed = snapshot::read(&self.identity.root.join(&path))?;
