@@ -13,7 +13,7 @@ use serde_json::Value;
 
 use crate::agent::{
     AgentError, AgentKind,
-    claude::{auth, probe, profile, settings},
+    claude::{auth, probe, profile, settings, user_setup},
     command_probe::{
         Budget, CancelToken, ProbeRunError, ProbeStage, ShellProbeRunner, probe_run_error_label,
     },
@@ -29,6 +29,9 @@ pub(super) struct PrivateTrustRequest<'a> {
     pub(super) bundle_root: &'a Path,
     pub(super) workspace_root: &'a Path,
     pub(super) home: &'a Path,
+    /// Whether the session may use the skills and plugins the user has for
+    /// every project. A workspace-only session has a list of its own.
+    pub(super) shares_skills_and_plugins: bool,
     pub(super) budget: Budget,
     pub(super) cancel: &'a CancelToken,
 }
@@ -118,6 +121,16 @@ pub(super) fn apply_private_trust(
             &prepared.config_dir.join("settings.json"),
             user_settings.as_ref(),
             resolved_settings.skip_dangerous_prompt,
+            budget,
+            cancel,
+        )?;
+    }
+
+    user_setup::share_rules(&prepared.native_config_dir, &prepared.config_dir)?;
+    if params.shares_skills_and_plugins {
+        user_setup::share_skills_and_plugins(
+            &prepared.native_config_dir,
+            &prepared.config_dir,
             budget,
             cancel,
         )?;

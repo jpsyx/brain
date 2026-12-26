@@ -7960,3 +7960,32 @@ protection.
 
 The live runs prove the refusal with a compiled stand-in that reports 0.177.0,
 so they no longer need a second real Codex on the machine.
+
+## Claude inside Brain keeps the user's own rules, skills and plugins (2026-12-26)
+
+Since M1 every Claude session has a private configuration folder. That hid the
+user's `CLAUDE.md`, rules, skills and plugins, and Claude showed a warning about
+it at each start. The M1 design ruled out copying the whole profile and writable
+links to global configuration, so what comes back is chosen item by item. What
+we chose, and why:
+
+- **Rules go to every session, also replies to texts and emails.** They say how
+  the user wants work done, and that does not depend on who asked.
+- **Skills, commands and plugins go to unrestricted workspaces only.** A
+  workspace-only workspace already lists the skills it allows. Loading the
+  user's whole collection next to that list would make it meaningless.
+- **Claude reads the user's files and writes to its own.** Rules are imported,
+  each skill is a link of its own, and the two plugin lists are copies that
+  point at the installed plugins, with automatic updates off.
+- **A broken plugin list does not stop a launch.** Three refusals over small
+  configuration details kept Claude out of Brain for a day (see above).
+
+Rejected:
+
+- Pointing `CLAUDE_CODE_PLUGIN_CACHE_DIR` at the user's plugin folder. It works,
+  but Claude then updates and cleans that folder from inside Brain.
+- `CLAUDE_CODE_PLUGIN_SEED_DIR`, the documented read-only way. With 2.1.358 the
+  first run in a new profile only registers the plugins, and every Brain launch
+  is a first run.
+- One link for the whole `skills` folder. Claude keeps account skills and a
+  trash folder in it.

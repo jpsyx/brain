@@ -21,7 +21,7 @@ if __package__:
     from .model import LoopbackModelServer, TurnSpec
     from .receiver_e2e import find_verified_ready_launch_ids
     from .registry import LoopbackNpmRegistry
-    from .runner import M1_API_KEY, _read_brain_logs
+    from .runner import M1_API_KEY, USER_RULE, USER_SKILL, _read_brain_logs
     from .terminal import observed_case_runs, reset_case_observations, run_pty
     from .workspace import create_disposable_workspace
 else:
@@ -39,7 +39,7 @@ else:
     from model import LoopbackModelServer, TurnSpec
     from receiver_e2e import find_verified_ready_launch_ids
     from registry import LoopbackNpmRegistry
-    from runner import M1_API_KEY, _read_brain_logs
+    from runner import M1_API_KEY, USER_RULE, USER_SKILL, _read_brain_logs
     from terminal import observed_case_runs, reset_case_observations, run_pty
     from workspace import create_disposable_workspace
 
@@ -216,6 +216,8 @@ def _handle_p16(
             and "resumed=true" in _read_brain_logs(home)
         )
         verified_turn_ok = model_srv.metrics().matched_requests == 2
+        # The user's own rules and skills reach the model (an unrestricted workspace).
+        user_setup_ok = frontend != "claude" or model_srv.every_matched_turn_carried(USER_RULE, USER_SKILL)
         all_ready = ids_before | ids_after
         trust_unchanged = before_trust == _hash_trust_files(home, frontend)
         sessions_released = verify_sessions_released(state_db, frontend) and claude_amb_released
@@ -224,9 +226,13 @@ def _handle_p16(
             "doctor_supported": {"ok": doctor_ok, "measured": True, "detail": f"frontend={frontend} doctor_ok={doctor_ok}"},
             "fresh_launch": {"ok": fresh_ok, "measured": True, "detail": f"ready_ids={len(ids_before)} fresh_ok={fresh_ok}"},
             "resumed_launch": {"ok": resumed_ok, "measured": True, "detail": f"new_ready_ids={len(ids_after)} same_native={same_native}"},
-            "verified_turn": {"ok": verified_turn_ok, "measured": True, "detail": f"matched={model_srv.metrics().matched_requests}"},
+            "verified_turn": {
+                "ok": verified_turn_ok and user_setup_ok,
+                "measured": True,
+                "detail": f"matched={model_srv.metrics().matched_requests} user_setup={user_setup_ok}",
+            },
         }
-        ok = doctor_ok and fresh_ok and resumed_ok and verified_turn_ok
+        ok = doctor_ok and fresh_ok and resumed_ok and verified_turn_ok and user_setup_ok
         return build_m2_record(
             case_key=case_key,
             revision=revision,
@@ -244,7 +250,7 @@ def _handle_p16(
             sessions_released=sessions_released,
             ready_launch_count=len(all_ready),
             unauthorized_network=model_srv.metrics().unauthorized_requests > 0,
-            reason=f"doc={doctor_ok} fresh={fresh_ok} res={resumed_ok} turn={verified_turn_ok}",
+            reason=f"doc={doctor_ok} fresh={fresh_ok} res={resumed_ok} turn={verified_turn_ok} setup={user_setup_ok}",
             real_components=["brain-binary", f"installed-{frontend}-binary", "m2-screen-vt100", f"p16-supported-{frontend}"],
             simulated_components=[
                 "local-loopback-model",

@@ -20,6 +20,8 @@ use crate::agent::{
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct PreparedClaudeProfile {
     pub(crate) config_dir: PathBuf,
+    /// The user's own Claude folder.
+    pub(crate) native_config_dir: PathBuf,
     pub(crate) profile_json_path: PathBuf,
     pub(crate) secure_storage_selector: Option<(String, String)>,
 }
@@ -231,6 +233,7 @@ pub(crate) fn prepare_private_profile_bounded(
 
     Ok(PreparedClaudeProfile {
         config_dir: bundle_claude_dir.to_path_buf(),
+        native_config_dir,
         profile_json_path,
         secure_storage_selector,
     })
