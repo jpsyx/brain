@@ -12,6 +12,9 @@ from dataclasses import dataclass
 
 from evidence import FRONTENDS
 
+# The live runs' workspace folder, next to its disposable HOME.
+WORKSPACE_NAME = "m1-fixture"
+
 
 @dataclass(frozen=True)
 class ToolVersions:
@@ -53,7 +56,7 @@ def probe_installed_versions(env: dict[str, str] | None = None) -> ToolVersions:
 def create_disposable_workspace(
     root_dir: pathlib.Path,
     *,
-    workspace_name: str = "m1-fixture",
+    workspace_name: str = WORKSPACE_NAME,
     alias: str = "m1-alias",
     extra_env: dict[str, object] | None = None,
     machine_env: dict[str, str] | None = None,

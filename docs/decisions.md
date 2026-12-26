@@ -7989,3 +7989,28 @@ Rejected:
   is a first run.
 - One link for the whole `skills` folder. Claude keeps account skills and a
   trash folder in it.
+
+## A folder Claude marks as not trusted yet is not refused (2026-12-26)
+
+The M1 design rejects "an explicitly refused root". For Claude we took
+`hasTrustDialogAccepted: false` in the user's `.claude.json` to mean that. It
+kept Claude out of one of the author's own workspaces, which had a three-hour
+Claude session behind it. What we found with 2.1.358:
+
+- **Declining records nothing.** Claude exits and writes no entry for the
+  folder. Its documentation also describes declining as an exit.
+- **`false` is common.** It was the value for 49 of 138 folders on that Mac, and
+  33 of those had real sessions.
+
+So Claude has no recorded refusal that Brain could respect, and the rule is
+gone. A folder with this mark is now treated like a folder with no entry, which
+Brain always accepted: registering the workspace in Brain is the user's
+decision, and the trust lasts for that launch only. Codex is different. It does
+record `trust_level = "untrusted"`, and Brain still refuses that.
+
+Rejected: asking the user to run `claude` in the folder and accept there. It
+works, but every folder with the mark would need it, for a question the user
+never answered with no.
+
+The live runs now start Claude in a folder with this mark, except in the cases
+that test a folder the user already trusts.
