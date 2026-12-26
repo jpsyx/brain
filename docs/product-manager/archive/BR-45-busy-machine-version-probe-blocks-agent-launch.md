@@ -1,7 +1,7 @@
 ---
 id: BR-45
 title: A busy machine makes the version probe refuse to start an installed agent
-status: in-review
+status: done
 priority: none
 assignee: jpsyx
 labels: [bug]
@@ -50,3 +50,4 @@ every frontend.
 - 2026-12-25 started on its own branch, `fix/busy-machine-version-probe`. Pablo chose it as the next work.
 - 2026-12-25 built on `fix/busy-machine-version-probe` (v0.122.100, not merged yet). Every launch check gets 10 s instead of 2 or 5, and a timeout now says the agent is installed but slow and offers **Retry failed session**.
 - 2026-12-25 checked with a stand-in agent that takes 3 s to answer: the old Brain says to install Claude, the new one accepts it. A hung agent fails after 10 s. The full gate passed (6,059 tests, M1 56/56, M2 88/88).
+- 2026-12-25 done. Merged to `main` as `c02772f4` (v0.122.100).
