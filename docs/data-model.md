@@ -3442,8 +3442,9 @@ conversation across all workspaces on this computer (schema `PRAGMA user_version
   Linux). Each boot gets at most one record. `Record::open` is the only code
   that creates it; `Record::open_read_only` writes and creates nothing.
   `remove_earlier_boots` deletes earlier boots' databases, notes, and guard
-  directories; `remove_all` clears both directories for a downgrade by marking
-  the note unfinished before deleting cache and then config.
+  directories (refusing symlinked, non-directory, or foreign-owned roots);
+  `remove_all` clears both directories for a downgrade by marking the note
+  unfinished before deleting cache and then config.
 - **Record identity:** `<record-id>:<inode>`, combining a random UUIDv4 stored
   in `meta.record_id` with the file's inode number. `RecordFile` also remembers
   `(dev, ino)` so `RecordFile::require_current` (called before and after every
@@ -3466,9 +3467,11 @@ conversation across all workspaces on this computer (schema `PRAGMA user_version
   database, witness note, and witness lock are mode `0600`, regular files with
   `nlink == 1` owned by the effective user. Every open refuses symlinks,
   hardlinks, foreign ownership, looser permissions, corrupt files, or a
-  mismatched `user_version` (`RecordError::Damaged` or `RecordError::Lost`).
+  mismatched `user_version` (`RecordError::Damaged` or `RecordError::Lost`);
+  schema or column decoding errors on reads also return `RecordError::Damaged`.
   Write connections keep SQLite's default rollback journal (`journal_mode = delete`)
-  with `synchronous = OFF`, `foreign_keys = ON`, and a 5-second busy timeout.
+  with `synchronous = OFF`, `foreign_keys = ON`, and a 5-second busy timeout;
+  `Record::contents` reads `tuis` and `owners` in a single deferred read transaction.
 - **Tables:**
   - `meta`: `record_id TEXT NOT NULL` (this file's random identity component).
   - `tuis`: `tui_id` (PK), `workspace_id`, `workspace_name`, `brain_version`,

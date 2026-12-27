@@ -87,7 +87,7 @@ impl std::error::Error for RecordError {}
 
 impl From<rusqlite::Error> for RecordError {
     fn from(error: rusqlite::Error) -> Self {
-        use rusqlite::ErrorCode::{DatabaseCorrupt, NotADatabase};
+        use rusqlite::ErrorCode::{DatabaseCorrupt, NotADatabase, Unknown};
         // SQLite refuses to write through a connection whose file was deleted
         // or replaced. It does so only without a write-ahead log.
         if error
@@ -96,8 +96,17 @@ impl From<rusqlite::Error> for RecordError {
         {
             return Self::Lost;
         }
+        if matches!(
+            error,
+            rusqlite::Error::FromSqlConversionFailure(..)
+                | rusqlite::Error::InvalidColumnType(..)
+                | rusqlite::Error::IntegralValueOutOfRange(..)
+                | rusqlite::Error::Utf8Error(..)
+        ) {
+            return Self::Damaged(error.to_string());
+        }
         match error.sqlite_error_code() {
-            Some(DatabaseCorrupt | NotADatabase) => Self::Damaged(error.to_string()),
+            Some(DatabaseCorrupt | NotADatabase | Unknown) => Self::Damaged(error.to_string()),
             _ => Self::Unavailable(error.to_string()),
         }
     }
@@ -285,8 +294,7 @@ impl Record {
         }
         let own: Option<String> = conn
             .query_row("SELECT record_id FROM meta", [], |row| row.get(0))
-            .optional()
-            .map_err(damaged_if_schema_error)?;
+            .optional()?;
         if own.as_deref() != Some(record_id) {
             return Err(RecordError::Lost);
         }
@@ -387,13 +395,6 @@ fn schema_version(conn: &Connection) -> rusqlite::Result<i64> {
     conn.query_row("PRAGMA user_version", [], |row| row.get(0))
 }
 
-fn damaged_if_schema_error(error: rusqlite::Error) -> RecordError {
-    if error.sqlite_error_code() == Some(rusqlite::ErrorCode::Unknown) {
-        return RecordError::Damaged(error.to_string());
-    }
-    RecordError::from(error)
-}
-
 fn verify_directory(directory: &Path, require_private_mode: bool) -> Result<(), RecordError> {
     let found = fs::symlink_metadata(directory)
         .map_err(|error| classify_path_error(&error, "unsafe ownership directory"))?;
@@ -409,8 +410,20 @@ fn verify_directory(directory: &Path, require_private_mode: bool) -> Result<(), 
 /// Delete what earlier boots left. Nothing they name can still run. Several
 /// TUIs may do this at once.
 pub fn remove_earlier_boots(home: &Path, boot_id: &str) -> std::io::Result<()> {
+    let euid = nix::unistd::geteuid().as_raw();
     for directory in [ownership_dir(home), witness::witness_dir(home)] {
-        let entries = match fs::read_dir(directory) {
+        let found = match fs::symlink_metadata(&directory) {
+            Ok(found) => found,
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => continue,
+            Err(error) => return Err(error),
+        };
+        if !found.is_dir() || found.uid() != euid {
+            return Err(std::io::Error::new(
+                std::io::ErrorKind::PermissionDenied,
+                "unsafe ownership directory",
+            ));
+        }
+        let entries = match fs::read_dir(&directory) {
             Ok(entries) => entries,
             Err(error) if error.kind() == std::io::ErrorKind::NotFound => continue,
             Err(error) => return Err(error),

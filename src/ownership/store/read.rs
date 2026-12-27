@@ -75,11 +75,18 @@ impl Record {
     /// Every TUI, and every launch with its TUI, in start order.
     pub fn contents(&self) -> Result<Contents, RecordError> {
         self.checked(|conn| {
-            let mut statement = conn.prepare(TUI)?;
-            let tuis = statement
-                .query_map([], |row| tui(row, text_id(row, 0)?, 1))?
-                .collect::<rusqlite::Result<_>>()?;
-            let owners = owners(conn, &format!("{OWNER} ORDER BY launches.rowid"), [])?;
+            let transaction = conn.unchecked_transaction()?;
+            let tuis = {
+                let mut statement = transaction.prepare(TUI)?;
+                let rows = statement.query_map([], |row| tui(row, text_id(row, 0)?, 1))?;
+                rows.collect::<rusqlite::Result<_>>()?
+            };
+            let owners = owners(
+                &transaction,
+                &format!("{OWNER} ORDER BY launches.rowid"),
+                [],
+            )?;
+            transaction.commit()?;
             Ok(Contents { tuis, owners })
         })
     }

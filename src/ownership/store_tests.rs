@@ -6,7 +6,7 @@ use super::model::{
 };
 use super::schema::{Record, RecordError, ownership_dir, record_path, remove_earlier_boots};
 use super::store::{ClaimOutcome, Expected};
-use super::witness::{Writer, witness_path};
+use super::witness::{Writer, witness_dir, witness_path};
 use crate::agent::AgentKind;
 
 const BOOT: &str = "00000000-0000-0000-0000-00000000b007";
@@ -203,6 +203,252 @@ fn a_new_boot_starts_empty() {
     assert!(!witness_path(home.path(), earlier).exists());
     assert!(!guards[0].exists() && guards[1].join("one.lock").exists());
     assert_eq!(open(home.path()).contents().unwrap().tuis.len(), 1);
+}
+
+#[test]
+fn remove_earlier_boots_refuses_symlinked_or_non_directory_roots() {
+    let earlier = "11111111-1111-1111-1111-111111111111";
+
+    for replace_witness in [false, true] {
+        let home = tempfile::tempdir().unwrap();
+        let victim = tempfile::tempdir().unwrap();
+        let victim_file = victim.path().join(format!("{earlier}.db"));
+        let victim_subdir = victim.path().join(format!("{earlier}.guards"));
+        let victim_nested = victim_subdir.join("keep.lock");
+        std::fs::write(&victim_file, b"keep").unwrap();
+        std::fs::create_dir(&victim_subdir).unwrap();
+        std::fs::write(&victim_nested, b"keep").unwrap();
+
+        let target_dir = if replace_witness {
+            witness_dir(home.path())
+        } else {
+            ownership_dir(home.path())
+        };
+        std::fs::create_dir_all(target_dir.parent().unwrap()).unwrap();
+        symlink(victim.path(), &target_dir).unwrap();
+
+        let error = remove_earlier_boots(home.path(), BOOT).unwrap_err();
+        assert_eq!(error.kind(), std::io::ErrorKind::PermissionDenied);
+        assert!(victim_file.exists(), "symlink target file must stay intact");
+        assert!(
+            victim_nested.exists(),
+            "symlink target subdirectory must stay intact"
+        );
+    }
+
+    for replace_witness in [false, true] {
+        let home = tempfile::tempdir().unwrap();
+        let target_dir = if replace_witness {
+            witness_dir(home.path())
+        } else {
+            ownership_dir(home.path())
+        };
+        std::fs::create_dir_all(target_dir.parent().unwrap()).unwrap();
+        symlink(home.path().join("missing-target"), &target_dir).unwrap();
+
+        let error = remove_earlier_boots(home.path(), BOOT).unwrap_err();
+        assert_eq!(error.kind(), std::io::ErrorKind::PermissionDenied);
+    }
+
+    for replace_witness in [false, true] {
+        let file_home = tempfile::tempdir().unwrap();
+        let dir = if replace_witness {
+            witness_dir(file_home.path())
+        } else {
+            ownership_dir(file_home.path())
+        };
+        std::fs::create_dir_all(dir.parent().unwrap()).unwrap();
+        std::fs::write(&dir, b"not a directory").unwrap();
+        let error = remove_earlier_boots(file_home.path(), BOOT).unwrap_err();
+        assert_eq!(error.kind(), std::io::ErrorKind::PermissionDenied);
+    }
+
+    // A symlinked child inside a valid ownership directory is unlinked without touching its target.
+    let child_link_home = tempfile::tempdir().unwrap();
+    drop(open(child_link_home.path()));
+    let external = tempfile::tempdir().unwrap();
+    let keep = external.path().join("keep.txt");
+    std::fs::write(&keep, b"keep").unwrap();
+    let linked_child = ownership_dir(child_link_home.path()).join(format!("{earlier}.guards"));
+    symlink(external.path(), &linked_child).unwrap();
+    remove_earlier_boots(child_link_home.path(), BOOT).unwrap();
+    assert!(std::fs::symlink_metadata(&linked_child).is_err());
+    assert!(keep.exists());
+}
+
+#[test]
+fn contents_returns_an_atomic_snapshot_for_read_write_and_read_only_connections() {
+    fn assert_consistent(snapshot: &super::store::Contents) {
+        let tuis_by_id: std::collections::HashMap<_, _> =
+            snapshot.tuis.iter().map(|row| (row.tui_id, row)).collect();
+        for owner in &snapshot.owners {
+            let matching = tuis_by_id.get(&owner.tui.tui_id).unwrap_or_else(|| {
+                panic!(
+                    "owner {} references TUI {} missing from contents.tuis",
+                    owner.launch.launch_nonce, owner.tui.tui_id
+                )
+            });
+            assert_eq!(
+                **matching, owner.tui,
+                "torn snapshot: tuis and owners disagree on TUI {}",
+                owner.tui.tui_id
+            );
+        }
+    }
+
+    let home = tempfile::tempdir().unwrap();
+    let mut writer = open(home.path());
+    let first = tui("brain");
+    writer.insert_tui(&first).unwrap();
+    writer
+        .claim(
+            &launch(&first, "l0"),
+            Some(&conversation("c0")),
+            Expected::Free,
+        )
+        .unwrap();
+
+    // Direct read-write and read-only consistency check.
+    let writable_snapshot = writer.contents().unwrap();
+    let read_only = Record::open_read_only(home.path(), BOOT).unwrap().unwrap();
+    let read_only_snapshot = read_only.contents().unwrap();
+    assert_eq!(writable_snapshot, read_only_snapshot);
+    assert!(writer.conn.is_autocommit());
+    assert!(read_only.conn.is_autocommit());
+
+    // Concurrent TUI restarts (same pid + process_started) and claims must never produce a torn
+    // snapshot where `owners` disagrees with `tuis` on `superseded` or references a missing TUI.
+    let done = std::sync::atomic::AtomicBool::new(false);
+    let barrier = std::sync::Barrier::new(3);
+    std::thread::scope(|scope| {
+        let writable_reader = scope.spawn(|| {
+            let reader = open(home.path());
+            barrier.wait();
+            let mut count = 0usize;
+            while !done.load(std::sync::atomic::Ordering::Acquire) || count < 5 {
+                let snapshot = reader.contents().unwrap();
+                assert_consistent(&snapshot);
+                assert!(reader.conn.is_autocommit());
+                count += 1;
+            }
+        });
+
+        let read_only_reader = scope.spawn(|| {
+            let reader = Record::open_read_only(home.path(), BOOT).unwrap().unwrap();
+            barrier.wait();
+            let mut count = 0usize;
+            while !done.load(std::sync::atomic::Ordering::Acquire) || count < 5 {
+                let snapshot = reader.contents().unwrap();
+                assert_consistent(&snapshot);
+                assert!(reader.conn.is_autocommit());
+                count += 1;
+            }
+        });
+
+        barrier.wait();
+        for index in 1..=200 {
+            let next = tui("brain");
+            writer.insert_tui(&next).unwrap();
+            writer
+                .claim(
+                    &launch(&next, &format!("l{index}")),
+                    Some(&conversation(&format!("c{index}"))),
+                    Expected::Free,
+                )
+                .unwrap();
+        }
+        done.store(true, std::sync::atomic::Ordering::Release);
+
+        writable_reader.join().unwrap();
+        read_only_reader.join().unwrap();
+    });
+
+    let final_writable = writer.contents().unwrap();
+    let final_read_only = read_only.contents().unwrap();
+    assert_eq!(final_writable, final_read_only);
+    assert_eq!(final_writable.tuis.len(), 201);
+    assert_eq!(final_writable.owners.len(), 201);
+    assert!(final_writable.tuis[..200].iter().all(|row| row.superseded));
+    assert!(!final_writable.tuis[200].superseded);
+}
+
+#[test]
+fn schema_and_value_corruption_are_damaged_not_unavailable() {
+    let wanted = conversation("one");
+
+    // Unknown ownership enum value in launches -> FromSqlConversionFailure -> Damaged.
+    let bad_value_home = tempfile::tempdir().unwrap();
+    let mut record = open(bad_value_home.path());
+    let mine = tui("brain");
+    record.insert_tui(&mine).unwrap();
+    record
+        .claim(&launch(&mine, "one"), Some(&wanted), Expected::Free)
+        .unwrap();
+    rusqlite::Connection::open(record_path(bad_value_home.path(), BOOT))
+        .unwrap()
+        .execute("UPDATE launches SET frontend = 'unknown'", [])
+        .unwrap();
+    assert!(matches!(record.contents(), Err(RecordError::Damaged(_))));
+    assert!(record.conn.is_autocommit());
+    assert!(matches!(record.launch("one"), Err(RecordError::Damaged(_))));
+    assert!(matches!(
+        record.owner_of(&wanted),
+        Err(RecordError::Damaged(_))
+    ));
+    let read_only = Record::open_read_only(bad_value_home.path(), BOOT)
+        .unwrap()
+        .unwrap();
+    assert!(matches!(read_only.contents(), Err(RecordError::Damaged(_))));
+    assert!(read_only.conn.is_autocommit());
+
+    // Wrong column type in tuis -> InvalidColumnType -> Damaged.
+    let bad_type_home = tempfile::tempdir().unwrap();
+    let record = open(bad_type_home.path());
+    record.insert_tui(&tui("brain")).unwrap();
+    rusqlite::Connection::open(record_path(bad_type_home.path(), BOOT))
+        .unwrap()
+        .execute("UPDATE tuis SET pid = 'not-a-pid'", [])
+        .unwrap();
+    assert!(matches!(record.contents(), Err(RecordError::Damaged(_))));
+    assert!(record.conn.is_autocommit());
+
+    // Out-of-range integer in tuis -> IntegralValueOutOfRange -> Damaged.
+    let bad_range_home = tempfile::tempdir().unwrap();
+    let record = open(bad_range_home.path());
+    record.insert_tui(&tui("brain")).unwrap();
+    rusqlite::Connection::open(record_path(bad_range_home.path(), BOOT))
+        .unwrap()
+        .execute("UPDATE tuis SET pid = 999999999999", [])
+        .unwrap();
+    assert!(matches!(record.contents(), Err(RecordError::Damaged(_))));
+    assert!(record.conn.is_autocommit());
+
+    // Missing table outside meta -> SQLITE_ERROR (ErrorCode::Unknown) -> Damaged.
+    let missing_table_home = tempfile::tempdir().unwrap();
+    let record = open(missing_table_home.path());
+    rusqlite::Connection::open(record_path(missing_table_home.path(), BOOT))
+        .unwrap()
+        .execute_batch("DROP TABLE claims; DROP TABLE launches;")
+        .unwrap();
+    assert!(matches!(record.contents(), Err(RecordError::Damaged(_))));
+    assert!(record.conn.is_autocommit());
+    assert!(matches!(
+        record.owner_of(&wanted),
+        Err(RecordError::Damaged(_))
+    ));
+
+    // Transient busy errors still map to Unavailable.
+    let busy = rusqlite::Error::SqliteFailure(
+        rusqlite::ffi::Error {
+            code: rusqlite::ErrorCode::DatabaseBusy,
+            extended_code: rusqlite::ffi::SQLITE_BUSY,
+        },
+        None,
+    );
+    assert!(matches!(
+        RecordError::from(busy),
+        RecordError::Unavailable(_)
+    ));
 }
 
 #[test]
