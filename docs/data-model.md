@@ -3431,3 +3431,60 @@ and status readers:
   `state`, `agent: Option<AgentProcess>`, and `revision`).
 - **`Owner`**: `{ launch: LaunchRow, tui: TuiRow }` pairing a launch with the
   TUI that started it.
+
+## Live ownership record (`ownership/schema.rs`, `ownership/witness.rs`, `ownership/store/`)
+
+Machine-local SQLite store tracking which TUI and launch own each live native
+conversation across all workspaces on this computer (schema `PRAGMA user_version = 1`):
+
+- **Per-boot file:** `~/.cache/brain/ownership/<boot-id>.db`, keyed by the OS
+  boot ID (`kern.bootsessionuuid` on macOS, `/proc/sys/kernel/random/boot_id` on
+  Linux). Each boot gets at most one record. `Record::open` is the only code
+  that creates it; `Record::open_read_only` writes and creates nothing.
+  `remove_earlier_boots` deletes earlier boots' databases, notes, and guard
+  directories; `remove_all` clears both directories for a downgrade by marking
+  the note unfinished before deleting cache and then config.
+- **Record identity:** `<record-id>:<inode>`, combining a random UUIDv4 stored
+  in `meta.record_id` with the file's inode number. `RecordFile` also remembers
+  `(dev, ino)` so `RecordFile::require_current` (called before and after every
+  short transaction) fails with `RecordError::Lost` once the path no longer
+  names that exact file. A copy has another inode; a new file reusing an inode
+  has another `record_id`.
+- **The witness note:** `~/.config/brain/ownership/<boot-id>.json`, stored
+  outside `~/.cache` and not moved by `XDG_CONFIG_HOME`, serialized by
+  `~/.config/brain/ownership/lock`. It holds
+  `{ "schema_version": 1, "record": null | "<record-id>:<inode>" }`.
+  - No note and no database file: first use in this boot; create the record.
+  - `record: null` ("unfinished"): first creation was interrupted before anyone
+    could use the file; remove unfinished artifacts and start over.
+  - `record: "<identity>"` matching that exact file: normal open.
+  - Missing or replaced database file, missing/unreadable/symlinked/unrecognized
+    note, or mismatched `meta.record_id`: `RecordError::Lost` (never replaced
+    until the next boot).
+- **Permissions and safety:** `~/.cache/brain/ownership` and
+  `~/.config/brain/ownership` are mode `0700` owned by the effective user; the
+  database, witness note, and witness lock are mode `0600`, regular files with
+  `nlink == 1` owned by the effective user. Every open refuses symlinks,
+  hardlinks, foreign ownership, looser permissions, corrupt files, or a
+  mismatched `user_version` (`RecordError::Damaged` or `RecordError::Lost`).
+  Write connections keep SQLite's default rollback journal (`journal_mode = delete`)
+  with `synchronous = OFF`, `foreign_keys = ON`, and a 5-second busy timeout.
+- **Tables:**
+  - `meta`: `record_id TEXT NOT NULL` (this file's random identity component).
+  - `tuis`: `tui_id` (PK), `workspace_id`, `workspace_name`, `brain_version`,
+    `pid` (`CHECK (pid > 1)`), `process_started`, `live_lock`, `started_at`.
+    `superseded` is computed on read when a newer `tuis` row shares both `pid`
+    and a non-null `process_started`.
+  - `launches`: `launch_nonce` (PK), `tui_id` (FK to `tuis`), `workspace_id`,
+    `instance_id`, `tab_title`, `role` (`main`, `additional`, `skill`, `email`,
+    `sms`), `frontend`, `native_id`, `state` (`claimed`, `spawning`, `running`,
+    `stopping`, `reserved`), `agent_pid` (`NULL` or `> 1`), `agent_started`,
+    `revision`, `created_at`, `updated_at`. Advancing to `reserved` clears
+    `agent_pid` and `agent_started`.
+  - `claims`: `frontend`, `native_id`, `launch_nonce` (FK to `launches`),
+    `claimed_at`, with `PRIMARY KEY (frontend, native_id)` and index
+    `claims_by_launch (launch_nonce)`.
+- **Never stored:** message or prompt text, credentials, server lease IDs,
+  ingress IDs, webhook tokens, skill-completion tokens, environment values, or
+  workspace paths. Placeholder IDs such as `pending-receiver-...` never become
+  claims.

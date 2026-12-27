@@ -7995,3 +7995,36 @@ chose for machines that still used it, and why:
 Older migrations keep their frozen OpenCode files, because their `down` steps
 still write them for the releases that expect them. The sync exclusions for
 `.opencode/` stay too: someone may use OpenCode in a workspace without Brain.
+
+## Why live ownership uses one unreplaceable SQLite record per boot (M3)
+
+Machine-wide conversation exclusivity lives in a single SQLite record per boot
+(`~/.cache/brain/ownership/<boot-id>.db`) paired with an out-of-cache witness
+note (`~/.config/brain/ownership/<boot-id>.json`). What we chose, and why:
+
+- **One file per boot is the reboot evidence.** No agent process can survive a
+  reboot, so naming the record after the OS boot ID makes every reboot start
+  cleanly with an empty record without separate reboot-verification logic, and
+  lets the first TUI of a boot delete files left by earlier boots.
+- **A lost record is never replaced or rebuilt.** The witness note lives under
+  `~/.config/brain/ownership` so wiping `~/.cache` cannot look like a fresh
+  first use. Once a boot's record could have been used, live TUIs know only
+  their own tabs and nobody can speak for a leftover agent or an interrupted
+  start. Creating a replacement file would risk handing an active conversation
+  to a second agent, so any missing, replaced, or unverified record fails closed
+  (`RecordError::Lost`) until the next boot.
+- **SQLite's rollback journal stays (no write-ahead log).** With a write-ahead
+  log, a connection opened before the database file was unlinked or replaced can
+  still commit writes to the old inode. Keeping `journal_mode = delete` makes
+  SQLite reject writes to a moved or deleted file (`SQLITE_READONLY_DBMOVED`),
+  and `RecordFile::require_current` also checks `(dev, ino)` before and after
+  every transaction so reads or commits racing a deletion never count.
+- **Claims are keyed by `(frontend, native_id)` only.** Claude, Codex, and pi
+  all use UUID session IDs. Keying claims strictly on frontend and session ID
+  enforces exclusivity across workspaces and profiles: if two profiles ever
+  collided, Brain would fail closed and refuse a launch rather than allowing two
+  agents to write one conversation.
+- **`synchronous = OFF` is safe.** The ownership record never has to survive a
+  power loss, because a power loss boots the computer with a new boot ID and an
+  empty record. The witness note uses an atomic temp-file rename without drive
+  flushes for the same reason.
