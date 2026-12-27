@@ -4,7 +4,7 @@
 
 **Goal:** Give every running conversation exactly one owner on the whole machine, keep that true through crashes, server restarts and late events, and show it in `brain server status` and `brain receiver status`.
 
-**Architecture:** A new module, `src/ownership/`, keeps one SQLite file per boot that lists TUIs, launches and claims. The controller claims before an agent exists, the agent hooks claim when a conversation changes, and recovery frees a claim only with proof that its agent stopped. The shared server keeps its job of routing messages: it checks each registration against that file and never decides who owns a conversation.
+**Architecture:** A new module, `src/ownership/`, keeps one SQLite file per boot that lists TUIs, launches and claims. A note outside it says that this boot has one, so a lost file is never replaced. The controller claims before an agent exists, the agent hooks claim when a conversation changes, and each agent runs below a small guard process that is the only one to signal it after its TUI is gone. Recovery frees a claim only with proof that its agent stopped. The shared server keeps its job of routing messages: it checks each registration against that file and never decides who owns a conversation.
 
 **Tech Stack:** Rust 2024, clap, ratatui, rusqlite, fs2, nix, uuid, serde, portable-pty and vt100 as they are used today; the Python 3 hooks; the pi TypeScript extension. No new dependency.
 
@@ -15,7 +15,7 @@
 Read first: [repository rules](/AGENTS.md), [glossary](/docs/glossary.md), [architecture](/docs/architecture.md), [testing](/docs/testing.md), the [approved M3 design](/docs/superpowers/specs/2026-12-26-multi-tui-m3-live-ownership-design.md) and the M3 section of the [roadmap](/docs/superpowers/plans/2026-12-16-multi-tui-roadmap.md). The [M1](/docs/superpowers/specs/2026-12-17-multi-tui-m1-prompt-free-trust-design.md) and [M2](/docs/superpowers/specs/2026-12-19-multi-tui-m2-close-sessions-reopen-main-design.md) contracts still hold.
 
 - **Approval.** Pablo approved the design (G1 to G4, and H1 with one change). The written spec and this plan are approved by their writer only, which is what Pablo chose for this job.
-- **Branch and baseline.** `feat/m3-live-ownership`, from `84c030d6eae08921dafed849c4f281f8cd7c74c9`, Brain 0.124.0. Two documentation commits follow it, so the first task starts at 0.124.2.
+- **Branch and baseline.** `feat/m3-live-ownership`, from `84c030d6eae08921dafed849c4f281f8cd7c74c9`, Brain 0.124.0. Three documentation commits follow it, so Task 1 finds 0.124.3 and ends with 0.124.4.
 - **In scope:** what the spec lists, for Claude, Codex and pi, on macOS and Linux.
 - **Out of scope:** more than one TUI per workspace, saved-set selection and a designated receiver owner (M4), automatic receiver takeover (M5), anything later, and any force option for a protected conversation (H1).
 - **Unchanged:** workspace database schema 14, registry 5, users 1, tasks 2. **Stop and report with evidence** if a task seems to need a change to one of these, a new dependency, or a different decision from the spec.
@@ -28,12 +28,15 @@ Read first: [repository rules](/AGENTS.md), [glossary](/docs/glossary.md), [arch
 | File | Job after M3 |
 | --- | --- |
 | `src/ownership/{model,decision}.rs` | Plain types, and every decision as a pure function |
-| `src/ownership/process.rs` | Start times, process groups, boot ID. The only place that runs `ps` or signals an agent of a dead TUI. |
-| `src/ownership/{schema.rs,store/}` | The file, its permissions, and short transactions |
+| `src/ownership/process.rs` | Start times, process groups, boot ID. The only place in this module that runs `ps`. It never sends a signal. |
+| `src/ownership/guard/` | `brain __agent-guard`: leads the group of one agent, holds its lock, and is the only process that signals an agent whose TUI is gone |
+| `src/ownership/witness.rs` | The note: whether this boot has a record, and which one |
+| `src/ownership/{schema.rs,store/}` | The file, its identity and permissions, and short transactions |
 | `src/ownership/{recovery,handle,lease}.rs` | Judge, settle and sweep; this TUI's claims; one launch's row |
 | `src/ownership/{service,release,report}.rs` | What a TUI does besides claiming; `brain server release`; the status model |
 | `src/agent/controller/{mod,preparation,ownership}.rs`, `bundle/grant.rs` | Claim before the spawn, release after a confirmed exit, grant 2 |
-| `src/agent/controller/{watch,refusal}.rs` | Learn an agent's start time; read `binding-refused.json` |
+| `src/agent/controller/{watch,refusal}.rs` | Read what a launch's hooks reported: the conversation it is bound to, and `binding-refused.json` |
+| `src/main.rs`, `src/pty_pane.rs`, `src/agent/frontend.rs` | Become a guard when asked, and start an agent below one |
 | `scripts/agent_session_{start,stop}_hook.py`, `scripts/receiver_observation_bridge.py`, `scripts/pi_brain_extension.ts` | Claim a new conversation, bind it, report a refusal |
 | `src/startup_migration/live_ownership.rs`, `src/startup_migration/assets/v0_124_0/` | Up, down, the frozen 0.124.0 hooks |
 | `src/tui/app_ownership/` (new) | Startup recovery, the 30 second maintenance, refusals |
@@ -41,7 +44,7 @@ Read first: [repository rules](/AGENTS.md), [glossary](/docs/glossary.md), [arch
 | `src/state/{mod,database,protection}.rs`, `src/state/receiver/store/reconciliation/cleanup.rs` | Free a lock only when nothing protects it |
 | `src/server/{control,lifecycle}/`, with `src/server/control/server/live_tuis.rs` (new) | Protocol 4 |
 | `src/command/server/`, `src/cli/`, `src/tui/{action,palette,app_actions}/` | `status.rs` and `release.rs` (new), `killall`, receiver rows, the palette row and `palette/stuck.rs` (new) |
-| `tests/ownership_processes.rs`, `tests/ownership_processes/`, `tests/ownership_hooks.rs`, `tests/support/{ownership_grant,live_tui}.rs`, `tests/fixtures/m1/m3_*.py`, `scripts/check_m3_ownership.py` | Evidence |
+| `tests/agent_guard.rs`, `tests/ownership_processes.rs`, `tests/ownership_processes/`, `tests/ownership_hooks.rs`, `tests/support/{ownership_grant,live_tui}.rs`, `tests/fixtures/m1/m3_*.py`, `scripts/check_m3_ownership.py` | Evidence |
 
 Files near the 400-line budget get a new child module, not more lines: `src/agent/controller/preparation.rs`, `src/agent/controller/mod.rs`, `src/tui/state/brain.rs`, `src/server/control/server.rs`. Move a responsibility, keep the architecture guards meaningful (`tests/module_structure.rs`, `tests/agent_registry_boundary.rs`, `tests/tui_construction_boundary.rs`, `tests/tui_dependencies_architecture`), and extend their source lists when a module is added.
 
@@ -50,7 +53,8 @@ Files near the 400-line budget get a new child module, not more lines: `src/agen
 Run everything from the repository root of the worktree, in one shell:
 
 ```sh
-set -eu
+# No `-e`: red runs are supposed to fail. Look at every exit status.
+set -uo pipefail
 PLAN=docs/superpowers/plans/2026-12-26-multi-tui-m3-live-ownership.md
 export CARGO_TERM_COLOR=never
 evidence=$(umask 077 && mktemp -d "${TMPDIR:-/tmp}/brain-m3.XXXXXXXX")
@@ -69,6 +73,12 @@ target.parent.mkdir(parents=True, exist_ok=True)
 target.write_text(found.group(1) + "\n")
 PY
 }
+# Processes whose command names a folder. Only for a folder that this run made.
+left() {
+  local listing
+  listing=$(ps -axww -o pid=,command=)
+  printf '%s\n' "$listing" | grep -F -- "$1" || true
+}
 git status --short --branch
 cargo build --release --locked --bin brain && cp target/release/brain "$evidence/brain-0.124"
 ```
@@ -78,6 +88,8 @@ cargo build --release --locked --bin brain && cp target/release/brain "$evidence
 - **Files in this plan.** A block headed **File `path`** is the whole file. Use `plan_file path` instead of retyping it. See **What was tried** below for how far each was tested.
 - **Other blocks** show the code to add and where. Names that do not exist yet are defined in this plan.
 - **Red first.** Write the test, run the named command, see it fail for the stated reason, then write the code. A test for a new module fails to compile first: that counts only together with the assertions that then pass. Zero matched tests is a setup failure.
+- **Exit status.** A command that is piped into `tee`, `grep` or `tail` succeeds only with `pipefail`. For a result that counts, write the output to a file and look at the command's own status, as Task 22 does.
+- **Processes.** A test or a check ends only processes that it started and still holds, or whose command names its own temporary folder. It never searches the computer by a common name such as `sleep`, `brain` or `claude`: this Mac runs the real ones.
 - **No sleeps as synchronization.** Wait on a pipe, a socket, a lock or an observed state, with a deadline.
 - **Tests use** a temporary home, a temporary workspace and fixture agents. Never the real `~/.cache/brain`.
 - **Format** only the files a task touches, with `rustfmt --edition 2024 <file>`. It also formats the child modules of that file, so keep only this task's hunks. Never `cargo fmt`.
@@ -86,10 +98,15 @@ cargo build --release --locked --bin brain && cp target/release/brain "$evidence
 
 | Tasks | Tried |
 | --- | --- |
-| 1 to 6, 8 (hooks) and 9 | Applied to the copy. Their tests pass, with the existing `agent::`, `startup_migration`, `live_updates` and `install_script` tests. |
-| 17 | Runs in the copy. `commands.rs` stops at the first text that Task 15 adds. Each breakage of Step 2 made its test fail. |
-| 18 to 20 | All harness tests pass, and so does the test of the spawn gate. Every row except O08 ran on at least one frontend against real Brain 0.124.1, with a stand-in for the status it does not have yet, as far as 0.124.1 can go. O08, the update and downgrade of O12, and Brain's own refusal text have not run. |
-| 7, the grant of 8, 10 to 16 | Only their whole files were compiled, in a small crate with stand-ins. The snippets that change existing files were written from the code and never compiled. Expect to fix imports and signatures. |
+| 1 to 5 | Built one after the other from this text, in a clean copy of the repository. After each task its tests and strict Clippy pass. |
+| 6, 8 and 9 | Applied to a second copy. Their tests pass, and so do the existing `agent::`, `state::`, `pty_pane::`, hook, bridge, `startup_migration` and `live_updates` suites. |
+| 10, 11, 14 and 15 | Their whole files, the state changes of Task 10 and both commands compile and pass their tests in the second copy. The snippets that connect them to the TUI, the palette and protocol 4 were never compiled. |
+| 12 | `may_register`, its clock and its two tests ran in the second copy. The rest was never compiled. |
+| 7, 13 and 16 | Written from the code, never compiled. Expect to fix imports and signatures here and in every snippet named above. |
+| 17 | All of it runs in the second copy, with a status that does not ask the server. Step 3 needs protocol 4 and has not run. |
+| 18 to 20 | All offline harness tests pass, and O07's launcher was killed, kept and stopped below the real guard. Before this revision every row except O08 ran on at least one frontend against real Brain 0.124.1, with a stand-in for the status it does not have yet, as far as 0.124.1 can go. No row has run since. O08, the update and downgrade of O12, and Brain's own refusal text have never run. |
+
+The guard, the lost record and the rules for process evidence were also tested the other way round: the changes in the tables of Tasks 5, 8 and 17 were made one at a time, and each made the named test fail.
 
 Nothing has run on Linux.
 
@@ -109,22 +126,26 @@ git diff --cached --check && git diff --cached --stat
 git commit -m "<the task's subject>" -m "Co-Authored-By: <the model that wrote it>"
 ```
 
-Do not commit a red state. The full test suite runs once, in Task 22, and not after each task.
+Do not commit a red state. Task 22 runs the suites of this milestone together. The whole test suite and the live matrices run once, in the [full gate](#the-full-gate-once-by-the-coordinator), and not after each task.
 
 ### Order
 
-Tasks 1 to 5 build the module with no caller. Tasks 6 to 13 connect it. Tasks 14 to 16 are what people see. Tasks 17 to 22 prove it. Each task depends on the ones before it, so run them in order.
+Tasks 1 to 5 build the module. Only Task 3 touches the program itself: it adds the guard, which nothing starts before Task 6. Tasks 6 to 13 connect the module. Tasks 14 to 16 are what people see. Tasks 17 to 22 prove it. The final review and the full gate follow, and the gate is the Coordinator's. Each task depends on the ones before it, so run them in order.
 
 ## Phase A: The ownership module
 
-### Task 1: The model and the decisions
+### Task 1: The decisions and the evidence for them
 
-help-me-pick: implement L2 (hours=1 cause=known material=familiar stakes=high verified=yes)
+help-me-pick: implement L3 (hours=2 cause=known material=familiar stakes=high verified=yes)
 
 **Files:**
-- Create: `src/ownership/mod.rs`, `src/ownership/model.rs`, `src/ownership/decision.rs`
-- Test: `src/ownership/decision_tests.rs`
-- Modify: `src/lib.rs`, `docs/architecture.md`, `docs/data-model.md`, `docs/glossary.md`
+- Create: `src/ownership/{mod,model,decision,process}.rs`
+- Modify: `src/lib.rs`, `src/startup_migration/live/mod.rs`, `docs/architecture.md`, `docs/data-model.md`, `docs/glossary.md`, `docs/testing.md`
+- Test: `src/ownership/{decision_tests,process_tests,test_agent}.rs`, `src/startup_migration/live/tests.rs`
+
+**Provides:** the types of `model.rs`, the pure decisions, `ProcessProbe`, `SystemProbe`, `boot_id()`, `live::lock_held(home, name) -> Option<bool>` and `LiveGuard::lock_name() -> &str`.
+
+Two rules of the spec live here. **A start time can only prove that two processes differ**, so an equal one gives `Unproven::Unidentified`. **Nothing in `process.rs` sends a signal**, because an ID can change hands between the look and the signal. The `0` and `None` signals in it only ask whether something exists.
 
 - [ ] **Step 1: Add the module.** In `src/lib.rs` add `pub mod ownership;` in alphabetical order. Create `src/ownership/mod.rs`:
 
@@ -133,12 +154,17 @@ help-me-pick: implement L2 (hours=1 cause=known material=familiar stakes=high ve
 
 pub mod decision;
 pub mod model;
+pub mod process;
 
 #[cfg(test)]
 mod decision_tests;
+#[cfg(test)]
+mod process_tests;
+#[cfg(test)]
+mod test_agent;
 ```
 
-- [ ] **Step 2: Write the failing test.** `plan_file src/ownership/decision_tests.rs`. It holds every row of the spec's tables for `tui_life`, `agent_life`, the claim and the release.
+- [ ] **Step 2: Write the failing tests.** `plan_file` these three. The first holds every row of the spec's tables for `tui_life`, `agent_life`, the claim and the release, with an ID that was reused within the same second among them.
 
 **File `src/ownership/decision_tests.rs`**
 
@@ -221,72 +247,87 @@ fn an_agent_is_stopped_only_with_proof() {
     let unknown = process(None);
     let present = |leader| GroupEvidence::Present { leader };
     let unproven = AgentLife::Unproven;
-    for (state, agent, group, expected) in [
+    let free = Some(false);
+    for (agent, guarded, group, expected) in [
+        (&recorded, free, GroupEvidence::Empty, AgentLife::Stopped),
+        (&recorded, None, GroupEvidence::Empty, AgentLife::Stopped),
         (
-            LaunchState::Claimed,
-            None,
-            GroupEvidence::Unreadable,
+            &recorded,
+            free,
+            present(started("later")),
             AgentLife::Stopped,
         ),
+        // The guard alone identifies a running agent, whatever else is seen.
         (
-            LaunchState::Reserved,
-            None,
-            GroupEvidence::Unreadable,
-            AgentLife::Stopped,
-        ),
-        (
-            LaunchState::Spawning,
-            None,
-            GroupEvidence::Empty,
-            unproven(Unproven::NoProcessRecorded),
-        ),
-        (
-            LaunchState::Running,
-            Some(&recorded),
-            GroupEvidence::Empty,
-            AgentLife::Stopped,
-        ),
-        (
-            LaunchState::Stopping,
-            Some(&recorded),
+            &recorded,
+            Some(true),
             present(started("then")),
             AgentLife::Running,
         ),
         (
-            LaunchState::Running,
-            Some(&recorded),
-            present(started("later")),
-            AgentLife::Stopped,
+            &unknown,
+            Some(true),
+            GroupEvidence::Unreadable,
+            AgentLife::Running,
+        ),
+        // The same second is not the same process.
+        (
+            &recorded,
+            free,
+            present(started("then")),
+            unproven(Unproven::Unidentified),
         ),
         (
-            LaunchState::Running,
-            Some(&recorded),
+            &recorded,
+            None,
+            present(started("then")),
+            unproven(Unproven::Unidentified),
+        ),
+        (
+            &unknown,
+            free,
+            present(started("later")),
+            unproven(Unproven::Unidentified),
+        ),
+        (
+            &recorded,
+            free,
             present(Observed::Missing),
             unproven(Unproven::ChildrenRemain),
         ),
         (
-            LaunchState::Running,
-            Some(&unknown),
-            present(started("then")),
-            unproven(Unproven::Unreadable),
-        ),
-        (
-            LaunchState::Running,
-            Some(&recorded),
+            &recorded,
+            free,
             present(Observed::Unreadable),
             unproven(Unproven::Unreadable),
         ),
         (
-            LaunchState::Running,
-            Some(&recorded),
+            &recorded,
+            free,
             GroupEvidence::Unreadable,
             unproven(Unproven::Unreadable),
         ),
     ] {
+        for state in [
+            LaunchState::Spawning,
+            LaunchState::Running,
+            LaunchState::Stopping,
+        ] {
+            let life = agent_life(state, Some(agent), guarded, &group);
+            assert_eq!(life, expected, "{state:?} {guarded:?} {group:?}");
+        }
+    }
+}
+
+#[test]
+fn a_launch_without_a_process_is_stopped_only_when_none_was_started() {
+    let life = |state| agent_life(state, None, None, &GroupEvidence::Unreadable);
+    assert_eq!(life(LaunchState::Claimed), AgentLife::Stopped);
+    assert_eq!(life(LaunchState::Reserved), AgentLife::Stopped);
+    for state in [LaunchState::Spawning, LaunchState::Running] {
         assert_eq!(
-            agent_life(state, agent, &group),
-            expected,
-            "{state:?} {group:?}"
+            life(state),
+            AgentLife::Unproven(Unproven::NoProcessRecorded)
         );
     }
 }
@@ -356,6 +397,7 @@ fn a_manual_release_needs_the_same_proof() {
     for why in [
         Unproven::NoProcessRecorded,
         Unproven::ChildrenRemain,
+        Unproven::Unidentified,
         Unproven::Unreadable,
     ] {
         assert_eq!(
@@ -393,9 +435,148 @@ fn a_placeholder_is_never_a_conversation() {
 }
 ```
 
-- [ ] **Step 3: See it fail.** Run `runtest --lib ownership::`. Expected: the build fails with `file not found for module` for `decision` and `model`.
+**File `src/ownership/process_tests.rs`**
 
-- [ ] **Step 4: Write the model and the decisions.** `plan_file src/ownership/model.rs` and `plan_file src/ownership/decision.rs`.
+```rust
+use super::decision::{GroupEvidence, Observed};
+use super::process::{ProcessProbe as _, SystemProbe, boot_id};
+use super::test_agent::Agent;
+
+#[test]
+fn a_start_time_is_stable_and_belongs_to_one_process() {
+    let me = std::process::id();
+    let first = SystemProbe.started(me);
+    assert!(matches!(&first, Observed::Started(text) if !text.is_empty()));
+    assert_eq!(first, SystemProbe.started(me));
+}
+
+#[test]
+fn a_group_is_seen_and_gone() {
+    let mut agent = Agent::start("exec sleep 600");
+    let pid = agent.pid();
+    let leader = SystemProbe.started(pid);
+    assert_eq!(SystemProbe.group(pid), GroupEvidence::Present { leader });
+    assert_eq!(SystemProbe.members(pid).unwrap().len(), 1);
+    agent.end();
+    assert_eq!(SystemProbe.group(pid), GroupEvidence::Empty);
+    assert_eq!(SystemProbe.started(pid), Observed::Missing);
+    assert_eq!(SystemProbe.members(pid), Some(Vec::new()));
+}
+
+#[test]
+fn a_group_without_its_leader_is_still_there() {
+    let mut agent = Agent::start("sleep 600 >/dev/null & echo ready");
+    agent.wait_until_ready();
+    agent.0.wait().unwrap();
+    let left = GroupEvidence::Present {
+        leader: Observed::Missing,
+    };
+    assert_eq!(SystemProbe.group(agent.pid()), left);
+}
+
+#[test]
+fn an_id_no_agent_can_have_is_unreadable() {
+    let own_group = u32::try_from(nix::unistd::getpgrp().as_raw()).unwrap();
+    for pid in [0, 1, own_group, u32::MAX] {
+        assert_eq!(SystemProbe.group(pid), GroupEvidence::Unreadable);
+    }
+}
+
+#[test]
+fn a_boot_id_is_stable_and_safe_in_a_file_name() {
+    let id = boot_id().unwrap();
+    assert_eq!(id, boot_id().unwrap());
+    assert!(id.chars().all(|c| c.is_ascii_hexdigit() || c == '-'));
+}
+```
+
+**File `src/ownership/test_agent.rs`**
+
+```rust
+//! A process for tests that looks like an agent: it leads its own group.
+
+use std::io::BufRead as _;
+use std::os::unix::process::CommandExt as _;
+use std::process::{Child, Command, Stdio};
+
+use nix::sys::signal::{Signal, killpg};
+use nix::unistd::Pid;
+
+/// The group never outlives the test.
+pub(crate) struct Agent(pub(crate) Child);
+
+impl Agent {
+    pub(crate) fn start(script: &str) -> Self {
+        let command = Command::new("/bin/sh")
+            .args(["-c", script])
+            .process_group(0)
+            .stdin(Stdio::null())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::null())
+            .spawn();
+        Self(command.unwrap())
+    }
+
+    pub(crate) fn pid(&self) -> u32 {
+        self.0.id()
+    }
+
+    /// Until the script printed a line.
+    pub(crate) fn wait_until_ready(&mut self) {
+        let mut line = String::new();
+        std::io::BufReader::new(self.0.stdout.take().unwrap())
+            .read_line(&mut line)
+            .unwrap();
+    }
+
+    pub(crate) fn end(&mut self) {
+        // The test is its parent: until `wait`, the ID cannot be reused. What
+        // it left behind keeps the group's ID taken as well.
+        let _ = killpg(
+            Pid::from_raw(i32::try_from(self.pid()).unwrap()),
+            Signal::SIGKILL,
+        );
+        let _ = self.0.wait();
+    }
+}
+
+impl Drop for Agent {
+    fn drop(&mut self) {
+        self.end();
+    }
+}
+```
+
+Append to `src/startup_migration/live/tests.rs`:
+
+```rust
+#[test]
+fn a_live_lock_reads_as_held_until_its_tui_ends() {
+    let home = tempfile::tempdir().unwrap();
+    let guard = LiveGuard::register_tui(home.path(), WorkspaceId::new(), "brain").unwrap();
+    let name = guard.lock_name().to_owned();
+    assert_eq!(lock_held(home.path(), &name), Some(true));
+    // A killed TUI leaves its file behind without the lock.
+    let left_behind = live_dir(home.path()).join("tui-1-left.lock");
+    fs::write(&left_behind, "{}").unwrap();
+    assert_eq!(lock_held(home.path(), "tui-1-left.lock"), Some(false));
+    drop(guard);
+    assert_eq!(lock_held(home.path(), &name), Some(false));
+}
+
+#[test]
+fn a_live_lock_that_cannot_be_checked_is_not_called_free() {
+    let home = tempfile::tempdir().unwrap();
+    let live = prepare_live_dir(home.path()).unwrap();
+    std::os::unix::fs::symlink("/etc/hosts", live.join("tui-1-link.lock")).unwrap();
+    assert_eq!(lock_held(home.path(), "tui-1-link.lock"), None);
+    assert_eq!(lock_held(home.path(), "../escape.lock"), None);
+}
+```
+
+- [ ] **Step 3: See them fail.** Run `runtest --lib ownership::`, then `runtest --lib startup_migration::live`. Expected: `file not found for module` for `decision`, `model` and `process`, then no `lock_name` and no `lock_held`.
+
+- [ ] **Step 4: Write the code.** `plan_file` these three, then add to `src/startup_migration/live/mod.rs`:
 
 **File `src/ownership/model.rs`**
 
@@ -572,14 +753,19 @@ pub enum TuiLife {
 /// Why nothing proves that an agent stopped.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Unproven {
+    /// Its TUI ended before it recorded a process ID.
     NoProcessRecorded,
+    /// The recorded process is gone, but its group is not empty.
     ChildrenRemain,
+    /// A process has the recorded ID, and nothing proves that it is this agent.
+    Unidentified,
     Unreadable,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum AgentLife {
     Stopped,
+    /// Its guard holds its lock, so this is certainly the agent Brain started.
     Running,
     Unproven(Unproven),
 }
@@ -623,11 +809,16 @@ pub fn tui_life(
     }
 }
 
-/// Only meaningful once the launch's TUI is [`TuiLife::Gone`].
+/// Only meaningful once the launch's TUI is [`TuiLife::Gone`]. `guarded` is
+/// `None` when the guard's lock could not be checked.
+///
+/// A start time can only prove that two processes differ. Equal ones prove
+/// nothing: the system reports whole seconds, and an ID can come back sooner.
 #[must_use]
 pub fn agent_life(
     state: LaunchState,
     agent: Option<&AgentProcess>,
+    guarded: Option<bool>,
     group: &GroupEvidence,
 ) -> AgentLife {
     if matches!(state, LaunchState::Claimed | LaunchState::Reserved) {
@@ -636,15 +827,19 @@ pub fn agent_life(
     let Some(agent) = agent else {
         return AgentLife::Unproven(Unproven::NoProcessRecorded);
     };
+    if guarded == Some(true) {
+        return AgentLife::Running;
+    }
     match group {
         GroupEvidence::Empty => AgentLife::Stopped,
         GroupEvidence::Unreadable => AgentLife::Unproven(Unproven::Unreadable),
         GroupEvidence::Present { leader } => match (leader, agent.started.as_deref()) {
-            (Observed::Started(now), Some(then)) if now == then => AgentLife::Running,
-            // The kernel does not reuse an ID while its group exists.
-            (Observed::Started(_), Some(_)) => AgentLife::Stopped,
+            // The kernel does not reuse an ID while its group exists, so the
+            // agent's group was empty when this other process started.
+            (Observed::Started(now), Some(then)) if now != then => AgentLife::Stopped,
+            (Observed::Started(_), _) => AgentLife::Unproven(Unproven::Unidentified),
             (Observed::Missing, _) => AgentLife::Unproven(Unproven::ChildrenRemain),
-            _ => AgentLife::Unproven(Unproven::Unreadable),
+            (Observed::Unreadable, _) => AgentLife::Unproven(Unproven::Unreadable),
         },
     }
 }
@@ -693,124 +888,22 @@ pub fn claimable(conversation: NativeConversation) -> Option<NativeConversation>
 }
 ```
 
-- [ ] **Step 5: See it pass.** Run `runtest --lib ownership::`. Expected: 8 passed. Three of them are receiver tests that existed before and have `ownership::` in their path.
-
-- [ ] **Step 6: Document.** Architecture: the module, its units and the rule that decisions are pure. Data model: the types in `model.rs`. Glossary: TUI ID, launch, native conversation, ownership record, claim, leftover agent, protected, in the words of the spec's **Terms**.
-
-- [ ] **Step 7: Commit** with gate G. Version 0.124.3. Subject: `feat(ownership): decide who owns a conversation (v0.124.3)`.
-
-### Task 2: Facts about processes and live locks
-
-help-me-pick: implement L3 (hours=1.5 cause=known material=familiar stakes=high verified=yes)
-
-**Files:**
-- Create: `src/ownership/process.rs`
-- Modify: `src/ownership/mod.rs`, `src/startup_migration/live/mod.rs`, `docs/architecture.md`, `docs/testing.md`
-- Test: `src/ownership/process_tests.rs`, `src/startup_migration/live/tests.rs`
-
-**Provides:** `ProcessProbe`, `SystemProbe`, `boot_id()`, `live::lock_held(home, name) -> Option<bool>` and `LiveGuard::lock_name() -> &str`.
-
-- [ ] **Step 1: Write the failing tests.** Add `pub mod process;` and `#[cfg(test)] mod process_tests;` to `src/ownership/mod.rs`, then `plan_file src/ownership/process_tests.rs`:
-
-**File `src/ownership/process_tests.rs`**
-
-```rust
-use std::os::unix::process::CommandExt as _;
-use std::process::{Command, Stdio};
-
-use nix::sys::signal::Signal;
-
-use super::decision::{GroupEvidence, Observed};
-use super::process::{ProcessProbe as _, SystemProbe, boot_id};
-
-#[test]
-fn a_start_time_identifies_one_process() {
-    let me = std::process::id();
-    let first = SystemProbe.started(me);
-    assert!(matches!(&first, Observed::Started(text) if !text.is_empty()));
-    assert_eq!(first, SystemProbe.started(me));
-}
-
-#[test]
-fn a_group_is_seen_signaled_and_gone() {
-    let mut child = Command::new("/bin/sleep")
-        .arg("600")
-        .process_group(0)
-        .stdin(Stdio::null())
-        .stdout(Stdio::null())
-        .stderr(Stdio::null())
-        .spawn()
-        .unwrap();
-    let pid = child.id();
-    let leader = SystemProbe.started(pid);
-    assert_eq!(SystemProbe.group(pid), GroupEvidence::Present { leader });
-    assert_eq!(SystemProbe.members(pid), [(pid, "sleep".to_owned())]);
-    SystemProbe.signal(pid, Signal::SIGKILL);
-    child.wait().unwrap();
-    assert_eq!(SystemProbe.group(pid), GroupEvidence::Empty);
-    assert_eq!(SystemProbe.started(pid), Observed::Missing);
-}
-
-#[test]
-fn ids_that_must_never_be_signaled_are_unreadable() {
-    let own_group = u32::try_from(nix::unistd::getpgrp().as_raw()).unwrap();
-    for pid in [0, 1, own_group, u32::MAX] {
-        assert_eq!(SystemProbe.group(pid), GroupEvidence::Unreadable);
-        SystemProbe.signal(pid, Signal::SIGKILL);
-    }
-}
-
-#[test]
-fn a_boot_id_is_stable_and_safe_in_a_file_name() {
-    let id = boot_id().unwrap();
-    assert_eq!(id, boot_id().unwrap());
-    assert!(id.chars().all(|c| c.is_ascii_hexdigit() || c == '-'));
-}
-```
-
-Append to `src/startup_migration/live/tests.rs`:
-
-```rust
-#[test]
-fn a_live_lock_reads_as_held_until_its_tui_ends() {
-    let home = tempfile::tempdir().unwrap();
-    let guard = LiveGuard::register_tui(home.path(), WorkspaceId::new(), "brain").unwrap();
-    let name = guard.lock_name().to_owned();
-    assert_eq!(lock_held(home.path(), &name), Some(true));
-    // A killed TUI leaves its file behind without the lock.
-    let left_behind = live_dir(home.path()).join("tui-1-left.lock");
-    fs::write(&left_behind, "{}").unwrap();
-    assert_eq!(lock_held(home.path(), "tui-1-left.lock"), Some(false));
-    drop(guard);
-    assert_eq!(lock_held(home.path(), &name), Some(false));
-}
-
-#[test]
-fn a_live_lock_that_cannot_be_checked_is_not_called_free() {
-    let home = tempfile::tempdir().unwrap();
-    let live = prepare_live_dir(home.path()).unwrap();
-    std::os::unix::fs::symlink("/etc/hosts", live.join("tui-1-link.lock")).unwrap();
-    assert_eq!(lock_held(home.path(), "tui-1-link.lock"), None);
-    assert_eq!(lock_held(home.path(), "../escape.lock"), None);
-}
-```
-
-- [ ] **Step 2: See them fail.** Run `runtest --lib ownership::process startup_migration::live` as two commands. Expected: `process.rs` missing, then no `lock_name` and no `lock_held`.
-
-- [ ] **Step 3: Write the code.** `plan_file src/ownership/process.rs`, then add to `src/startup_migration/live/mod.rs`:
-
 **File `src/ownership/process.rs`**
 
 ```rust
 //! Process facts from the operating system. Slow: keep it off the UI thread.
+//!
+//! Nothing here sends a signal. Between looking at a process and signaling it
+//! the ID could change hands, so only an agent's own guard may signal it.
 
 use std::io::Read as _;
+use std::os::unix::process::CommandExt as _;
 use std::process::{Command, Stdio};
 use std::sync::mpsc;
 use std::time::Duration;
 
 use nix::errno::Errno;
-use nix::sys::signal::{Signal, killpg};
+use nix::sys::signal::{kill, killpg};
 use nix::unistd::Pid;
 
 use super::decision::{GroupEvidence, Observed};
@@ -819,33 +912,35 @@ const PS_LIMIT: Duration = Duration::from_secs(2);
 
 /// The process facts ownership needs. Tests supply their own.
 pub trait ProcessProbe: Send + Sync {
-    /// The start time of `pid`.
+    /// The start time of `pid`, in the system's own resolution: whole seconds
+    /// on macOS, hundredths on Linux.
     fn started(&self, pid: u32) -> Observed;
     /// The process group whose ID is `pid`.
     fn group(&self, pid: u32) -> GroupEvidence;
-    /// Process IDs and command names left in that group.
-    fn members(&self, pid: u32) -> Vec<(u32, String)>;
-    /// Signal that group. Failures show up in the next [`Self::group`].
-    fn signal(&self, pid: u32, signal: Signal);
+    /// Process IDs and command names left in that group, for a message.
+    /// `None` when they could not be read.
+    fn members(&self, pid: u32) -> Option<Vec<(u32, String)>>;
 }
 
 /// The real probe.
 #[derive(Debug, Default, Clone, Copy)]
 pub struct SystemProbe;
 
-/// `None` for an ID that must never be signaled.
-fn group_id(pid: u32) -> Option<Pid> {
+/// `None` for an ID that no agent can have.
+fn agent_id(pid: u32) -> Option<Pid> {
     let raw = i32::try_from(pid).ok().filter(|raw| *raw > 1)?;
     (raw != nix::unistd::getpgrp().as_raw()).then(|| Pid::from_raw(raw))
 }
 
 /// Exit success and output. Bounded, because on macOS a process another thread
-/// starts at the same moment can inherit this pipe and hold it open.
+/// starts at the same moment can inherit this pipe and hold it open. In its own
+/// group, so that a guard does not count it.
 fn ps(arguments: &[&str]) -> Option<(bool, String)> {
-    let mut child = Command::new("ps")
+    let mut child = Command::new("/bin/ps")
         .args(arguments)
         .env("LC_ALL", "C")
         .env("TZ", "UTC")
+        .process_group(0)
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
         .stderr(Stdio::null())
@@ -867,41 +962,52 @@ fn ps(arguments: &[&str]) -> Option<(bool, String)> {
 }
 
 #[cfg(target_os = "macos")]
-fn start_time(pid: u32) -> Observed {
-    match ps(&["-o", "lstart=", "-p", &pid.to_string()]) {
-        Some((true, text)) if !text.is_empty() => Observed::Started(text),
-        Some((false, text)) if text.is_empty() => Observed::Missing,
-        _ => Observed::Unreadable,
-    }
+fn start_time(pid: u32) -> Option<String> {
+    let (_, text) = ps(&["-o", "lstart=", "-p", &pid.to_string()])?;
+    (!text.is_empty()).then_some(text)
 }
 
 #[cfg(not(target_os = "macos"))]
-fn start_time(pid: u32) -> Observed {
-    match std::fs::read_to_string(format!("/proc/{pid}/stat")) {
-        // Field 22, counted after the command name, which may hold spaces.
-        Ok(stat) => stat
-            .rsplit_once(')')
-            .and_then(|(_, rest)| rest.split_whitespace().nth(19))
-            .map_or(Observed::Unreadable, |ticks| {
-                Observed::Started(ticks.to_owned())
-            }),
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Observed::Missing,
-        Err(_) => Observed::Unreadable,
-    }
+fn start_time(pid: u32) -> Option<String> {
+    let stat = std::fs::read_to_string(format!("/proc/{pid}/stat")).ok()?;
+    // Field 22, counted after the command name, which may hold spaces.
+    let (_, rest) = stat.rsplit_once(')')?;
+    rest.split_whitespace().nth(19).map(str::to_owned)
+}
+
+/// The processes of group `pid` that have not ended. `None` when unreadable.
+pub(super) fn members(pid: u32) -> Option<Vec<(u32, String)>> {
+    let (true, listing) = ps(&["-axo", "pid=,pgid=,stat=,comm="])? else {
+        return None;
+    };
+    let member = |line: &str| {
+        let mut fields = line.split_whitespace();
+        let member = fields.next()?.parse().ok()?;
+        let group: u32 = fields.next()?.parse().ok()?;
+        let ended = fields.next()?.starts_with('Z');
+        let command = fields.collect::<Vec<_>>().join(" ");
+        let name = command.rsplit('/').next().unwrap_or_default().to_owned();
+        (group == pid && !ended).then_some((member, name))
+    };
+    Some(listing.lines().filter_map(member).collect())
 }
 
 impl ProcessProbe for SystemProbe {
     fn started(&self, pid: u32) -> Observed {
-        start_time(pid)
+        // Only the kernel's own "no such process" counts as missing.
+        if agent_id(pid).is_some_and(|id| kill(id, None) == Err(Errno::ESRCH)) {
+            return Observed::Missing;
+        }
+        start_time(pid).map_or(Observed::Unreadable, Observed::Started)
     }
 
     fn group(&self, pid: u32) -> GroupEvidence {
-        let Some(group) = group_id(pid) else {
+        let Some(group) = agent_id(pid) else {
             return GroupEvidence::Unreadable;
         };
         match killpg(group, None) {
             Ok(()) => GroupEvidence::Present {
-                leader: start_time(pid),
+                leader: self.started(pid),
             },
             Err(Errno::ESRCH) => GroupEvidence::Empty,
             // macOS answers EPERM while only an unreaped leader is left.
@@ -909,27 +1015,8 @@ impl ProcessProbe for SystemProbe {
         }
     }
 
-    fn members(&self, pid: u32) -> Vec<(u32, String)> {
-        let Some((true, listing)) = ps(&["-axo", "pid=,pgid=,comm="]) else {
-            return Vec::new();
-        };
-        listing
-            .lines()
-            .filter_map(|line| {
-                let mut fields = line.split_whitespace();
-                let member = fields.next()?.parse().ok()?;
-                let group: u32 = fields.next()?.parse().ok()?;
-                let command = fields.collect::<Vec<_>>().join(" ");
-                let name = command.rsplit('/').next().unwrap_or_default().to_owned();
-                (group == pid).then_some((member, name))
-            })
-            .collect()
-    }
-
-    fn signal(&self, pid: u32, signal: Signal) {
-        if let Some(group) = group_id(pid) {
-            let _ = killpg(group, signal);
-        }
+    fn members(&self, pid: u32) -> Option<Vec<(u32, String)>> {
+        members(pid)
     }
 }
 
@@ -987,26 +1074,28 @@ pub fn lock_held(home: &Path, name: &str) -> Option<bool> {
 }
 ```
 
-The trait method is named in full because recent Rust has an inherent method of the same name with another error type. `live` is already a public module, so nothing needs a new export.
+The lock methods are named in full, here and in `src/ownership/`, because recent Rust has inherent methods of the same names with another error type. `live` is already a public module, so nothing needs a new export.
 
-- [ ] **Step 4: See them pass.** Same two commands. Expected: 4 passed, and every existing `live` test still passes.
+- [ ] **Step 5: See them pass.** Run `runtest --lib ownership::`. Expected: 14 passed. Three of them are receiver tests that existed before and have `ownership::` in their path. Then `runtest --lib startup_migration::live`: every test passes, the two new ones included.
 
-- [ ] **Step 5: Document.** Architecture: `process.rs` and what counts as evidence. Testing: these tests use real processes and end their own process groups.
+- [ ] **Step 6: Document.** Architecture: the module, its units, the rule that decisions are pure, and the spec's table of what each piece of evidence proves. Data model: the types in `model.rs`. Glossary: TUI ID, launch, native conversation, ownership record, claim, leftover agent, protected, guard and lost record, in the words of the spec's **Terms**. Testing: these tests use real processes and end their own process groups.
 
-- [ ] **Step 6: Commit** with gate G. Version 0.124.4. Subject: `feat(ownership): read process and lock evidence (v0.124.4)`.
+- [ ] **Step 7: Commit** with gate G. Version 0.124.4. Subject: `feat(ownership): decide who owns a conversation, and on what evidence (v0.124.4)`.
 
-### Task 3: The record
+### Task 2: One record per boot
 
 help-me-pick: implement L3 (hours=2 cause=known material=familiar stakes=high verified=yes)
 
 **Files:**
-- Create: `src/ownership/schema.rs`, `src/ownership/store/{mod,tuis,launches,claims,read,restore}.rs`
+- Create: `src/ownership/{schema,witness}.rs`, `src/ownership/store/{mod,tuis,launches,claims,read}.rs`
 - Modify: `src/ownership/mod.rs`, `docs/data-model.md`, `docs/decisions.md`
-- Test: `src/ownership/store_tests.rs`
+- Test: `src/ownership/{store_tests,witness_tests}.rs`
 
-**Provides:** `Record` and its short transactions, `RecordError`, `ownership_dir`, `record_path`, `remove_earlier_boots`.
+**Provides:** `Record::{open,open_read_only}` and its short transactions, `RecordFile::require_current`, `RecordError::{Damaged,Lost,Unavailable}`, `ownership_dir`, `record_path`, `remove_earlier_boots`, `is_present`, `remove_all`.
 
-- [ ] **Step 1: Write the failing test.** Add `pub mod schema;`, `pub mod store;` and `#[cfg(test)] mod store_tests;`, then `plan_file src/ownership/store_tests.rs`.
+**A boot gets one record, and `Record::open` is the only code that creates it.** The note in `witness.rs` tells a computer that never had a record from one that lost it. Every row of the spec's table in **A lost record** has a test in `witness_tests.rs`.
+
+- [ ] **Step 1: Write the failing tests.** Add `pub mod schema;`, `pub mod store;`, `mod witness;` and both test modules, then `plan_file` both files.
 
 **File `src/ownership/store_tests.rs`**
 
@@ -1017,8 +1106,9 @@ use std::path::Path;
 use super::model::{
     AgentProcess, LaunchRow, LaunchState, NativeConversation, SessionRole, TuiId, TuiRow,
 };
-use super::schema::{Record, RecordError, record_path, remove_earlier_boots};
+use super::schema::{Record, RecordError, ownership_dir, record_path, remove_earlier_boots};
 use super::store::{ClaimOutcome, Expected};
+use super::witness::witness_path;
 use crate::agent::AgentKind;
 
 const BOOT: &str = "00000000-0000-0000-0000-00000000b007";
@@ -1063,7 +1153,7 @@ fn conversation(id: &str) -> NativeConversation {
 }
 
 fn open(home: &Path) -> Record {
-    Record::open_or_create(home, BOOT).unwrap()
+    Record::open(home, BOOT).unwrap()
 }
 
 #[test]
@@ -1088,23 +1178,21 @@ fn unsafe_and_newer_records_are_damaged() {
         .pragma_update(None, "user_version", 2)
         .unwrap();
     assert!(matches!(
-        Record::open_or_create(home.path(), BOOT),
+        Record::open(home.path(), BOOT),
         Err(RecordError::Damaged(_))
     ));
 
     std::fs::write(&path, b"not a database, and long enough to be read as one").unwrap();
     assert!(matches!(
-        Record::open_or_create(home.path(), BOOT),
+        Record::open(home.path(), BOOT),
         Err(RecordError::Damaged(_))
     ));
 
-    std::fs::remove_file(&path).unwrap();
-    std::os::unix::fs::symlink(home.path().join("elsewhere"), &path).unwrap();
+    std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o644)).unwrap();
     assert!(matches!(
-        Record::open_or_create(home.path(), BOOT),
+        Record::open(home.path(), BOOT),
         Err(RecordError::Damaged(_))
     ));
-    assert!(!home.path().join("elsewhere").exists());
 }
 
 #[test]
@@ -1118,10 +1206,19 @@ fn reading_creates_nothing() {
 fn a_new_boot_starts_empty() {
     let home = tempfile::tempdir().unwrap();
     let earlier = "11111111-1111-1111-1111-111111111111";
-    drop(Record::open_or_create(home.path(), earlier).unwrap());
+    drop(Record::open(home.path(), earlier).unwrap());
     open(home.path()).insert_tui(&tui("brain")).unwrap();
+    // Where the guards of each boot keep their locks.
+    let guards =
+        [earlier, BOOT].map(|boot| ownership_dir(home.path()).join(format!("{boot}.guards")));
+    for directory in &guards {
+        std::fs::create_dir(directory).unwrap();
+        std::fs::write(directory.join("one.lock"), "").unwrap();
+    }
     remove_earlier_boots(home.path(), BOOT).unwrap();
     assert!(!record_path(home.path(), earlier).exists());
+    assert!(!witness_path(home.path(), earlier).exists());
+    assert!(!guards[0].exists() && guards[1].join("one.lock").exists());
     assert_eq!(open(home.path()).contents().unwrap().tuis.len(), 1);
 }
 
@@ -1265,7 +1362,126 @@ fn a_late_start_time_cannot_revive_a_closed_main() {
 }
 ```
 
-- [ ] **Step 2: See it fail.** Run `runtest --lib ownership::store_tests`. Expected: `schema` and `store` are missing.
+**File `src/ownership/witness_tests.rs`**
+
+```rust
+//! Which file is this boot's record: first use, normal use, and a lost one.
+
+use super::schema::{Record, RecordError, ownership_dir, record_path, remove_all};
+use super::witness::{Writer, witness_path};
+
+const BOOT: &str = "00000000-0000-0000-0000-00000000b007";
+
+fn is_lost<T>(result: &Result<T, RecordError>) -> bool {
+    matches!(result, Err(RecordError::Lost))
+}
+
+/// Break a used record with `change`. Nobody may open it, and nothing may
+/// appear in its place.
+fn is_lost_after(change: impl FnOnce(&std::path::Path, &std::path::Path)) {
+    let home = tempfile::tempdir().unwrap();
+    let path = record_path(home.path(), BOOT);
+    drop(Record::open(home.path(), BOOT).unwrap());
+    change(&path, &witness_path(home.path(), BOOT));
+    let before = std::fs::read(&path).ok();
+    assert!(is_lost(&Record::open(home.path(), BOOT)));
+    assert!(is_lost(&Record::open_read_only(home.path(), BOOT)));
+    assert_eq!(std::fs::read(&path).ok(), before);
+}
+
+#[test]
+fn a_used_record_is_never_replaced() {
+    is_lost_after(|record, _| std::fs::remove_file(record).unwrap());
+    is_lost_after(|record, _| std::fs::remove_dir_all(record.parent().unwrap()).unwrap());
+    // A copy is another file, and what was written after it is missing in it.
+    is_lost_after(|record, _| {
+        let copy = record.with_extension("copy");
+        std::fs::copy(record, &copy).unwrap();
+        std::fs::rename(&copy, record).unwrap();
+    });
+    is_lost_after(|record, _| {
+        std::fs::remove_file(record).unwrap();
+        std::fs::write(record, b"").unwrap();
+    });
+}
+
+#[test]
+fn a_record_without_its_note_or_with_a_broken_one_is_lost() {
+    is_lost_after(|_, note| std::fs::remove_file(note).unwrap());
+    is_lost_after(|_, note| std::fs::write(note, b"{").unwrap());
+    is_lost_after(|_, note| {
+        std::fs::write(note, br#"{"schema_version":2,"record":null}"#).unwrap();
+    });
+}
+
+#[test]
+fn an_interrupted_first_use_starts_over() {
+    let home = tempfile::tempdir().unwrap();
+    // Brain died after the first note, then after half a record.
+    Writer::lock(home.path())
+        .unwrap()
+        .write(BOOT, None)
+        .unwrap();
+    assert!(Record::open_read_only(home.path(), BOOT).unwrap().is_none());
+    std::fs::create_dir_all(ownership_dir(home.path())).unwrap();
+    std::fs::write(record_path(home.path(), BOOT), b"half").unwrap();
+    assert!(Record::open_read_only(home.path(), BOOT).unwrap().is_none());
+    drop(Record::open(home.path(), BOOT).unwrap());
+    assert!(Record::open_read_only(home.path(), BOOT).unwrap().is_some());
+}
+
+#[test]
+fn processes_that_start_together_agree_on_one_record() {
+    let home = tempfile::tempdir().unwrap();
+    let barrier = std::sync::Barrier::new(8);
+    let identities = std::thread::scope(|scope| {
+        let open = || {
+            barrier.wait();
+            Record::open(home.path(), BOOT).unwrap().file.identity
+        };
+        let threads = [(); 8].map(|()| scope.spawn(open));
+        threads.map(|thread| thread.join().unwrap())
+    });
+    assert!(identities.iter().all(|identity| *identity == identities[0]));
+}
+
+#[test]
+fn a_connection_from_before_the_loss_cannot_write() {
+    let home = tempfile::tempdir().unwrap();
+    let record = Record::open(home.path(), BOOT).unwrap();
+    let mode: String = record
+        .conn
+        .query_row("PRAGMA journal_mode", [], |row| row.get(0))
+        .unwrap();
+    assert_eq!(mode, "delete", "a write-ahead log would allow the write");
+    std::fs::remove_file(&record.file.path).unwrap();
+    let written = record
+        .conn
+        .execute("INSERT INTO meta (record_id) VALUES ('other')", []);
+    assert!(is_lost(&written.map_err(RecordError::from)));
+}
+
+#[test]
+fn removing_everything_leaves_a_computer_that_never_had_a_record() {
+    let home = tempfile::tempdir().unwrap();
+    for _ in 0..2 {
+        drop(Record::open(home.path(), BOOT).unwrap());
+        remove_all(home.path(), BOOT).unwrap();
+        assert!(!super::schema::is_present(home.path()));
+        remove_all(home.path(), BOOT).unwrap();
+    }
+    // Interrupted after the record was deleted.
+    drop(Record::open(home.path(), BOOT).unwrap());
+    Writer::lock(home.path())
+        .unwrap()
+        .write(BOOT, None)
+        .unwrap();
+    std::fs::remove_dir_all(ownership_dir(home.path())).unwrap();
+    drop(Record::open(home.path(), BOOT).unwrap());
+}
+```
+
+- [ ] **Step 2: See them fail.** Run `runtest --lib ownership::`. Expected: `schema`, `store` and `witness` are missing.
 
 - [ ] **Step 3: Write the record.** `plan_file` each of these seven files.
 
@@ -1279,12 +1495,17 @@ use std::os::unix::fs::{MetadataExt as _, OpenOptionsExt as _, PermissionsExt as
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
-use rusqlite::{Connection, OpenFlags, TransactionBehavior};
+use rusqlite::{Connection, OpenFlags};
+
+use super::witness::{self, Witness};
 
 pub const OWNERSHIP_SCHEMA_VERSION: i64 = 1;
 const BUSY_TIMEOUT: Duration = Duration::from_secs(5);
 
 const CREATE: &str = "
+CREATE TABLE meta (
+  record_id TEXT NOT NULL
+);
 CREATE TABLE tuis (
   tui_id          TEXT PRIMARY KEY,
   workspace_id    TEXT NOT NULL,
@@ -1327,18 +1548,24 @@ PRAGMA user_version = 1;
 pub enum RecordError {
     /// Unsafe path, foreign owner, newer schema, or not a database.
     Damaged(String),
+    /// This boot had a record, and the file at its path is not that one. What
+    /// it protected is unknown, so nothing may be claimed until the next boot.
+    Lost,
     /// Anything that may pass, such as a busy file.
     Unavailable(String),
 }
 
 pub(super) const DAMAGED: &str =
     "Brain's ownership record is damaged. Restart this computer to start a new one.";
+pub(super) const LOST: &str = "Brain lost its record of running conversations. Agents that are \
+     running continue, but no other one can start until you restart this computer.";
 pub(super) const BUSY: &str = "Brain's ownership record is busy. Try again.";
 
 impl std::fmt::Display for RecordError {
     fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
             Self::Damaged(_) => formatter.write_str(DAMAGED),
+            Self::Lost => formatter.write_str(LOST),
             Self::Unavailable(_) => formatter.write_str(BUSY),
         }
     }
@@ -1349,6 +1576,14 @@ impl std::error::Error for RecordError {}
 impl From<rusqlite::Error> for RecordError {
     fn from(error: rusqlite::Error) -> Self {
         use rusqlite::ErrorCode::{DatabaseCorrupt, NotADatabase};
+        // SQLite refuses to write through a connection whose file was deleted
+        // or replaced. It does so only without a write-ahead log.
+        if error
+            .sqlite_error()
+            .is_some_and(|found| found.extended_code == rusqlite::ffi::SQLITE_READONLY_DBMOVED)
+        {
+            return Self::Lost;
+        }
         match error.sqlite_error_code() {
             Some(DatabaseCorrupt | NotADatabase) => Self::Damaged(error.to_string()),
             _ => Self::Unavailable(error.to_string()),
@@ -1372,72 +1607,136 @@ pub fn record_path(home: &Path, boot_id: &str) -> PathBuf {
     ownership_dir(home).join(format!("{boot_id}.db"))
 }
 
+/// Which file a record is.
+#[derive(Debug, Clone)]
+pub struct RecordFile {
+    pub path: PathBuf,
+    /// Names the record: its own random ID and its file number. A copy has
+    /// another number, and a new file that reuses the number another ID.
+    pub identity: String,
+    device_and_number: (u64, u64),
+}
+
+impl RecordFile {
+    fn new(path: &Path, identity: String, found: &fs::Metadata) -> Self {
+        Self {
+            path: path.to_path_buf(),
+            identity,
+            device_and_number: (found.dev(), found.ino()),
+        }
+    }
+
+    /// Fails once the path no longer names this file. One look at the file
+    /// system, so the UI thread may ask.
+    pub fn require_current(&self) -> Result<(), RecordError> {
+        match fs::symlink_metadata(&self.path) {
+            Ok(found) if (found.dev(), found.ino()) == self.device_and_number => Ok(()),
+            _ => Err(RecordError::Lost),
+        }
+    }
+}
+
 /// One open record and the file it was opened from.
 pub struct Record {
     pub(super) conn: Connection,
-    path: PathBuf,
-    identity: (u64, u64),
+    pub file: RecordFile,
 }
 
 impl Record {
-    #[must_use]
-    pub fn path(&self) -> &Path {
-        &self.path
+    /// Open this boot's record for writing. Creates it only when this boot
+    /// never had one.
+    pub fn open(home: &Path, boot_id: &str) -> Result<Self, RecordError> {
+        if let Witness::Names(identity) = witness::read(home, boot_id)? {
+            return Self::open_known(home, boot_id, &identity);
+        }
+        let writer = witness::Writer::lock(home)?;
+        // Another TUI may have finished in the meantime.
+        match witness::read(home, boot_id)? {
+            Witness::Names(identity) => Self::open_known(home, boot_id, &identity),
+            Witness::Missing if exists(&record_path(home, boot_id))? => Err(RecordError::Lost),
+            Witness::Missing | Witness::Unfinished => Self::create(home, boot_id, &writer),
+        }
     }
 
-    /// Whether the path still names the file this record has open.
-    #[must_use]
-    pub fn is_current(&self) -> bool {
-        fs::symlink_metadata(&self.path)
-            .is_ok_and(|found| (found.dev(), found.ino()) == self.identity)
+    fn open_known(home: &Path, boot_id: &str, identity: &str) -> Result<Self, RecordError> {
+        let path = record_path(home, boot_id);
+        let record = Self::open_with(&path, OpenFlags::SQLITE_OPEN_READ_WRITE, identity)?;
+        record.prepare_to_write()?;
+        Ok(record)
     }
 
-    /// Open this boot's record for writing, creating it when missing.
-    pub fn open_or_create(home: &Path, boot_id: &str) -> Result<Self, RecordError> {
+    /// The note says "unfinished" until the record is complete, so whoever comes
+    /// after an interruption starts over, and nobody uses half a record.
+    fn create(home: &Path, boot_id: &str, writer: &witness::Writer) -> Result<Self, RecordError> {
+        writer.write(boot_id, None)?;
         let directory = ownership_dir(home);
         fs::create_dir_all(&directory)?;
         verify_directory(&directory)?;
         fs::set_permissions(&directory, Permissions::from_mode(0o700))?;
         let path = record_path(home, boot_id);
-        OpenOptions::new()
-            .write(true)
-            .create(true)
-            .truncate(false)
-            .mode(0o600)
-            .custom_flags(nix::libc::O_NOFOLLOW)
-            .open(&path)
-            .map_err(|error| RecordError::Damaged(error.to_string()))?;
-        let mut record = Self::open_with(&path, OpenFlags::SQLITE_OPEN_READ_WRITE)?;
-        // Losing the last write to a power cut is harmless: that is a new boot.
-        record.conn.pragma_update(None, "synchronous", "OFF")?;
-        record.conn.pragma_update(None, "foreign_keys", "ON")?;
-        let transaction = record
-            .conn
-            .transaction_with_behavior(TransactionBehavior::Immediate)?;
-        if schema_version(&transaction)? == 0 {
-            transaction.execute_batch(CREATE)?;
+        for unfinished in [path.clone(), path.with_extension("db-journal")] {
+            match fs::remove_file(unfinished) {
+                Err(error) if error.kind() != std::io::ErrorKind::NotFound => {
+                    return Err(error.into());
+                }
+                _ => {}
+            }
         }
-        transaction.commit()?;
-        record.require_current_schema()?;
+        let created = OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .mode(0o600)
+            .open(&path)?;
+        let record_id = uuid::Uuid::new_v4().to_string();
+        let conn = connect(&path, OpenFlags::SQLITE_OPEN_READ_WRITE)?;
+        conn.execute_batch(&format!("BEGIN IMMEDIATE;{CREATE}COMMIT;"))?;
+        conn.execute("INSERT INTO meta (record_id) VALUES (?1)", [&record_id])?;
+        let found = created.metadata()?;
+        let identity = format!("{record_id}:{}", found.ino());
+        let file = RecordFile::new(&path, identity, &found);
+        let record = Self { conn, file };
+        record.prepare_to_write()?;
+        record.file.require_current()?;
+        writer.write(boot_id, Some(&record.file.identity))?;
         Ok(record)
     }
 
-    /// Open for reading only. `None` when this boot has no record. Writes and
-    /// creates nothing.
-    pub fn open_read_only(home: &Path, boot_id: &str) -> Result<Option<Self>, RecordError> {
-        let path = record_path(home, boot_id);
-        match fs::symlink_metadata(&path) {
-            Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(None),
-            Err(error) => return Err(error.into()),
-            Ok(_) => {}
-        }
-        let record = Self::open_with(&path, OpenFlags::SQLITE_OPEN_READ_ONLY)?;
-        record.require_current_schema()?;
-        Ok(Some(record))
+    fn prepare_to_write(&self) -> rusqlite::Result<()> {
+        // Losing the last write to a power cut is harmless: that is a new boot.
+        self.conn.pragma_update(None, "synchronous", "OFF")?;
+        self.conn.pragma_update(None, "foreign_keys", "ON")
     }
 
-    fn open_with(path: &Path, mode: OpenFlags) -> Result<Self, RecordError> {
-        let found = fs::symlink_metadata(path)?;
+    /// Open for reading only. `None` when this boot has no record yet. Writes
+    /// and creates nothing.
+    pub fn open_read_only(home: &Path, boot_id: &str) -> Result<Option<Self>, RecordError> {
+        let path = record_path(home, boot_id);
+        let mut witness = witness::read(home, boot_id)?;
+        if witness == Witness::Missing && exists(&path)? {
+            // The note is written before the record, so it is there by now.
+            witness = witness::read(home, boot_id)?;
+            if witness == Witness::Missing {
+                return Err(RecordError::Lost);
+            }
+        }
+        let Witness::Names(identity) = witness else {
+            return Ok(None);
+        };
+        Self::open_with(&path, OpenFlags::SQLITE_OPEN_READ_ONLY, &identity).map(Some)
+    }
+
+    /// Open the record that is known as `identity`, and nothing else.
+    fn open_with(path: &Path, mode: OpenFlags, identity: &str) -> Result<Self, RecordError> {
+        let (record_id, number) = identity.rsplit_once(':').ok_or(RecordError::Lost)?;
+        let found = match fs::symlink_metadata(path) {
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+                return Err(RecordError::Lost);
+            }
+            found => found?,
+        };
+        if found.ino().to_string() != number {
+            return Err(RecordError::Lost);
+        }
         if !found.is_file()
             || found.nlink() != 1
             || found.uid() != nix::unistd::geteuid().as_raw()
@@ -1445,22 +1744,34 @@ impl Record {
         {
             return Err(RecordError::Damaged("unsafe ownership file".to_owned()));
         }
-        // Not SQLITE_OPEN_NOFOLLOW: it also refuses a home below a symlink.
-        let conn = Connection::open_with_flags(path, mode | OpenFlags::SQLITE_OPEN_NO_MUTEX)?;
-        conn.busy_timeout(BUSY_TIMEOUT)?;
-        Ok(Self {
-            conn,
-            path: path.to_path_buf(),
-            identity: (found.dev(), found.ino()),
-        })
-    }
-
-    fn require_current_schema(&self) -> Result<(), RecordError> {
-        let found = schema_version(&self.conn)?;
-        if found == OWNERSHIP_SCHEMA_VERSION {
-            return Ok(());
+        let conn = connect(path, mode)?;
+        let schema = schema_version(&conn)?;
+        if schema != OWNERSHIP_SCHEMA_VERSION {
+            return Err(RecordError::Damaged(format!("ownership schema {schema}")));
         }
-        Err(RecordError::Damaged(format!("ownership schema {found}")))
+        let own: String = conn.query_row("SELECT record_id FROM meta", [], |row| row.get(0))?;
+        if own != record_id {
+            return Err(RecordError::Lost);
+        }
+        let file = RecordFile::new(path, identity.to_owned(), &found);
+        // It may have been replaced between the look at the file and its opening.
+        file.require_current()?;
+        Ok(Self { conn, file })
+    }
+}
+
+fn connect(path: &Path, mode: OpenFlags) -> rusqlite::Result<Connection> {
+    // Not SQLITE_OPEN_NOFOLLOW: it also refuses a home below a symlink.
+    let conn = Connection::open_with_flags(path, mode | OpenFlags::SQLITE_OPEN_NO_MUTEX)?;
+    conn.busy_timeout(BUSY_TIMEOUT)?;
+    Ok(conn)
+}
+
+/// Whether anything is at `path`, a dangling link included.
+fn exists(path: &Path) -> std::io::Result<bool> {
+    match fs::symlink_metadata(path) {
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(false),
+        found => found.map(|_| true),
     }
 }
 
@@ -1478,21 +1789,175 @@ fn verify_directory(directory: &Path) -> Result<(), RecordError> {
     ))
 }
 
-/// Delete the records of earlier boots. Nothing they name can still run.
-/// Several TUIs may do this at once.
+/// Delete what earlier boots left. Nothing they name can still run. Several
+/// TUIs may do this at once.
 pub fn remove_earlier_boots(home: &Path, boot_id: &str) -> std::io::Result<()> {
-    let current = format!("{boot_id}.db");
-    for entry in fs::read_dir(ownership_dir(home))? {
-        let entry = entry?;
-        if entry.file_name().to_string_lossy().starts_with(&current) {
-            continue;
+    for directory in [ownership_dir(home), witness::witness_dir(home)] {
+        for entry in fs::read_dir(directory)? {
+            let entry = entry?;
+            let name = entry.file_name();
+            let name = name.to_string_lossy();
+            if name.trim_start_matches('.').starts_with(boot_id) || witness::is_lock(&name) {
+                continue;
+            }
+            let removed = if entry.file_type()?.is_dir() {
+                fs::remove_dir_all(entry.path())
+            } else {
+                fs::remove_file(entry.path())
+            };
+            match removed {
+                Err(error) if error.kind() != std::io::ErrorKind::NotFound => return Err(error),
+                _ => {}
+            }
         }
-        match fs::remove_file(entry.path()) {
+    }
+    Ok(())
+}
+
+/// Whether this computer keeps anything about ownership, or did.
+#[must_use]
+pub fn is_present(home: &Path) -> bool {
+    ownership_dir(home).exists() || witness::witness_dir(home).exists()
+}
+
+/// Delete everything, for a Brain that keeps no record. Interrupted, it leaves
+/// a computer that never had one. Only without a running TUI.
+pub fn remove_all(home: &Path, boot_id: &str) -> std::io::Result<()> {
+    let witnesses = witness::witness_dir(home);
+    if exists(&witnesses)? {
+        witness::Writer::lock(home)?.write(boot_id, None)?;
+    }
+    for directory in [ownership_dir(home), witnesses] {
+        match fs::remove_dir_all(directory) {
             Err(error) if error.kind() != std::io::ErrorKind::NotFound => return Err(error),
             _ => {}
         }
     }
     Ok(())
+}
+```
+
+**File `src/ownership/witness.rs`**
+
+```rust
+//! A note, away from the record, of which record this boot uses.
+//!
+//! Brain's cache can be deleted at any time. Without this note, a computer that
+//! lost its record would look like one that never had any, and a new record
+//! would hand out conversations that a running agent still writes.
+
+use std::fs::{self, File, OpenOptions, Permissions};
+use std::io;
+use std::os::unix::fs::{OpenOptionsExt as _, PermissionsExt as _};
+use std::path::{Path, PathBuf};
+use std::time::{Duration, Instant};
+
+use fs2::FileExt as _;
+use serde::{Deserialize, Serialize};
+
+use super::schema::RecordError;
+
+const LOCK_LIMIT: Duration = Duration::from_secs(5);
+const LOCK: &str = "lock";
+
+/// What the note of one boot says.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(super) enum Witness {
+    /// This boot has not used a record yet.
+    Missing,
+    /// Its first record was being created. Nobody could use it yet.
+    Unfinished,
+    /// This record, and no other until the next boot.
+    Names(String),
+}
+
+#[derive(Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Note {
+    schema_version: u32,
+    record: Option<String>,
+}
+
+/// Not in the cache, and not moved by `XDG_CONFIG_HOME`, which two shells may
+/// set differently.
+#[must_use]
+pub fn witness_dir(home: &Path) -> PathBuf {
+    home.join(".config/brain/ownership")
+}
+
+pub(super) fn witness_path(home: &Path, boot_id: &str) -> PathBuf {
+    witness_dir(home).join(format!("{boot_id}.json"))
+}
+
+/// A note that cannot be understood proves nothing, so the record counts as lost.
+pub(super) fn read(home: &Path, boot_id: &str) -> Result<Witness, RecordError> {
+    let bytes = match fs::read(witness_path(home, boot_id)) {
+        Ok(bytes) => bytes,
+        Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(Witness::Missing),
+        Err(_) => return Err(RecordError::Lost),
+    };
+    match serde_json::from_slice(&bytes) {
+        Ok(Note {
+            schema_version: 1,
+            record,
+        }) => Ok(record.map_or(Witness::Unfinished, Witness::Names)),
+        _ => Err(RecordError::Lost),
+    }
+}
+
+/// The only writer of the note, for as long as it exists.
+pub(super) struct Writer {
+    directory: PathBuf,
+    _lock: File,
+}
+
+impl Writer {
+    pub(super) fn lock(home: &Path) -> io::Result<Self> {
+        let directory = witness_dir(home);
+        fs::create_dir_all(&directory)?;
+        fs::set_permissions(&directory, Permissions::from_mode(0o700))?;
+        let lock = OpenOptions::new()
+            .write(true)
+            .create(true)
+            .truncate(false)
+            .mode(0o600)
+            .custom_flags(nix::libc::O_NOFOLLOW)
+            .open(directory.join(LOCK))?;
+        let deadline = Instant::now() + LOCK_LIMIT;
+        while let Err(error) = lock.try_lock_exclusive() {
+            if error.kind() != fs2::lock_contended_error().kind() || Instant::now() > deadline {
+                return Err(error);
+            }
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        Ok(Self {
+            directory,
+            _lock: lock,
+        })
+    }
+
+    /// Replaces the note in one step. A power cut may lose it, and is a new boot.
+    pub(super) fn write(&self, boot_id: &str, record: Option<&str>) -> io::Result<()> {
+        let note = Note {
+            schema_version: 1,
+            record: record.map(str::to_owned),
+        };
+        let temporary = self
+            .directory
+            .join(format!(".{boot_id}.{}", uuid::Uuid::new_v4()));
+        let mut file = OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .mode(0o600)
+            .open(&temporary)?;
+        serde_json::to_writer(&mut file, &note)?;
+        fs::rename(&temporary, self.directory.join(format!("{boot_id}.json")))
+    }
+}
+
+/// Whether `name` is the lock, which every boot uses.
+pub(super) fn is_lock(name: &str) -> bool {
+    name == LOCK
 }
 ```
 
@@ -1504,12 +1969,10 @@ pub fn remove_earlier_boots(home: &Path, boot_id: &str) -> std::io::Result<()> {
 mod claims;
 mod launches;
 mod read;
-mod restore;
 mod tuis;
 
 pub use claims::{ClaimOutcome, Expected};
 pub use read::Contents;
-pub use restore::Held;
 
 fn now() -> i64 {
     std::time::SystemTime::now()
@@ -1603,7 +2066,9 @@ impl Record {
         )? == 1)
     }
 
-    /// Add the start time of that agent. Too late is fine: nothing changes.
+    /// Add the start time of that agent. Too late is fine: nothing changes. While
+    /// the launch runs, its TUI has not collected the process, so the ID is not
+    /// free for another one.
     pub fn record_start_time(
         &self,
         tui: TuiId,
@@ -1613,7 +2078,7 @@ impl Record {
     ) -> Result<(), RecordError> {
         self.conn.execute(
             "UPDATE launches SET agent_started = ?4, revision = revision + 1, updated_at = ?5
-             WHERE launch_nonce = ?1 AND tui_id = ?2 AND agent_pid = ?3",
+             WHERE launch_nonce = ?1 AND tui_id = ?2 AND agent_pid = ?3 AND state = 'running'",
             params![nonce, tui.to_string(), pid, started, now()],
         )?;
         Ok(())
@@ -1975,101 +2440,718 @@ fn parsed<T>(
 }
 ```
 
-**File `src/ownership/store/restore.rs`**
+- [ ] **Step 4: See them pass.** Same command. Expected: 29 passed. Run it 10 times in a row: no failure.
+
+- [ ] **Step 5: Document.** Data model: the four tables, the per-boot file, its identity, the note, permissions, and what is never stored. Decisions: one file per boot is the reboot evidence. A lost record is not replaced or rebuilt, because nobody could speak for a leftover agent or an interrupted start. SQLite's rollback journal stays, because a connection to a deleted file can still write with a write-ahead log. Claims are keyed by frontend and session ID only. `synchronous = OFF` is safe because the file never has to survive a power loss.
+
+- [ ] **Step 6: Commit** with gate G. Version 0.124.5. Subject: `feat(ownership): keep one record per boot and never replace it (v0.124.5)`.
+
+### Task 3: The guard
+
+help-me-pick: implement L3 (hours=2 cause=known material=familiar stakes=high verified=yes)
+
+**Files:**
+- Create: `src/ownership/guard/{mod,files,run}.rs`
+- Modify: `src/ownership/mod.rs`, `src/main.rs`, `src/agent/frontend.rs`, `src/pty_pane.rs`, `src/command/server/killall.rs`, `docs/architecture.md`, `docs/integrations.md`, `docs/decisions.md`, `docs/testing.md`
+- Test: `src/ownership/guard/tests.rs`, `tests/agent_guard.rs`, `src/pty_pane/tests.rs`, `src/command/server/killall.rs`
+
+**Provides:** `Guards::{new,lock,stop,create,is_held,request_stop,remove}`, `AgentGuard { program, lock, live }`, `guard::run_if_asked`, `guard::COMMAND`, `LaunchSpec::guard: Option<AgentGuard>`.
+
+The guard leads the agent's process group, holds a lock that nobody else takes, and is the only process that signals an agent of a dead TUI. It addresses its own group as process 0, so the kernel never looks up an ID. No launch has a guard until Task 6 gives it one.
+
+- [ ] **Step 1: Write the failing tests.** Add `pub mod guard;` to `src/ownership/mod.rs`, then `plan_file` these two. The second runs the real guard in a real terminal.
+
+**File `src/ownership/guard/tests.rs`**
 
 ```rust
-//! Putting one TUI's entries back into a record that was replaced.
+use std::time::{Duration, Instant};
 
-use rusqlite::{TransactionBehavior, params};
+use fs2::FileExt as _;
 
-use super::{claims::insert_claim, now};
-use crate::ownership::model::{LaunchRow, NativeConversation, TuiId, TuiRow};
-use crate::ownership::schema::{Record, RecordError};
+use super::{AgentGuard, COMMAND, Guards, run_if_asked};
+use crate::ownership::schema::ownership_dir;
 
-/// One launch and every conversation it holds.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct Held {
-    pub launch: LaunchRow,
-    pub claims: Vec<NativeConversation>,
+fn guards(home: &tempfile::TempDir) -> Guards {
+    std::fs::create_dir_all(ownership_dir(home.path())).unwrap();
+    Guards::new(home.path(), "boot")
 }
 
-impl Record {
-    /// What `tui` holds.
-    pub fn held_by(&self, tui: TuiId) -> Result<Vec<Held>, RecordError> {
-        let owners = self.contents()?.owners;
-        let mut statement = self
-            .conn
-            .prepare("SELECT native_id FROM claims WHERE launch_nonce = ?1 ORDER BY rowid")?;
-        owners
-            .into_iter()
-            .filter(|owner| owner.launch.tui_id == tui)
-            .map(|owner| {
-                let frontend = owner.launch.frontend;
-                let claims = statement
-                    .query_map([&owner.launch.launch_nonce], |row| {
-                        Ok(NativeConversation {
-                            frontend,
-                            native_id: row.get(0)?,
-                        })
-                    })?
-                    .collect::<rusqlite::Result<_>>()?;
-                Ok(Held {
-                    launch: owner.launch,
-                    claims,
-                })
-            })
-            .collect()
+#[test]
+fn a_guard_is_known_by_its_lock_alone() {
+    let home = tempfile::tempdir().unwrap();
+    let guards = guards(&home);
+    assert_eq!(guards.is_held("one"), None, "nothing was started");
+    guards.create("one").unwrap();
+    assert_eq!(guards.is_held("one"), Some(false));
+    let held = std::fs::File::open(guards.lock("one")).unwrap();
+    held.lock_exclusive().unwrap();
+    assert_eq!(guards.is_held("one"), Some(true));
+    drop(held);
+    // A process that another test starts at this moment has the file open too,
+    // until it runs its own program.
+    let deadline = Instant::now() + Duration::from_secs(5);
+    while guards.is_held("one") == Some(true) && Instant::now() < deadline {
+        std::thread::yield_now();
+    }
+    assert_eq!(guards.is_held("one"), Some(false));
+    // A link could point at a lock that somebody else holds.
+    std::os::unix::fs::symlink(guards.lock("one"), guards.lock("two")).unwrap();
+    assert_eq!(guards.is_held("two"), None);
+}
+
+#[test]
+fn a_stop_request_can_be_repeated_and_leaves_with_the_launch() {
+    let home = tempfile::tempdir().unwrap();
+    let guards = guards(&home);
+    guards.create("one").unwrap();
+    assert!(guards.create("one").is_err(), "a launch has one guard");
+    guards.request_stop("one").unwrap();
+    guards.request_stop("one").unwrap();
+    assert!(guards.stop("one").exists());
+    guards.remove("one");
+    assert!(!guards.stop("one").exists() && !guards.lock("one").exists());
+}
+
+#[test]
+fn a_lost_directory_does_not_come_back_for_a_guard() {
+    let home = tempfile::tempdir().unwrap();
+    assert!(Guards::new(home.path(), "boot").create("one").is_err());
+    assert_eq!(std::fs::read_dir(home.path()).unwrap().count(), 0);
+}
+
+#[test]
+fn only_the_guard_command_runs_a_guard() {
+    let guard = AgentGuard {
+        program: "/bin/brain".into(),
+        lock: "/lock".into(),
+        live: "/live".into(),
+    };
+    let arguments = guard.arguments("exec claude 'a b'");
+    let expected = [
+        COMMAND,
+        "/lock",
+        "/live",
+        "/bin/sh",
+        "-c",
+        "exec claude 'a b'",
+    ];
+    assert_eq!(arguments, expected);
+    let run = |words: &[&str]| run_if_asked(words.iter().map(Into::into));
+    assert_eq!(run(&["brain"]), None);
+    assert_eq!(run(&["brain", "tasks", COMMAND]), None);
+    assert_eq!(run(&["brain", COMMAND]), Some(125));
+}
+```
+
+**File `tests/agent_guard.rs`**
+
+```rust
+//! The real guard process, in a real terminal, below a TUI that this test
+//! plays: it holds the live lock, and dropping that lock is how a TUI ends.
+
+use std::fs::File;
+use std::io::{BufRead as _, BufReader};
+use std::path::PathBuf;
+use std::time::{Duration, Instant};
+
+use brain::ownership::decision::{GroupEvidence, Observed};
+use brain::ownership::guard::{AgentGuard, Guards};
+use brain::ownership::process::{ProcessProbe as _, SystemProbe};
+use brain::ownership::schema::ownership_dir;
+use brain::startup_migration::live::LiveGuard;
+use brain::workspace::WorkspaceId;
+use portable_pty::{Child, CommandBuilder, MasterPty, NativePtySystem, PtySize, PtySystem as _};
+
+const BOOT: &str = "00000000-0000-0000-0000-00000000b007";
+const NONCE: &str = "one";
+/// Longer than a guard needs to notice a request.
+const NOTHING_HAPPENS: Duration = Duration::from_millis(400);
+
+struct Launch {
+    _home: tempfile::TempDir,
+    guards: Guards,
+    tui: Option<LiveGuard>,
+    /// The live lock once more, to see who else holds it.
+    live: File,
+    child: Box<dyn Child + Send + Sync>,
+    pid: u32,
+    /// Closing it is a hangup of its own.
+    _terminal: Box<dyn MasterPty + Send>,
+    output: BufReader<Box<dyn std::io::Read + Send>>,
+}
+
+impl Launch {
+    fn start(script: &str) -> Self {
+        Self::start_with(script, true)
     }
 
-    /// Add `tui` and `held` again. Returns the launches that lost a conversation
-    /// to another TUI in the meantime.
-    pub fn restore(&mut self, tui: &TuiRow, held: &[Held]) -> Result<Vec<String>, RecordError> {
-        self.insert_tui(tui)?;
-        let transaction = self
-            .conn
-            .transaction_with_behavior(TransactionBehavior::Immediate)?;
-        let mut lost = Vec::new();
-        for Held { launch, claims } in held {
-            let agent = launch.agent.as_ref();
-            transaction.execute(
-                "INSERT INTO launches (launch_nonce, tui_id, workspace_id, instance_id, tab_title,
-                                       role, frontend, native_id, state, agent_pid, agent_started,
-                                       revision, created_at, updated_at)
-                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?13)
-                 ON CONFLICT DO NOTHING",
-                params![
-                    launch.launch_nonce,
-                    launch.tui_id.to_string(),
-                    launch.workspace_id,
-                    launch.instance_id,
-                    launch.tab_title,
-                    launch.role.as_str(),
-                    launch.frontend.as_str(),
-                    launch.native_id,
-                    launch.state.as_str(),
-                    agent.map(|agent| agent.pid),
-                    agent.and_then(|agent| agent.started.as_deref()),
-                    launch.revision,
-                    now(),
-                ],
-            )?;
-            for conversation in claims {
-                if !insert_claim(&transaction, conversation, &launch.launch_nonce)? {
-                    lost.push(launch.launch_nonce.clone());
-                }
-            }
+    fn start_with(script: &str, tui_lives: bool) -> Self {
+        let home = tempfile::tempdir().unwrap();
+        let tui = LiveGuard::register_tui(home.path(), WorkspaceId::new(), "brain").unwrap();
+        std::fs::create_dir_all(ownership_dir(home.path())).unwrap();
+        let guards = Guards::new(home.path(), BOOT);
+        guards.create(NONCE).unwrap();
+        let guard = AgentGuard {
+            program: PathBuf::from(env!("CARGO_BIN_EXE_brain")),
+            lock: guards.lock(NONCE),
+            live: home.path().join(".cache/brain/live").join(tui.lock_name()),
+        };
+        let mut tui = Some(tui);
+        if !tui_lives {
+            // A TUI that is killed leaves its file behind.
+            drop(tui.take());
+            std::fs::write(&guard.live, "{}").unwrap();
         }
-        transaction.commit()?;
-        Ok(lost)
+        let live = File::open(&guard.live).unwrap();
+        let pair = NativePtySystem::default()
+            .openpty(PtySize::default())
+            .unwrap();
+        let mut command = CommandBuilder::new(&guard.program);
+        command.args(guard.arguments(script));
+        let child = pair.slave.spawn_command(command).unwrap();
+        Self {
+            _home: home,
+            guards,
+            tui,
+            live,
+            pid: child.process_id().unwrap(),
+            child,
+            output: BufReader::new(pair.master.try_clone_reader().unwrap()),
+            _terminal: pair.master,
+        }
+    }
+
+    fn line(&mut self) -> String {
+        let mut line = String::new();
+        self.output.read_line(&mut line).unwrap();
+        line.trim_end().to_owned()
+    }
+
+    fn end_tui(&mut self) {
+        drop(self.tui.take());
+    }
+
+    fn exit_code(&mut self) -> u32 {
+        self.child.wait().unwrap().exit_code()
+    }
+
+    /// Whether an update of Brain would find no TUI. A guard may look at the lock
+    /// at the same moment, but must not keep it.
+    fn live_lock_is_free(&self) -> bool {
+        let deadline = Instant::now() + Duration::from_secs(2);
+        while Instant::now() < deadline {
+            if fs2::FileExt::try_lock_exclusive(&self.live).is_ok() {
+                return fs2::FileExt::unlock(&self.live).is_ok();
+            }
+            std::thread::sleep(Duration::from_millis(1));
+        }
+        false
+    }
+
+    fn members(&self) -> Vec<String> {
+        let members = SystemProbe.members(self.pid).unwrap();
+        members.into_iter().map(|(_, name)| name).collect()
+    }
+
+    /// Reap the guard, then wait until its group is gone.
+    fn ends(&mut self) -> bool {
+        let deadline = Instant::now() + Duration::from_secs(10);
+        while Instant::now() < deadline {
+            let _ = self.child.try_wait();
+            if SystemProbe.group(self.pid) == GroupEvidence::Empty {
+                return self.guards.is_held(NONCE) == Some(false);
+            }
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        false
+    }
+}
+
+impl Drop for Launch {
+    fn drop(&mut self) {
+        // The group is this test's own, and exists for as long as it matters.
+        if SystemProbe.group(self.pid) != GroupEvidence::Empty {
+            let group = nix::unistd::Pid::from_raw(i32::try_from(self.pid).unwrap());
+            let _ = nix::sys::signal::killpg(group, nix::sys::signal::Signal::SIGKILL);
+        }
+        let _ = self.child.wait();
+    }
+}
+
+#[test]
+fn an_agent_that_ends_by_itself_takes_its_guard_with_it() {
+    let mut launch = Launch::start("echo ready; exit 7");
+    assert_eq!(launch.line(), "ready");
+    assert_eq!(launch.exit_code(), 7);
+    assert!(launch.ends());
+}
+
+#[test]
+fn a_stop_of_the_whole_group_reaches_the_agent_as_it_does_without_a_guard() {
+    let mut launch = Launch::start("trap 'exit 9' HUP; echo ready; while :; do sleep 0.05; done");
+    assert_eq!(launch.line(), "ready");
+    // What a live TUI sends. This test has not reaped the leader.
+    let group = nix::unistd::Pid::from_raw(i32::try_from(launch.pid).unwrap());
+    nix::sys::signal::killpg(group, nix::sys::signal::Signal::SIGHUP).unwrap();
+    assert_eq!(launch.exit_code(), 9);
+    assert!(launch.ends());
+}
+
+#[test]
+fn a_tui_that_ends_hangs_up_on_its_agent() {
+    let mut launch = Launch::start("echo ready; exec sleep 600");
+    assert_eq!(launch.line(), "ready");
+    assert_eq!(launch.guards.is_held(NONCE), Some(true));
+    launch.end_tui();
+    assert!(launch.ends(), "without any request");
+}
+
+#[test]
+fn an_agent_that_goes_on_is_stopped_on_request_but_never_under_a_live_tui() {
+    for script in [
+        "trap '' HUP; echo ready; exec sleep 600",
+        "trap '' HUP TERM; echo ready; while :; do sleep 1; done",
+        // The agent itself ends. What it started does not.
+        "(trap '' HUP; exec sleep 600) </dev/null >/dev/null 2>&1 & echo ready; exec sleep 601",
+    ] {
+        let mut launch = Launch::start(script);
+        assert_eq!(launch.line(), "ready");
+        launch.guards.request_stop(NONCE).unwrap();
+        std::thread::sleep(NOTHING_HAPPENS);
+        assert_eq!(launch.guards.is_held(NONCE), Some(true));
+        std::fs::remove_file(launch.guards.stop(NONCE)).unwrap();
+
+        launch.end_tui();
+        std::thread::sleep(NOTHING_HAPPENS);
+        assert_eq!(launch.guards.is_held(NONCE), Some(true), "{script}");
+        assert!(launch.members().contains(&"brain".to_owned()));
+        assert!(launch.members().contains(&"sleep".to_owned()));
+        assert!(launch.live_lock_is_free());
+        launch.guards.request_stop(NONCE).unwrap();
+        assert!(launch.ends(), "{script}");
+    }
+}
+
+#[test]
+fn a_guard_whose_tui_is_gone_starts_nothing() {
+    let mut launch = Launch::start_with("echo started; exec sleep 600", false);
+    let refusal = "brain: this agent was not started: its TUI has ended";
+    assert_eq!(launch.line(), refusal);
+    assert_eq!(launch.exit_code(), 125);
+    assert!(launch.ends());
+}
+
+#[test]
+fn what_a_killed_guard_leaves_is_not_identified() {
+    let mut launch = Launch::start("trap '' HUP; echo ready; sleep 600");
+    assert_eq!(launch.line(), "ready");
+    // Its own unreaped child, so the ID cannot be anybody else's.
+    let guard = nix::unistd::Pid::from_raw(i32::try_from(launch.pid).unwrap());
+    nix::sys::signal::kill(guard, nix::sys::signal::Signal::SIGKILL).unwrap();
+    launch.child.wait().unwrap();
+    assert_eq!(launch.guards.is_held(NONCE), Some(false));
+    let left = GroupEvidence::Present {
+        leader: Observed::Missing,
+    };
+    assert_eq!(SystemProbe.group(launch.pid), left);
+}
+```
+
+Add to `src/pty_pane/tests.rs`:
+
+```rust
+/// The real guard has its own tests in `tests/agent_guard.rs`. This one only
+/// writes down that it was started, and then runs what it was given.
+#[test]
+fn a_launch_with_a_guard_starts_the_agent_below_it() {
+    use std::os::unix::fs::PermissionsExt as _;
+    let directory = tempfile::tempdir().unwrap();
+    let path = |name: &str| directory.path().join(name);
+    let program = path("guard");
+    std::fs::write(
+        &program,
+        "#!/bin/sh\necho \"$1|$2|$3|$$\" > guarded\nshift 3\n\"$@\"\n",
+    )
+    .unwrap();
+    std::fs::set_permissions(&program, std::fs::Permissions::from_mode(0o700)).unwrap();
+    let mut spec = spec("echo \"it's $$\" > ran", directory.path());
+    spec.guard = Some(AgentGuard {
+        program,
+        lock: "/a lock".into(),
+        live: "/live".into(),
+    });
+    let mut pty = PtyPane::new(24, 80);
+    AgentTransport::spawn(&mut pty, &spec).unwrap();
+    let leader = pty.child_pid.unwrap();
+    wait_until_stopped(&pty);
+    assert_eq!(
+        std::fs::read_to_string(path("guarded")).unwrap(),
+        format!("__agent-guard|/a lock|/live|{leader}\n")
+    );
+    let ran = std::fs::read_to_string(path("ran")).unwrap();
+    assert!(ran.starts_with("it's ") && ran != format!("it's {leader}\n"));
+}
+```
+
+Add to the tests in `src/command/server/killall.rs`:
+
+```rust
+    #[test]
+    fn an_agents_guard_is_neither_a_server_nor_a_tui() {
+        let guard = "/usr/local/bin/brain __agent-guard /a.lock /b.lock /bin/sh -c claude 'What \
+                     does brain server run do?'";
+        assert!(!is_server_process(guard));
+        assert!(!is_tui_process(guard));
+    }
+```
+
+- [ ] **Step 2: See them fail.** Run `runtest --lib ownership::guard`. Expected: `guard` is missing.
+
+- [ ] **Step 3: Write the guard.** `plan_file` these three.
+
+**File `src/ownership/guard/mod.rs`**
+
+```rust
+//! The process that leads an agent's process group and stops it once its TUI is
+//! gone.
+//!
+//! A process ID can come back within the second the system reports, so no other
+//! process can prove that an ID still belongs to an agent, or signal it without
+//! a gap in between. The guard needs no such proof. It holds a kernel lock for
+//! as long as it lives, which nobody else can hold, and it signals only its own
+//! process group, which cannot become another one while it is in it.
+
+mod files;
+mod run;
+#[cfg(test)]
+mod tests;
+
+use std::ffi::OsString;
+use std::path::{Path, PathBuf};
+
+pub use files::Guards;
+pub use run::run_if_asked;
+
+/// The first argument of a guard. A guard is not a TUI, whatever it runs.
+pub const COMMAND: &str = "__agent-guard";
+
+/// How to start an agent below its guard.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct AgentGuard {
+    /// This Brain.
+    pub program: PathBuf,
+    /// The lock the guard holds for as long as it lives.
+    pub lock: PathBuf,
+    /// The lock its TUI holds for as long as it lives.
+    pub live: PathBuf,
+}
+
+impl AgentGuard {
+    /// Arguments of [`Self::program`] that run `command` with `/bin/sh`. A TUI
+    /// may start a Brain that replaced its own, so these never change within
+    /// one compatibility epoch.
+    #[must_use]
+    pub fn arguments(&self, command: &str) -> Vec<OsString> {
+        let path = |path: &Path| path.as_os_str().to_owned();
+        vec![
+            COMMAND.into(),
+            path(&self.lock),
+            path(&self.live),
+            "/bin/sh".into(),
+            "-c".into(),
+            command.into(),
+        ]
     }
 }
 ```
 
-- [ ] **Step 4: See it pass.** Same command. Expected: 9 passed. Run it 10 times in a row: no failure.
+**File `src/ownership/guard/files.rs`**
 
-- [ ] **Step 5: Document.** Data model: the three tables, the per-boot file, permissions, and what is never stored. Decisions: one file per boot is the reboot evidence, claims are keyed by frontend and session ID only, and `synchronous = OFF` is safe because the file never has to survive a power loss.
+```rust
+//! The two files through which Brain and a guard know each other.
 
-- [ ] **Step 6: Commit** with gate G. Version 0.124.5. Subject: `feat(ownership): keep one record per boot (v0.124.5)`.
+use std::fs::{self, File, OpenOptions};
+use std::io;
+use std::os::unix::fs::OpenOptionsExt as _;
+use std::path::{Path, PathBuf};
+
+use fs2::FileExt;
+
+use crate::ownership::schema::ownership_dir;
+
+/// The guards of this boot's launches.
+#[derive(Debug, Clone)]
+pub struct Guards {
+    directory: PathBuf,
+}
+
+impl Guards {
+    #[must_use]
+    pub fn new(home: &Path, boot_id: &str) -> Self {
+        Self {
+            directory: ownership_dir(home).join(format!("{boot_id}.guards")),
+        }
+    }
+
+    #[must_use]
+    pub fn lock(&self, nonce: &str) -> PathBuf {
+        self.directory.join(format!("{nonce}.lock"))
+    }
+
+    /// Whoever writes this file asks the guard to stop its agent.
+    #[must_use]
+    pub fn stop(&self, nonce: &str) -> PathBuf {
+        self.lock(nonce).with_extension("stop")
+    }
+
+    /// Create the lock a guard takes. Before the launch counts as started.
+    pub fn create(&self, nonce: &str) -> io::Result<()> {
+        match fs::create_dir(&self.directory) {
+            Err(error) if error.kind() != io::ErrorKind::AlreadyExists => return Err(error),
+            _ => {}
+        }
+        private(&self.lock(nonce)).map(drop)
+    }
+
+    /// Whether the guard lives. `None` when that cannot be told.
+    #[must_use]
+    pub fn is_held(&self, nonce: &str) -> Option<bool> {
+        let file = open(&self.lock(nonce)).ok()?;
+        match FileExt::try_lock_shared(&file) {
+            Ok(()) => Some(false),
+            Err(error) if error.kind() == fs2::lock_contended_error().kind() => Some(true),
+            Err(_) => None,
+        }
+    }
+
+    /// Ask the guard to stop its agent. It does so only once its TUI is gone.
+    pub fn request_stop(&self, nonce: &str) -> io::Result<()> {
+        match private(&self.stop(nonce)) {
+            Err(error) if error.kind() != io::ErrorKind::AlreadyExists => Err(error),
+            _ => Ok(()),
+        }
+    }
+
+    /// Forget a launch without an agent.
+    pub fn remove(&self, nonce: &str) {
+        let _ = fs::remove_file(self.stop(nonce));
+        let _ = fs::remove_file(self.lock(nonce));
+    }
+}
+
+fn private(path: &Path) -> io::Result<File> {
+    OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .mode(0o600)
+        .open(path)
+}
+
+/// Open a lock file that has to exist. Never through a link.
+pub(super) fn open(path: &Path) -> io::Result<File> {
+    OpenOptions::new()
+        .read(true)
+        .custom_flags(nix::libc::O_NOFOLLOW | nix::libc::O_NONBLOCK)
+        .open(path)
+}
+```
+
+**File `src/ownership/guard/run.rs`**
+
+```rust
+//! What the guard process does.
+
+use std::ffi::OsString;
+use std::fs::File;
+use std::io;
+use std::os::unix::process::ExitStatusExt as _;
+use std::path::{Path, PathBuf};
+use std::process::{Command, ExitStatus};
+use std::time::Duration;
+
+use fs2::FileExt;
+use nix::sys::signal::{SigSet, Signal, kill};
+use nix::unistd::{Pid, getpgrp, getpid};
+
+use super::files::open;
+use crate::ownership::process::members;
+
+/// The stages of a normal quit, with the same waits.
+const STAGES: [(Signal, Duration); 3] = [
+    (Signal::SIGHUP, Duration::from_millis(400)),
+    (Signal::SIGTERM, Duration::from_millis(600)),
+    (Signal::SIGKILL, Duration::from_secs(1)),
+];
+const STOP_POLL: Duration = Duration::from_millis(100);
+/// Slower, because this one lists every process.
+const GROUP_POLL: Duration = Duration::from_secs(1);
+/// The exit code of a command that could not run its own command.
+const NOT_STARTED: i32 = 125;
+
+/// What the terminal or a stop sends to the whole group. The guard has to
+/// outlive the agent, so only SIGKILL ends it early.
+const FOR_THE_AGENT: [Signal; 7] = [
+    Signal::SIGHUP,
+    Signal::SIGINT,
+    Signal::SIGQUIT,
+    Signal::SIGTERM,
+    Signal::SIGTSTP,
+    Signal::SIGTTIN,
+    Signal::SIGTTOU,
+];
+
+/// Run as a guard if the arguments say so, and return the exit code. Call it
+/// before anything else, because these arguments are not for the command line
+/// parser.
+#[must_use]
+pub fn run_if_asked(arguments: impl Iterator<Item = OsString>) -> Option<i32> {
+    let mut arguments = arguments.skip(1);
+    if arguments.next()? != super::COMMAND {
+        return None;
+    }
+    Some(
+        guard(&arguments.collect::<Vec<_>>()).unwrap_or_else(|error| {
+            eprintln!("brain: this agent was not started: {error}");
+            NOT_STARTED
+        }),
+    )
+}
+
+fn guard(arguments: &[OsString]) -> io::Result<i32> {
+    let [lock, live, program, rest @ ..] = arguments else {
+        return Err(io::Error::other("wrong arguments"));
+    };
+    let me = getpid();
+    if getpgrp() != me {
+        return Err(io::Error::other("its guard does not lead a process group"));
+    }
+    let held = open(lock.as_ref())?;
+    FileExt::lock_exclusive(&held)?;
+    let (live, watched) = (open(live.as_ref())?, open(live.as_ref())?);
+    if !is_held(&live) {
+        return Err(io::Error::other("its TUI has ended"));
+    }
+    // A child inherits what is blocked, so it starts first.
+    let mut agent = Command::new(program).args(rest).spawn()?;
+    FOR_THE_AGENT
+        .into_iter()
+        .collect::<SigSet>()
+        .thread_block()?;
+    let stop = PathBuf::from(lock).with_extension("stop");
+    std::thread::spawn(move || after_the_tui(&watched, &stop));
+    let status = agent.wait()?;
+    // A live TUI handles what the agent left behind, as part of its own stop.
+    while !is_held(&live) && !is_alone(me) {
+        std::thread::sleep(GROUP_POLL);
+    }
+    drop(held);
+    Ok(exit_code(status))
+}
+
+/// Wait for the TUI to end, hang up like its terminal does, then stop the group
+/// when asked.
+fn after_the_tui(live: &File, stop: &Path) {
+    if FileExt::lock_shared(live)
+        .and_then(|()| FileExt::unlock(live))
+        .is_err()
+    {
+        return;
+    }
+    // The kernel hangs up the session leader only, and that is this process.
+    signal_own_group(Signal::SIGHUP);
+    while !stop.exists() {
+        std::thread::sleep(STOP_POLL);
+    }
+    for (signal, wait) in STAGES {
+        signal_own_group(signal);
+        std::thread::sleep(wait);
+    }
+}
+
+/// Process 0 means the caller's own group: no ID that could be somebody else's.
+fn signal_own_group(signal: Signal) {
+    let _ = kill(Pid::from_raw(0), signal);
+}
+
+/// Unlocks at once: a lock that stays would make the TUI look alive.
+fn is_held(live: &File) -> bool {
+    FileExt::try_lock_shared(live)
+        .and_then(|()| FileExt::unlock(live))
+        .is_err()
+}
+
+/// An unreadable list means no.
+fn is_alone(me: Pid) -> bool {
+    u32::try_from(me.as_raw())
+        .ok()
+        .and_then(members)
+        .is_some_and(|left| {
+            left.iter()
+                .all(|(pid, _)| i32::try_from(*pid) == Ok(me.as_raw()))
+        })
+}
+
+fn exit_code(status: ExitStatus) -> i32 {
+    status
+        .code()
+        .unwrap_or_else(|| 128 + status.signal().unwrap_or_default())
+}
+```
+
+- [ ] **Step 4: Start agents below it.** In `src/main.rs`, before anything else in `main`:
+
+```rust
+    // An agent's guard. Before the parser, because the rest of its arguments
+    // are the agent's.
+    if let Some(code) = brain::ownership::guard::run_if_asked(std::env::args_os()) {
+        std::process::exit(code);
+    }
+```
+
+In `src/agent/frontend.rs`, with `use crate::ownership::guard::AgentGuard;`, give `LaunchSpec` this field. `LaunchSpec::new` sets it to `None`, and the `Debug` output shows it.
+
+```rust
+    /// The process that has to lead the agent's group. `None` for a launch that
+    /// no ownership record knows.
+    pub guard: Option<AgentGuard>,
+```
+
+In `src/pty_pane.rs`, `start_shell_command` takes `guard: Option<&AgentGuard>` as its first argument and starts `shell_command(guard, command)` instead of `/bin/sh`. `AgentTransport::spawn` passes `spec.guard.as_ref()`, and the constructor for plain shell commands passes `None`.
+
+```rust
+/// `command` in a shell, below its guard when the launch has one. The guard then
+/// leads the process group that every stop here signals.
+fn shell_command(guard: Option<&AgentGuard>, command: &str) -> CommandBuilder {
+    let (program, arguments) = guard.map_or_else(
+        || ("/bin/sh".into(), vec!["-c".into(), command.into()]),
+        |guard| (guard.program.clone().into_os_string(), guard.arguments(command)),
+    );
+    let mut builder = CommandBuilder::new(program);
+    builder.args(arguments);
+    builder
+}
+```
+
+In `src/command/server/killall.rs` a guard is not a TUI, because its last words are its agent's command and may hold any text:
+
+```rust
+/// An agent's guard does not count: its other words are its agent's command,
+/// which may hold any text, and it stops with its TUI.
+fn is_brain_command(command: &str) -> bool {
+    let mut words = command.split_whitespace();
+    words
+        .next()
+        .and_then(|executable| Path::new(executable).file_name())
+        .is_some_and(|name| name == "brain")
+        && words.next() != Some(crate::ownership::guard::COMMAND)
+}
+```
+
+- [ ] **Step 5: See them pass.** Run `runtest --lib ownership::guard` (4 passed), `runtest --lib pty_pane::`, `runtest --lib command::server::killall` and `runtest --test agent_guard` (6 passed). Run the last one 10 times in a row: no failure. Each of its tests waits until the group it started is empty, so a passing run leaves nothing behind.
+
+- [ ] **Step 6: Document.** Architecture: the guard, its two files and its life. Integrations: an agent now runs below `brain __agent-guard`, which leads its process group and passes on its exit code. Decisions: why no start time and no process-bound system call replaces it, in the words of the spec's **What the system can prove**. Testing: `tests/agent_guard.rs` plays the TUI, and dropping its live lock is how that TUI ends.
+
+- [ ] **Step 7: Commit** with gate G. Version 0.124.6. Subject: `feat(ownership): stop an agent only through its own guard (v0.124.6)`.
 
 ### Task 4: Claiming and recovery
 
@@ -2078,31 +3160,49 @@ help-me-pick: implement L3 (hours=2 cause=known material=familiar stakes=high ve
 **Files:**
 - Create: `src/ownership/{recovery,handle,lease}.rs`
 - Modify: `src/ownership/mod.rs`, `docs/architecture.md`, `docs/decisions.md`
-- Test: `src/ownership/test_support.rs`, `src/ownership/race_tests.rs`
+- Test: `src/ownership/{test_support,race_tests}.rs`
 
-**Provides:** `Home::new(path, lock_held)`, `Ownership::{register,claim,reassert,take_lost,home,tui_id,record_path}`, `LaunchIdentity`, `ClaimRefusal`, `LaunchLease`, `Judge`, `Reach`, `Settled`, `sweep`.
+**Provides:** `Home::new(path, lock_held)`, `Ownership::{register,claim,home,tui_id,record_file}`, `LaunchIdentity`, `ClaimRefusal`, `LaunchLease`, `Judge`, `Reach`, `Settled`, `sweep`.
+
+`Ownership::with_record` checks that the path still names this TUI's record before and after every transaction. `Judge::stop` asks the guard and then waits for proof. It never signals.
 
 - [ ] **Step 1: Write the failing tests.** Add the three modules, `#[cfg(test)] pub(crate) mod test_support;` and `#[cfg(test)] mod race_tests;`. Then `plan_file` both files. The controller and TUI tests reuse `test_support` from Task 6 on, which is why it is `pub(crate)`.
 
 **File `src/ownership/test_support.rs`**
 
 ```rust
-//! TUIs and agents for tests: real processes, real SQLite, real signals.
+//! TUIs and agents for tests: real processes, real SQLite, real locks.
 
-use std::os::unix::process::CommandExt as _;
 use std::path::Path;
-use std::process::{Child, Command, Stdio};
 use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::thread::JoinHandle;
+use std::time::Duration;
+
+use fs2::FileExt as _;
 
 use super::decision::Observed;
+use super::guard::Guards;
 use super::handle::{Home, LaunchIdentity, Ownership};
 use super::lease::LaunchLease;
 use super::model::{AgentProcess, SessionRole, TuiId, TuiRow};
 use super::process::{ProcessProbe as _, SystemProbe};
 use super::schema::Record;
+pub(crate) use super::test_agent::Agent;
 use crate::agent::AgentKind;
 
 pub(crate) const BOOT: &str = "00000000-0000-0000-0000-00000000b007";
+
+/// This computer as recovery, release and status see it.
+pub(crate) fn computer(home: &Path) -> Home {
+    Home {
+        path: home.to_path_buf(),
+        boot_id: BOOT.to_owned(),
+        probe: Arc::new(SystemProbe),
+        lock_held,
+        guard_program: None,
+    }
+}
 
 pub(crate) fn started(pid: u32) -> Option<String> {
     match SystemProbe.started(pid) {
@@ -2112,8 +3212,8 @@ pub(crate) fn started(pid: u32) -> Option<String> {
 }
 
 /// `alive` decides whether the TUI's live lock reads as held.
-pub(crate) fn ownership(home: &Path, workspace: &str, alive: bool, pid: u32) -> Ownership {
-    let tui = TuiRow {
+pub(crate) fn tui(workspace: &str, alive: bool, pid: u32) -> TuiRow {
+    TuiRow {
         tui_id: TuiId::new(),
         workspace_id: format!("{workspace}-id"),
         workspace_name: workspace.to_owned(),
@@ -2125,14 +3225,16 @@ pub(crate) fn ownership(home: &Path, workspace: &str, alive: bool, pid: u32) -> 
         live_lock: format!("{workspace}-{}", if alive { "held" } else { "free" }),
         started_at: 1,
         superseded: false,
-    };
-    let home = Home {
-        path: home.to_path_buf(),
-        boot_id: BOOT.to_owned(),
-        probe: Arc::new(SystemProbe),
-        lock_held,
-    };
-    Ownership::register(home, tui).unwrap()
+    }
+}
+
+pub(crate) fn ownership(home: &Path, workspace: &str, alive: bool, pid: u32) -> Ownership {
+    Ownership::register(computer(home), tui(workspace, alive, pid)).unwrap()
+}
+
+/// A TUI that has ended.
+pub(crate) fn ended(home: &Path, workspace: &str) -> Ownership {
+    ownership(home, workspace, false, ended_pid())
 }
 
 #[allow(clippy::unnecessary_wraps)] // The seam's signature.
@@ -2151,54 +3253,6 @@ pub(crate) fn identity(nonce: &str, id: &str, role: SessionRole) -> LaunchIdenti
     }
 }
 
-/// An agent that leads its own process group. The group never outlives the test.
-pub(crate) struct Agent(pub(crate) Child);
-
-impl Agent {
-    pub(crate) fn start(script: &str) -> Self {
-        let command = Command::new("/bin/sh")
-            .args(["-c", script])
-            .process_group(0)
-            .stdin(Stdio::null())
-            .stdout(Stdio::piped())
-            .stderr(Stdio::null())
-            .spawn();
-        Self(command.unwrap())
-    }
-
-    pub(crate) fn pid(&self) -> u32 {
-        self.0.id()
-    }
-
-    pub(crate) fn is_running(&mut self) -> bool {
-        self.0.try_wait().unwrap().is_none()
-    }
-}
-
-impl Drop for Agent {
-    fn drop(&mut self) {
-        drop(KillGroup(self.pid()));
-        let _ = self.0.wait();
-    }
-}
-
-/// Ends a group when a test fails while another thread waits for its leader.
-pub(crate) struct KillGroup(pub(crate) u32);
-
-impl Drop for KillGroup {
-    fn drop(&mut self) {
-        SystemProbe.signal(self.0, nix::sys::signal::Signal::SIGKILL);
-    }
-}
-
-pub(crate) fn wait_for_line(agent: &mut Agent) {
-    use std::io::BufRead as _;
-    let mut line = String::new();
-    std::io::BufReader::new(agent.0.stdout.take().unwrap())
-        .read_line(&mut line)
-        .unwrap();
-}
-
 /// An ID whose process has ended.
 pub(crate) fn ended_pid() -> u32 {
     let mut child = Agent::start("exit 0");
@@ -2206,16 +3260,70 @@ pub(crate) fn ended_pid() -> u32 {
     child.pid()
 }
 
-/// Record `agent` as this launch's process, with the start time given.
+/// Record `agent` as the process of the launch `nonce`.
 pub(crate) fn run(home: &Path, lease: &mut LaunchLease, nonce: &str, agent: &AgentProcess) {
     lease.mark_spawning().unwrap();
-    let record = Record::open_or_create(home, BOOT).unwrap();
+    let record = Record::open(home, BOOT).unwrap();
     let tui = record.launch(nonce).unwrap().unwrap().tui.tui_id;
     assert!(record.record_agent(tui, nonce, agent.pid).unwrap());
     if let Some(started) = &agent.started {
         record
             .record_start_time(tui, nonce, agent.pid, started)
             .unwrap();
+    }
+}
+
+/// An agent below a stand-in for its guard: this test process holds the lock
+/// and ends the agent when asked. `tests/agent_guard.rs` runs the real guard.
+pub(crate) struct Guarded {
+    pub(crate) pid: u32,
+    guard: Option<JoinHandle<()>>,
+    finished: Arc<AtomicBool>,
+    running: Arc<AtomicBool>,
+}
+
+impl Guarded {
+    pub(crate) fn start(home: &Path, lease: &mut LaunchLease, nonce: &str) -> Self {
+        let mut agent = Agent::start("exec sleep 600");
+        let pid = agent.pid();
+        let process = AgentProcess {
+            pid,
+            started: started(pid),
+        };
+        run(home, lease, nonce, &process);
+        let guards = Guards::new(home, BOOT);
+        let lock = std::fs::File::open(guards.lock(nonce)).unwrap();
+        lock.try_lock_exclusive().unwrap();
+        let finished = Arc::new(AtomicBool::new(false));
+        let running = Arc::new(AtomicBool::new(true));
+        let (stop, finish) = (guards.stop(nonce), Arc::clone(&finished));
+        let ended = Arc::clone(&running);
+        let guard = std::thread::spawn(move || {
+            while !stop.exists() && !finish.load(Ordering::SeqCst) {
+                std::thread::sleep(Duration::from_millis(5));
+            }
+            agent.end();
+            // Before the lock, which is what everybody else waits for.
+            ended.store(false, Ordering::SeqCst);
+            drop(lock);
+        });
+        Self {
+            pid,
+            guard: Some(guard),
+            finished,
+            running,
+        }
+    }
+
+    pub(crate) fn is_running(&self) -> bool {
+        self.running.load(Ordering::SeqCst)
+    }
+}
+
+impl Drop for Guarded {
+    fn drop(&mut self) {
+        self.finished.store(true, Ordering::SeqCst);
+        let _ = self.guard.take().map(JoinHandle::join);
     }
 }
 ```
@@ -2229,10 +3337,10 @@ use super::decision::{GroupEvidence, Unproven};
 use super::handle::ClaimRefusal;
 use super::model::{AgentProcess, SessionRole};
 use super::process::{ProcessProbe as _, SystemProbe};
-use super::recovery::{Judge, Reach, Settled, sweep};
+use super::recovery::{Reach, Settled, sweep};
 use super::schema::{Record, RecordError, record_path};
 use super::test_support::{
-    Agent, BOOT, KillGroup, ended_pid, identity, lock_held, ownership, run, started, wait_for_line,
+    Agent, BOOT, Guarded, computer, ended, identity, ownership, run, started,
 };
 
 #[test]
@@ -2265,68 +3373,31 @@ fn two_windows_race_for_one_conversation() {
 #[test]
 fn a_leftover_agent_is_stopped_before_its_conversation_is_reused() {
     let home = tempfile::tempdir().unwrap();
-    let mut left_behind = Agent::start("trap '' HUP; echo ready; sleep 600 & wait");
-    wait_for_line(&mut left_behind);
-    let mut bystander = Agent::start("sleep 600");
-    let pid = left_behind.pid();
-    let _cleanup = KillGroup(pid);
-    // The test is this agent's parent, so it must reap it like launchd would.
-    let reaper = std::thread::spawn(move || left_behind.0.wait().unwrap());
-
-    let dead = ownership(home.path(), "brain", false, ended_pid());
+    let mut bystander = Agent::start("exec sleep 600");
+    let dead = ended(home.path(), "brain");
     let mut old = dead
         .claim(identity("old", "shared", SessionRole::Main))
         .unwrap();
-    run(
-        home.path(),
-        &mut old,
-        "old",
-        &AgentProcess {
-            pid,
-            started: started(pid),
-        },
-    );
+    let left_behind = Guarded::start(home.path(), &mut old, "old");
 
     let next = ownership(home.path(), "brain", true, std::process::id());
     let lease = next
         .claim(identity("new", "shared", SessionRole::Main))
         .unwrap();
-    reaper.join().unwrap();
-    assert_eq!(SystemProbe.group(pid), GroupEvidence::Empty);
+    assert!(!left_behind.is_running());
+    assert_eq!(SystemProbe.group(left_behind.pid), GroupEvidence::Empty);
     assert!(
-        bystander.is_running(),
+        bystander.0.try_wait().unwrap().is_none(),
         "only the leftover agent was stopped"
     );
+    assert!(!computer(home.path()).guards().lock("old").exists());
     drop(lease);
-}
-
-#[test]
-fn a_reused_process_id_is_never_signaled() {
-    let home = tempfile::tempdir().unwrap();
-    let mut stranger = Agent::start("sleep 600");
-    let pid = stranger.pid();
-    let dead = ownership(home.path(), "brain", false, ended_pid());
-    let mut lease = dead
-        .claim(identity("old", "shared", SessionRole::Main))
-        .unwrap();
-    let reused = AgentProcess {
-        pid,
-        started: Some("another time".to_owned()),
-    };
-    run(home.path(), &mut lease, "old", &reused);
-
-    let next = ownership(home.path(), "brain", true, std::process::id());
-    assert!(
-        next.claim(identity("new", "shared", SessionRole::Main))
-            .is_ok()
-    );
-    assert!(stranger.is_running());
 }
 
 #[test]
 fn every_crash_point_keeps_what_it_cannot_prove() {
     let home = tempfile::tempdir().unwrap();
-    let dead = ownership(home.path(), "brain", false, ended_pid());
+    let dead = ended(home.path(), "brain");
     let claimed = dead
         .claim(identity("claimed", "a", SessionRole::Main))
         .unwrap();
@@ -2336,7 +3407,7 @@ fn every_crash_point_keeps_what_it_cannot_prove() {
         .unwrap();
     spawning.mark_spawning().unwrap();
     let mut survivor = Agent::start("sleep 600 >/dev/null & echo ready");
-    wait_for_line(&mut survivor);
+    survivor.wait_until_ready();
     let mut children = dead
         .claim(identity("children", "c", SessionRole::Skill))
         .unwrap();
@@ -2348,13 +3419,15 @@ fn every_crash_point_keeps_what_it_cannot_prove() {
     run(home.path(), &mut children, "children", &leader);
     survivor.0.wait().unwrap();
 
-    let mut record = Record::open_or_create(home.path(), BOOT).unwrap();
-    let judge = Judge {
-        home: home.path(),
-        probe: &SystemProbe,
-        lock_held: &lock_held,
-    };
-    let settled = sweep(&mut record, &judge, Reach::StopIdentified, |_| true).unwrap();
+    let mut record = Record::open(home.path(), BOOT).unwrap();
+    let computer = computer(home.path());
+    let settled = sweep(
+        &mut record,
+        &computer.judge(),
+        Reach::StopIdentified,
+        |_| true,
+    )
+    .unwrap();
     let results = settled
         .iter()
         .map(|(owner, settled)| (owner.launch.launch_nonce.as_str(), *settled))
@@ -2367,7 +3440,7 @@ fn every_crash_point_keeps_what_it_cannot_prove() {
             ("children", Settled::Protected(Unproven::ChildrenRemain)),
         ]
     );
-    let members = SystemProbe.members(pid);
+    let members = SystemProbe.members(pid).unwrap();
     assert_eq!(
         members
             .iter()
@@ -2417,7 +3490,7 @@ fn a_running_agent_gets_its_start_time() {
     let mut lease = mine.claim(identity("one", "a", SessionRole::Main)).unwrap();
     lease.mark_spawning().unwrap();
     lease.mark_running(running.pid()).unwrap();
-    let record = Record::open_or_create(home.path(), BOOT).unwrap();
+    let record = Record::open(home.path(), BOOT).unwrap();
     let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
     let recorded = loop {
         let agent = record.launch("one").unwrap().unwrap().launch.agent.unwrap();
@@ -2436,47 +3509,11 @@ fn a_running_agent_gets_its_start_time() {
 }
 
 #[test]
-fn a_deleted_record_comes_back_with_what_is_running() {
-    let home = tempfile::tempdir().unwrap();
-    let mine = ownership(home.path(), "brain", true, std::process::id());
-    let mut lease = mine.claim(identity("one", "a", SessionRole::Main)).unwrap();
-    lease.mark_spawning().unwrap();
-    std::fs::remove_file(record_path(home.path(), BOOT)).unwrap();
-    mine.reassert().unwrap();
-    assert!(mine.take_lost().is_empty());
-    let other = ownership(home.path(), "family", true, std::process::id());
-    assert!(matches!(
-        other.claim(identity("two", "a", SessionRole::Main)),
-        Err(ClaimRefusal::Open { .. })
-    ));
-}
-
-#[test]
-fn a_replaced_record_names_the_launch_that_lost_its_conversation() {
-    let home = tempfile::tempdir().unwrap();
-    let mine = ownership(home.path(), "brain", true, std::process::id());
-    let mut lease = mine.claim(identity("one", "a", SessionRole::Main)).unwrap();
-    lease.mark_spawning().unwrap();
-    std::fs::remove_file(record_path(home.path(), BOOT)).unwrap();
-    let other = ownership(home.path(), "family", true, std::process::id());
-    let _winner = other
-        .claim(identity("two", "a", SessionRole::Main))
-        .unwrap();
-    // Any use of the record can be the first to notice. Nothing gets lost.
-    let _another = mine
-        .claim(identity("three", "b", SessionRole::Additional))
-        .unwrap();
-    mine.reassert().unwrap();
-    assert_eq!(mine.take_lost(), ["one"]);
-    assert!(mine.take_lost().is_empty());
-}
-
-#[test]
 fn a_damaged_record_stops_new_launches() {
     let home = tempfile::tempdir().unwrap();
     let mine = ownership(home.path(), "brain", true, std::process::id());
     let path = record_path(home.path(), BOOT);
-    std::fs::remove_file(&path).unwrap();
+    // Overwritten in place: still the same file.
     std::fs::write(&path, b"not a database, and long enough to be read as one").unwrap();
     assert!(matches!(
         mine.claim(identity("one", "a", SessionRole::Main)),
@@ -2497,19 +3534,14 @@ fn a_damaged_record_stops_new_launches() {
 use std::path::Path;
 use std::time::{Duration, Instant};
 
-use nix::sys::signal::Signal;
-
-use super::decision::{AgentLife, TuiLife, Unproven, agent_life, tui_life};
+use super::decision::{AgentLife, GroupEvidence, TuiLife, Unproven, agent_life, tui_life};
+use super::guard::Guards;
 use super::model::{LaunchState, Owner, TuiRow};
 use super::process::ProcessProbe;
 use super::schema::{Record, RecordError};
 
-/// The stages of a normal quit, with the same waits.
-const STAGES: [(Signal, Duration); 3] = [
-    (Signal::SIGHUP, Duration::from_millis(400)),
-    (Signal::SIGTERM, Duration::from_millis(600)),
-    (Signal::SIGKILL, Duration::from_secs(1)),
-];
+/// Longer than all the stages of a guard's stop together.
+const STOP_LIMIT: Duration = Duration::from_secs(4);
 const POLL: Duration = Duration::from_millis(15);
 
 /// How far recovery may go.
@@ -2537,6 +3569,7 @@ pub enum Settled {
 pub struct Judge<'a> {
     pub home: &'a Path,
     pub probe: &'a dyn ProcessProbe,
+    pub guards: Guards,
     pub lock_held: &'a dyn Fn(&Path, &str) -> Option<bool>,
 }
 
@@ -2555,18 +3588,18 @@ impl Judge<'_> {
     #[must_use]
     pub fn agent(&self, owner: &Owner) -> AgentLife {
         let launch = &owner.launch;
-        match &launch.agent {
-            Some(agent)
-                if !matches!(launch.state, LaunchState::Claimed | LaunchState::Reserved) =>
-            {
-                agent_life(launch.state, Some(agent), &self.probe.group(agent.pid))
-            }
-            agent => agent_life(
-                launch.state,
-                agent.as_ref(),
-                &super::decision::GroupEvidence::Unreadable,
-            ),
-        }
+        let unseen = GroupEvidence::Unreadable;
+        let started = !matches!(launch.state, LaunchState::Claimed | LaunchState::Reserved);
+        let Some(agent) = launch.agent.as_ref().filter(|_| started) else {
+            return agent_life(launch.state, None, None, &unseen);
+        };
+        // The guard first: if it ends after this, the group shows the rest.
+        let guarded = self.guards.is_held(&launch.launch_nonce);
+        let group = match guarded {
+            Some(true) => unseen,
+            _ => self.probe.group(agent.pid),
+        };
+        agent_life(launch.state, Some(agent), guarded, &group)
     }
 
     /// Clear `owner` once its agent is proven stopped. `open` is called only for
@@ -2588,35 +3621,38 @@ impl Judge<'_> {
             life = self.stop(owner);
         }
         match life {
-            AgentLife::Stopped => Ok(
-                if clear(&owner.launch.launch_nonce, owner.launch.revision)? {
-                    Settled::Cleared
-                } else {
-                    Settled::Changed
-                },
-            ),
+            AgentLife::Stopped => {
+                if !clear(&owner.launch.launch_nonce, owner.launch.revision)? {
+                    return Ok(Settled::Changed);
+                }
+                self.guards.remove(&owner.launch.launch_nonce);
+                Ok(Settled::Cleared)
+            }
             AgentLife::Running => Ok(Settled::StillRunning),
             AgentLife::Unproven(why) => Ok(Settled::Protected(why)),
         }
     }
 
-    /// Hang up, terminate, kill. The identity is checked before every signal.
+    /// Ask the agent's guard to stop it, and wait for proof. This process never
+    /// signals an agent: it could not prove whom a process ID belongs to at the
+    /// moment of the signal.
     fn stop(&self, owner: &Owner) -> AgentLife {
-        for (signal, wait) in STAGES {
-            let life = self.agent(owner);
-            let (AgentLife::Running, Some(agent)) = (life, owner.launch.agent.as_ref()) else {
-                return life;
-            };
-            self.probe.signal(agent.pid, signal);
-            let deadline = Instant::now() + wait;
-            while Instant::now() < deadline {
-                if self.agent(owner) == AgentLife::Stopped {
-                    return AgentLife::Stopped;
-                }
-                std::thread::sleep(POLL);
-            }
+        if self
+            .guards
+            .request_stop(&owner.launch.launch_nonce)
+            .is_err()
+        {
+            return AgentLife::Running;
         }
-        self.agent(owner)
+        let deadline = Instant::now() + STOP_LIMIT;
+        loop {
+            // While a group ends, its evidence can be unclear for a moment.
+            let life = self.agent(owner);
+            if life == AgentLife::Stopped || Instant::now() > deadline {
+                return life;
+            }
+            std::thread::sleep(POLL);
+        }
     }
 }
 
@@ -2651,15 +3687,16 @@ pub fn sweep(
 //! This TUI's place in the ownership record.
 
 use std::path::{Path, PathBuf};
-use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
+use std::sync::{Arc, Mutex, PoisonError};
 
 use super::decision::{AgentLife, ClaimDecision, TuiLife, Unproven, claim_decision, claimable};
+use super::guard::Guards;
 use super::lease::LaunchLease;
 use super::model::{LaunchRow, LaunchState, NativeConversation, Owner, SessionRole, TuiId, TuiRow};
 use super::process::{ProcessProbe, SystemProbe, boot_id};
 use super::recovery::{Judge, Reach, Settled};
-use super::schema::{Record, RecordError};
-use super::store::{ClaimOutcome, Expected, Held};
+use super::schema::{Record, RecordError, RecordFile};
+use super::store::{ClaimOutcome, Expected};
 use crate::agent::AgentKind;
 
 /// Decisions restart when the record moved on. This many times is a defect.
@@ -2698,6 +3735,8 @@ pub struct Home {
     pub boot_id: String,
     pub probe: Arc<dyn ProcessProbe>,
     pub lock_held: fn(&Path, &str) -> Option<bool>,
+    /// The Brain that runs as an agent's guard. `None` only in tests.
+    pub guard_program: Option<PathBuf>,
 }
 
 impl Home {
@@ -2708,13 +3747,20 @@ impl Home {
             boot_id: boot_id()?,
             probe: Arc::new(SystemProbe),
             lock_held,
+            guard_program: Some(std::env::current_exe()?),
         })
+    }
+
+    #[must_use]
+    pub fn guards(&self) -> Guards {
+        Guards::new(&self.path, &self.boot_id)
     }
 
     pub(super) fn judge(&self) -> Judge<'_> {
         Judge {
             home: &self.path,
             probe: &*self.probe,
+            guards: self.guards(),
             lock_held: &self.lock_held,
         }
     }
@@ -2723,16 +3769,8 @@ impl Home {
 pub(super) struct Inner {
     pub(super) home: Home,
     pub(super) tui: TuiRow,
-    state: Mutex<State>,
-}
-
-struct State {
-    record: Record,
-    /// The last known copy, for when the file is deleted or replaced.
-    held: Vec<Held>,
-    /// Own launches whose conversation another TUI took while the file was
-    /// gone. Whoever notices first, maintenance reports them.
-    lost: Vec<String>,
+    file: RecordFile,
+    record: Mutex<Record>,
 }
 
 /// Cheap to clone. Every controller of this TUI shares it.
@@ -2742,14 +3780,14 @@ pub struct Ownership(pub(super) Arc<Inner>);
 impl Ownership {
     /// Add this TUI to this boot's record.
     pub fn register(home: Home, tui: TuiRow) -> Result<Self, RecordError> {
-        let record = Record::open_or_create(&home.path, &home.boot_id)?;
+        let record = Record::open(&home.path, &home.boot_id)?;
         record.insert_tui(&tui)?;
-        let state = Mutex::new(State {
-            record,
-            held: Vec::new(),
-            lost: Vec::new(),
-        });
-        Ok(Self(Arc::new(Inner { home, tui, state })))
+        Ok(Self(Arc::new(Inner {
+            home,
+            tui,
+            file: record.file.clone(),
+            record: Mutex::new(record),
+        })))
     }
 
     #[must_use]
@@ -2757,49 +3795,24 @@ impl Ownership {
         self.0.tui.tui_id
     }
 
+    /// The record this TUI is in. `require_current` fails once it is lost.
     #[must_use]
-    pub fn record_path(&self) -> PathBuf {
-        super::schema::record_path(&self.0.home.path, &self.0.home.boot_id)
+    pub fn record_file(&self) -> &RecordFile {
+        &self.0.file
     }
 
-    fn state(&self) -> MutexGuard<'_, State> {
-        self.0.state.lock().unwrap_or_else(PoisonError::into_inner)
-    }
-
-    /// Run one short transaction on this boot's record, and remember what this
-    /// TUI holds afterwards.
+    /// Run one short transaction on this boot's record. Its result counts only
+    /// if the record was still this boot's one afterwards.
     pub(super) fn with_record<T>(
         &self,
         run: impl FnOnce(&mut Record) -> Result<T, RecordError>,
     ) -> Result<T, RecordError> {
-        let mut state = self.state();
-        self.reopen_if_replaced(&mut state)?;
-        let value = run(&mut state.record)?;
-        state.held = state.record.held_by(self.tui_id())?;
-        drop(state);
+        let mut record = self.0.record.lock().unwrap_or_else(PoisonError::into_inner);
+        self.0.file.require_current()?;
+        let value = run(&mut record)?;
+        drop(record);
+        self.0.file.require_current()?;
         Ok(value)
-    }
-
-    fn reopen_if_replaced(&self, state: &mut State) -> Result<(), RecordError> {
-        if state.record.is_current() {
-            return Ok(());
-        }
-        state.record = Record::open_or_create(&self.0.home.path, &self.0.home.boot_id)?;
-        let lost = state.record.restore(&self.0.tui, &state.held)?;
-        state.lost.extend(lost);
-        Ok(())
-    }
-
-    /// Put this TUI's entries back if the file was deleted or replaced.
-    pub fn reassert(&self) -> Result<(), RecordError> {
-        let mut state = self.state();
-        self.reopen_if_replaced(&mut state)
-    }
-
-    /// Launches to stop, because their conversation now belongs to another TUI.
-    #[must_use]
-    pub fn take_lost(&self) -> Vec<String> {
-        std::mem::take(&mut self.state().lost)
     }
 
     #[must_use]
@@ -2846,6 +3859,9 @@ impl Ownership {
             let outcome =
                 self.with_record(|record| record.claim(&row, conversation.as_ref(), expected))?;
             if outcome == ClaimOutcome::Granted {
+                if let Expected::Replace(ended) = expected {
+                    self.0.home.guards().remove(&ended.launch.launch_nonce);
+                }
                 return Ok(LaunchLease::new(self.clone(), row.launch_nonce, row.role));
             }
         }
@@ -2908,9 +3924,11 @@ fn protected(owner: &Owner, why: Unproven) -> ClaimRefusal {
 //! One launch's row, held by the controller that starts the agent.
 
 use super::decision::Observed;
+use super::guard::AgentGuard;
 use super::handle::Ownership;
 use super::model::{LaunchState, SessionRole};
 use super::schema::{Record, RecordError};
+use crate::startup_migration::live::live_dir;
 
 /// Dropping it before the agent starts gives the claim back. Afterwards only
 /// proof does: a confirmed exit here, or recovery once this TUI is gone.
@@ -2931,11 +3949,22 @@ impl LaunchLease {
         }
     }
 
-    /// Commit this before the process can exist.
-    pub fn mark_spawning(&mut self) -> Result<(), RecordError> {
-        self.advance(LaunchState::Spawning)?;
+    /// Commit this before the process can exist. Returns how to start it.
+    pub fn mark_spawning(&mut self) -> Result<Option<AgentGuard>, RecordError> {
+        let home = self.ownership.home();
+        let guards = home.guards();
+        let tui = self.ownership.tui_id();
+        self.write(|record| {
+            guards.create(&self.nonce)?;
+            record.advance(tui, &self.nonce, LaunchState::Spawning)
+        })?;
+        let guard = home.guard_program.clone().map(|program| AgentGuard {
+            program,
+            lock: guards.lock(&self.nonce),
+            live: live_dir(&home.path).join(&self.ownership.0.tui.live_lock),
+        });
         self.may_have_started = true;
-        Ok(())
+        Ok(guard)
     }
 
     /// The transport refused to start it, so no agent exists.
@@ -2960,7 +3989,9 @@ impl LaunchLease {
     }
 
     pub fn mark_stopping(&self) -> Result<(), RecordError> {
-        self.advance(LaunchState::Stopping)
+        self.write(|record| {
+            record.advance(self.ownership.tui_id(), &self.nonce, LaunchState::Stopping)
+        })
     }
 
     /// The controller confirmed that the whole process group exited. A closed
@@ -2968,10 +3999,10 @@ impl LaunchLease {
     pub fn confirm_exit(&mut self) -> Result<(), RecordError> {
         if self.role == SessionRole::Main {
             let tui = self.ownership.tui_id();
-            // Without a row there is nothing to keep: the record was replaced
-            // and the conversation went to another TUI.
+            // Without a row there is nothing to keep.
             self.ownership
                 .with_record(|record| record.advance(tui, &self.nonce, LaunchState::Reserved))?;
+            self.ownership.home().guards().remove(&self.nonce);
             return Ok(());
         }
         self.release()
@@ -2982,12 +4013,9 @@ impl LaunchLease {
         let tui = self.ownership.tui_id();
         self.ownership
             .with_record(|record| record.release(tui, &self.nonce))?;
+        self.ownership.home().guards().remove(&self.nonce);
         self.may_have_started = true;
         Ok(())
-    }
-
-    fn advance(&self, state: LaunchState) -> Result<(), RecordError> {
-        self.write(|record| record.advance(self.ownership.tui_id(), &self.nonce, state))
     }
 
     fn write(
@@ -3012,18 +4040,23 @@ impl Drop for LaunchLease {
 }
 ```
 
-- [ ] **Step 4: See them pass.** Same command. Expected: 9 passed. Then prove it is not luck and leaves nothing behind:
+- [ ] **Step 4: See them pass.** Same command. Expected: 6 passed. Then prove it is not luck:
 
 ```sh
 bin=$(runtest --lib --no-run --message-format=json 2>/dev/null | python3 -I -c 'import json,sys
 print([m["executable"] for m in map(json.loads, sys.stdin) if m.get("executable")][-1])')
-for run in $(seq 1 30); do "$bin" ownership::race_tests --quiet || exit 1; done
-pgrep -fl 'sleep 600' && exit 1 || true
+passed=0
+for run in $(seq 30); do "$bin" ownership::race_tests --quiet || break; passed=$run; done
+echo "$passed of 30 runs passed"
 ```
 
-- [ ] **Step 5: Document.** Architecture: the claim path and what happens on each decision. Decisions: a leftover agent is stopped only after its identity and its TUI's end are proven (G2), and a second launch never waits for another TUI.
+Expected: `30 of 30 runs passed`.
 
-- [ ] **Step 6: Commit** with gate G. Version 0.124.6. Subject: `feat(ownership): claim, judge and recover (v0.124.6)`.
+`Agent` and `Guarded` end and reap their own process groups when they are dropped, so no process list has to be searched afterwards.
+
+- [ ] **Step 5: Document.** Architecture: the claim path and what happens on each decision. Decisions: a leftover agent is stopped only through its guard and only after its TUI's end is proven (G2), its conversation is freed only after a second look, and a second launch never waits for another TUI.
+
+- [ ] **Step 6: Commit** with gate G. Version 0.124.7. Subject: `feat(ownership): claim, judge and recover (v0.124.7)`.
 
 ### Task 5: What a TUI and the user do with it
 
@@ -3032,21 +4065,23 @@ help-me-pick: implement L3 (hours=2 cause=known material=familiar stakes=high ve
 **Files:**
 - Create: `src/ownership/service.rs`, `src/ownership/release.rs`
 - Modify: `src/ownership/mod.rs`, `docs/architecture.md`, `docs/decisions.md`
-- Test: `src/ownership/service_tests.rs`, `src/ownership/release_tests.rs`
+- Test: `src/ownership/{service_tests,release_tests,evidence_tests,lost_record_tests}.rs`
 
 **Provides:** `Ownership::{recover,maintain,protects,judge_refusal,rename,release_reserved_main,leave}`, `Scope`, `Held`, `RefusalVerdict`, `Target`, `Released`, `Reason`, `StuckSession`, `address()`, `Home::{stuck,release,clear_all}`.
 
-- [ ] **Step 1: Write the failing tests.** Add both modules and their test modules, then `plan_file` both test files.
+The last two test files hold the two rules that fail closed. `evidence_tests.rs` chooses what the system answers, so no test waits for a real reused ID. `lost_record_tests.rs` deletes or replaces the record while live, leftover and uncertain launches exist, then tries everything a process can do to get a conversation.
+
+- [ ] **Step 1: Write the failing tests.** Add both modules and the four test modules, then `plan_file` the test files.
 
 **File `src/ownership/service_tests.rs`**
 
 ```rust
 use super::handle::Ownership;
-use super::model::{AgentProcess, NativeConversation, SessionRole};
+use super::model::{NativeConversation, SessionRole};
 use super::recovery::{Reach, Settled};
 use super::schema::Record;
 use super::service::{Held, RefusalVerdict, Scope};
-use super::test_support::{Agent, BOOT, ended_pid, identity, ownership, run, started};
+use super::test_support::{BOOT, Guarded, ended, identity, ownership};
 use crate::agent::AgentKind;
 
 fn conversation(id: &str) -> NativeConversation {
@@ -3063,36 +4098,29 @@ fn window(home: &tempfile::TempDir, workspace: &str) -> Ownership {
 #[test]
 fn startup_recovery_stops_agents_of_its_own_workspace_only() {
     let home = tempfile::tempdir().unwrap();
-    let mut agents = ["brain", "family"].map(|workspace| {
-        let agent = Agent::start("exec sleep 600");
-        let dead = ownership(home.path(), workspace, false, ended_pid());
+    let agents = ["brain", "family"].map(|workspace| {
+        let dead = ended(home.path(), workspace);
         let mut lease = dead
             .claim(identity(workspace, workspace, SessionRole::Main))
             .unwrap();
-        let process = AgentProcess {
-            pid: agent.pid(),
-            started: started(agent.pid()),
-        };
-        run(home.path(), &mut lease, workspace, &process);
-        agent
+        Guarded::start(home.path(), &mut lease, workspace)
     });
     let next = window(&home, "brain");
-    let settled = std::thread::scope(|scope| {
-        let recovery = scope.spawn(|| next.recover(Reach::StopIdentified, Scope::Workspace));
-        agents[0].0.wait().unwrap();
-        recovery.join().unwrap().unwrap()
-    });
+    let settled = next
+        .recover(Reach::StopIdentified, Scope::Workspace)
+        .unwrap();
     assert_eq!(settled.len(), 1);
     assert_eq!(settled[0].1, Settled::Cleared);
     assert!(agents[1].is_running());
     let machine = next.recover(Reach::ClearStopped, Scope::Machine).unwrap();
     assert_eq!(machine[0].1, Settled::StillRunning);
+    assert!(agents[1].is_running());
 }
 
 #[test]
 fn a_dead_tui_protects_its_session_and_tab_but_ours_never_do() {
     let home = tempfile::tempdir().unwrap();
-    let dead = ownership(home.path(), "brain", false, ended_pid());
+    let dead = ended(home.path(), "brain");
     let mut identity = identity("old", "a", SessionRole::Email);
     identity.instance_id = Some("receiver-1".to_owned());
     let mut lease = dead.claim(identity).unwrap();
@@ -3126,7 +4154,7 @@ fn a_refusal_is_checked_against_the_record() {
             title: "theirs tab".to_owned()
         }
     );
-    let dead = ownership(home.path(), "work", false, ended_pid());
+    let dead = ended(home.path(), "work");
     std::mem::forget(
         dead.claim(identity("left", "d", SessionRole::Main))
             .unwrap(),
@@ -3147,12 +4175,10 @@ fn maintenance_finishes_an_interrupted_rotation() {
     let mut tab = mine.claim(identity("tab", "a", SessionRole::Main)).unwrap();
     tab.mark_spawning().unwrap();
     // The hook claimed the new conversation, then its process ended.
-    let mut record = Record::open_or_create(home.path(), BOOT).unwrap();
+    let mut record = Record::open(home.path(), BOOT).unwrap();
     record.add_claim(&conversation("b"), "tab").unwrap();
-    let lost = mine
-        .maintain(&[("tab".to_owned(), conversation("b"))])
+    mine.maintain(&[("tab".to_owned(), conversation("b"))])
         .unwrap();
-    assert!(lost.is_empty());
     assert!(record.owner_of(&conversation("a")).unwrap().is_none());
     let owner = record.owner_of(&conversation("b")).unwrap().unwrap();
     assert_eq!(owner.launch.native_id.as_deref(), Some("b"));
@@ -3176,7 +4202,7 @@ fn leaving_keeps_only_agents_that_would_not_stop() {
     assert_eq!(left[0].launch.launch_nonce, "tab");
     stubborn.confirm_exit().unwrap();
     assert!(mine.leave().unwrap().is_empty());
-    let record = Record::open_or_create(home.path(), BOOT).unwrap();
+    let record = Record::open(home.path(), BOOT).unwrap();
     assert_eq!(record.contents().unwrap().tuis, []);
 }
 
@@ -3191,7 +4217,7 @@ fn a_renamed_tab_is_shown_under_its_new_title() {
         .rename("tab-1", "Not yours")
         .unwrap();
     mine.rename("tab-1", "Taxes").unwrap();
-    let record = Record::open_or_create(home.path(), BOOT).unwrap();
+    let record = Record::open(home.path(), BOOT).unwrap();
     assert_eq!(
         record.contents().unwrap().owners[0].launch.tab_title,
         "Taxes"
@@ -3202,28 +4228,17 @@ fn a_renamed_tab_is_shown_under_its_new_title() {
 **File `src/ownership/release_tests.rs`**
 
 ```rust
-use super::handle::Home;
 use super::model::{AgentProcess, SessionRole};
-use super::process::SystemProbe;
 use super::release::{Reason, Released, Target};
 use super::schema::{Record, record_path};
-use super::test_support::{
-    Agent, BOOT, KillGroup, ended_pid, identity, lock_held, ownership, run, started, wait_for_line,
-};
+use super::test_support::{Agent, BOOT, Guarded, computer, ended, identity, ownership, run};
 use crate::agent::AgentKind;
-
-fn computer(home: &tempfile::TempDir) -> Home {
-    Home {
-        path: home.path().to_path_buf(),
-        boot_id: BOOT.to_owned(),
-        probe: std::sync::Arc::new(SystemProbe),
-        lock_held,
-    }
-}
 
 fn try_release(home: &tempfile::TempDir, id: &str, stop: bool) -> Released {
     let target = Target::parse(AgentKind::Codex, id);
-    computer(home).release(&target, &mut |_| stop).unwrap()
+    computer(home.path())
+        .release(&target, &mut |_| stop)
+        .unwrap()
 }
 
 #[test]
@@ -3251,29 +4266,19 @@ fn a_live_owner_is_named_and_kept() {
 #[test]
 fn a_running_agent_is_stopped_only_after_a_yes() {
     let home = tempfile::tempdir().unwrap();
-    let mut agent = Agent::start("exec sleep 600");
-    let dead = ownership(home.path(), "brain", false, ended_pid());
+    let dead = ended(home.path(), "brain");
     let mut lease = dead.claim(identity("one", "a", SessionRole::Main)).unwrap();
-    let process = AgentProcess {
-        pid: agent.pid(),
-        started: started(agent.pid()),
-    };
-    run(home.path(), &mut lease, "one", &process);
+    let agent = Guarded::start(home.path(), &mut lease, "one");
     assert_eq!(try_release(&home, "a", false), Released::Declined);
     assert!(agent.is_running());
-    let released = std::thread::scope(|scope| {
-        let release = scope.spawn(|| try_release(&home, "a", true));
-        agent.0.wait().unwrap();
-        release.join().unwrap()
-    });
-    assert_eq!(released, Released::Cleared);
+    assert_eq!(try_release(&home, "a", true), Released::Cleared);
     assert_eq!(try_release(&home, "a", true), Released::NothingThere);
 }
 
 #[test]
 fn an_unknown_process_needs_a_restart_and_remaining_children_are_listed() {
     let home = tempfile::tempdir().unwrap();
-    let dead = ownership(home.path(), "brain", false, ended_pid());
+    let dead = ended(home.path(), "brain");
     let mut unnamed = identity("0123456789", "", SessionRole::Skill);
     unnamed.native_id = None;
     dead.claim(unnamed).unwrap().mark_spawning().unwrap();
@@ -3284,7 +4289,7 @@ fn an_unknown_process_needs_a_restart_and_remaining_children_are_listed() {
     assert_eq!(try_release(&home, "launch:0", true), Released::NothingThere);
 
     let mut parent = Agent::start("sleep 600 >/dev/null & echo ready");
-    wait_for_line(&mut parent);
+    parent.wait_until_ready();
     let mut lease = dead.claim(identity("two", "b", SessionRole::Main)).unwrap();
     let process = AgentProcess {
         pid: parent.pid(),
@@ -3300,8 +4305,8 @@ fn an_unknown_process_needs_a_restart_and_remaining_children_are_listed() {
         ("codex b", Reason::ProcessesRemain),
     ];
     for left in [
-        computer(&home).stuck().unwrap(),
-        computer(&home).clear_all().unwrap(),
+        computer(home.path()).stuck().unwrap(),
+        computer(home.path()).clear_all().unwrap(),
     ] {
         let left = left
             .iter()
@@ -3314,34 +4319,376 @@ fn an_unknown_process_needs_a_restart_and_remaining_children_are_listed() {
 #[test]
 fn clearing_everything_stops_what_is_identified_and_leaves_live_tuis_alone() {
     let home = tempfile::tempdir().unwrap();
-    assert_eq!(computer(&home).clear_all().unwrap(), []);
+    assert_eq!(computer(home.path()).clear_all().unwrap(), []);
     assert!(!record_path(home.path(), BOOT).exists());
 
     let live = ownership(home.path(), "brain", true, std::process::id());
     let _lease = live.claim(identity("one", "a", SessionRole::Main)).unwrap();
-    let mut agent = Agent::start("exec sleep 600");
-    let dead = ownership(home.path(), "family", false, ended_pid());
+    let dead = ended(home.path(), "family");
     let mut lease = dead.claim(identity("two", "b", SessionRole::Main)).unwrap();
-    let process = AgentProcess {
-        pid: agent.pid(),
-        started: started(agent.pid()),
-    };
-    run(home.path(), &mut lease, "two", &process);
-    let _group = KillGroup(agent.pid());
-    let left = std::thread::scope(|scope| {
-        let clear = scope.spawn(|| computer(&home).clear_all().unwrap());
-        agent.0.wait().unwrap();
-        clear.join().unwrap()
-    });
-    assert_eq!(left, []);
-    let record = Record::open_or_create(home.path(), BOOT).unwrap();
+    let agent = Guarded::start(home.path(), &mut lease, "two");
+    assert_eq!(computer(home.path()).clear_all().unwrap(), []);
+    assert!(!agent.is_running());
+    let record = Record::open(home.path(), BOOT).unwrap();
     let owners = record.contents().unwrap().owners;
     assert_eq!(owners.len(), 1);
     assert_eq!(owners[0].launch.native_id.as_deref(), Some("a"));
 }
 ```
 
-- [ ] **Step 2: See them fail.** Run `runtest --lib ownership::service_tests` and `runtest --lib ownership::release_tests`. Expected: `service` and `release` are missing.
+**File `src/ownership/evidence_tests.rs`**
+
+```rust
+//! What Brain does when the system's facts are not proof. Every fact here is
+//! chosen by the test, so nothing depends on timing or on real ID reuse.
+
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::{Arc, Mutex};
+
+use super::decision::{GroupEvidence, Observed, Unproven};
+use super::handle::{ClaimRefusal, Home};
+use super::model::{AgentProcess, SessionRole};
+use super::process::ProcessProbe;
+use super::release::{Released, Target};
+use super::schema::Record;
+use super::test_support::{BOOT, Guarded, computer, identity, ownership, run, tui};
+use crate::agent::AgentKind;
+
+/// An ID far above any the system gives out: the fake below describes it.
+const PID: u32 = 1_999_999_999;
+const SAME_SECOND: &str = "Sat Dec 26 10:00:00 2026";
+
+/// Answers from a list, and repeats the last answer.
+struct Facts {
+    groups: Mutex<Vec<GroupEvidence>>,
+    asked: AtomicUsize,
+}
+
+impl Facts {
+    fn new(groups: &[GroupEvidence]) -> Arc<Self> {
+        Arc::new(Self {
+            groups: Mutex::new(groups.to_vec()),
+            asked: AtomicUsize::new(0),
+        })
+    }
+}
+
+impl ProcessProbe for Facts {
+    fn started(&self, _pid: u32) -> Observed {
+        Observed::Missing
+    }
+
+    fn group(&self, _pid: u32) -> GroupEvidence {
+        self.asked.fetch_add(1, Ordering::SeqCst);
+        let mut groups = self.groups.lock().unwrap();
+        if groups.len() > 1 {
+            groups.remove(0)
+        } else {
+            groups[0].clone()
+        }
+    }
+
+    fn members(&self, _pid: u32) -> Option<Vec<(u32, String)>> {
+        Some(vec![(PID, "stranger".to_owned())])
+    }
+}
+
+fn present(started: &str) -> GroupEvidence {
+    GroupEvidence::Present {
+        leader: Observed::Started(started.to_owned()),
+    }
+}
+
+/// A launch `old` of an ended TUI, recorded with `started`, and what the system
+/// says about its process ID from now on.
+fn left_behind(home: &tempfile::TempDir, started: Option<&str>, facts: &Arc<Facts>) -> Home {
+    let dead = ownership(home.path(), "brain", false, PID);
+    let mut lease = dead.claim(identity("old", "a", SessionRole::Main)).unwrap();
+    let agent = AgentProcess {
+        pid: PID,
+        started: started.map(str::to_owned),
+    };
+    run(home.path(), &mut lease, "old", &agent);
+    let probe: Arc<dyn ProcessProbe> = Arc::<Facts>::clone(facts);
+    Home {
+        probe,
+        ..computer(home.path())
+    }
+}
+
+fn release(computer: &Home) -> Released {
+    let target = Target::parse(AgentKind::Codex, "a");
+    computer
+        .release(&target, &mut |_| panic!("nothing here is identified"))
+        .unwrap()
+}
+
+fn is_recorded(home: &tempfile::TempDir) -> bool {
+    let record = Record::open(home.path(), BOOT).unwrap();
+    record.launch("old").unwrap().is_some()
+}
+
+#[test]
+fn a_process_from_the_same_second_is_neither_stopped_nor_taken_for_a_stopped_agent() {
+    for started in [Some(SAME_SECOND), None] {
+        let home = tempfile::tempdir().unwrap();
+        let facts = Facts::new(&[present(SAME_SECOND)]);
+        let computer = left_behind(&home, started, &facts);
+
+        let refused = release(&computer);
+
+        assert_eq!(
+            refused,
+            Released::Unidentified(vec![(PID, "stranger".to_owned())])
+        );
+        assert!(refused.message().contains("stranger (1999999999)"));
+        assert_eq!(computer.clear_all().unwrap().len(), 1);
+        let next = super::handle::Ownership::register(
+            computer.clone(),
+            tui("brain", true, std::process::id()),
+        )
+        .unwrap();
+        assert!(matches!(
+            next.claim(identity("new", "a", SessionRole::Main)),
+            Err(ClaimRefusal::Protected {
+                why: Unproven::Unidentified,
+                ..
+            })
+        ));
+        assert!(is_recorded(&home));
+        assert!(!computer.guards().stop("old").exists(), "nobody was asked");
+    }
+}
+
+#[test]
+fn an_id_that_provably_went_to_another_process_frees_the_conversation() {
+    let home = tempfile::tempdir().unwrap();
+    let facts = Facts::new(&[present("Sat Dec 26 10:00:01 2026")]);
+    let computer = left_behind(&home, Some(SAME_SECOND), &facts);
+    assert_eq!(release(&computer), Released::Cleared);
+    assert!(!computer.guards().stop("old").exists(), "nobody was asked");
+}
+
+#[test]
+fn missing_evidence_protects() {
+    let gone = GroupEvidence::Present {
+        leader: Observed::Missing,
+    };
+    let unreadable = GroupEvidence::Present {
+        leader: Observed::Unreadable,
+    };
+    for (group, expected) in [
+        (GroupEvidence::Unreadable, Released::Unreadable),
+        (unreadable, Released::Unreadable),
+        (
+            gone,
+            Released::ChildrenRemain(vec![(PID, "stranger".to_owned())]),
+        ),
+    ] {
+        let home = tempfile::tempdir().unwrap();
+        let facts = Facts::new(&[group]);
+        let computer = left_behind(&home, Some(SAME_SECOND), &facts);
+        assert_eq!(release(&computer), expected);
+        assert!(is_recorded(&home));
+    }
+}
+
+#[test]
+fn evidence_is_read_again_before_a_conversation_is_cleared() {
+    let home = tempfile::tempdir().unwrap();
+    // The first look says "stopped". By the next one the ID is in use again,
+    // in the same second.
+    let facts = Facts::new(&[GroupEvidence::Empty, present(SAME_SECOND)]);
+    let computer = left_behind(&home, Some(SAME_SECOND), &facts);
+    assert!(matches!(release(&computer), Released::Unidentified(_)));
+    assert_eq!(facts.asked.load(Ordering::SeqCst), 2);
+    assert!(is_recorded(&home));
+}
+
+#[test]
+fn a_guard_that_ends_during_the_stop_proves_nothing_by_itself() {
+    let home = tempfile::tempdir().unwrap();
+    let dead = ownership(home.path(), "brain", false, PID);
+    let mut lease = dead.claim(identity("old", "a", SessionRole::Main)).unwrap();
+    let agent = Guarded::start(home.path(), &mut lease, "old");
+    // Its guard ends, and the ID is taken over in the same second.
+    let facts = Facts::new(&[present(&super::test_support::started(agent.pid).unwrap())]);
+    let probe: Arc<dyn ProcessProbe> = Arc::<Facts>::clone(&facts);
+    let computer = Home {
+        probe,
+        ..computer(home.path())
+    };
+    let target = Target::parse(AgentKind::Codex, "a");
+    let refused = computer.release(&target, &mut |_| true).unwrap();
+    assert!(matches!(refused, Released::Unidentified(_)), "{refused:?}");
+    assert!(is_recorded(&home));
+}
+```
+
+**File `src/ownership/lost_record_tests.rs`**
+
+```rust
+//! A record that disappears, or is replaced, while conversations are in use.
+
+use std::path::Path;
+
+use super::handle::{ClaimRefusal, Ownership};
+use super::model::{NativeConversation, SessionRole};
+use super::recovery::{Reach, Settled};
+use super::schema::{Record, RecordError, ownership_dir, record_path};
+use super::service::{Held, Scope};
+use super::test_support::{BOOT, Guarded, computer, ended, identity, ownership, tui};
+use crate::agent::AgentKind;
+
+const NEXT_BOOT: &str = "00000000-0000-0000-0000-00000000b008";
+
+fn refuses(result: &Result<super::lease::LaunchLease, ClaimRefusal>) -> bool {
+    matches!(result, Err(ClaimRefusal::Record(RecordError::Lost)))
+}
+
+fn is_lost<T>(result: &Result<T, RecordError>) -> bool {
+    matches!(result, Err(RecordError::Lost))
+}
+
+fn main_of(ownership: &Ownership, nonce: &str) -> Result<super::lease::LaunchLease, ClaimRefusal> {
+    ownership.claim(identity(nonce, "shared", SessionRole::Main))
+}
+
+/// Everything a process can do to get the conversation `shared` is refused, and
+/// no record appears.
+fn nobody_can_claim(home: &Path, registered: &[&Ownership]) {
+    let before = std::fs::read(record_path(home, BOOT)).ok();
+    assert!(is_lost(&Record::open(home, BOOT)));
+    assert!(is_lost(&Record::open_read_only(home, BOOT)));
+    assert!(is_lost(&Ownership::register(
+        computer(home),
+        tui("fresh", true, std::process::id())
+    )));
+    for other in registered {
+        assert!(refuses(&main_of(other, "again")));
+        assert!(is_lost(&other.record_file().require_current()));
+        assert!(is_lost(&other.maintain(&[])));
+        assert!(is_lost(
+            &other.recover(Reach::StopIdentified, Scope::Machine)
+        ));
+        let shared = NativeConversation {
+            frontend: AgentKind::Codex,
+            native_id: "shared".to_owned(),
+        };
+        assert!(other.protects(Held::Session(&shared)));
+    }
+    assert!(is_lost(&computer(home).clear_all()));
+    assert_eq!(std::fs::read(record_path(home, BOOT)).ok(), before);
+}
+
+#[test]
+fn a_fresh_process_cannot_claim_after_the_record_was_deleted() {
+    let home = tempfile::tempdir().unwrap();
+    let live = ownership(home.path(), "brain", true, std::process::id());
+    let other = ownership(home.path(), "family", true, std::process::id());
+    let mut lease = main_of(&live, "one").unwrap();
+    lease.mark_spawning().unwrap();
+    // Nobody would ever put this one back: its TUI is gone, and nothing tells
+    // whether its agent runs.
+    let mut uncertain = ended(home.path(), "work")
+        .claim(identity("two", "uncertain", SessionRole::Skill))
+        .unwrap();
+    uncertain.mark_spawning().unwrap();
+
+    std::fs::remove_file(record_path(home.path(), BOOT)).unwrap();
+    nobody_can_claim(home.path(), &[&live, &other]);
+    std::fs::remove_dir_all(ownership_dir(home.path())).unwrap();
+    nobody_can_claim(home.path(), &[&live, &other]);
+    assert!(!ownership_dir(home.path()).exists());
+}
+
+#[test]
+fn a_leftover_agent_of_a_lost_record_is_neither_stopped_nor_replaced() {
+    let home = tempfile::tempdir().unwrap();
+    let dead = ended(home.path(), "brain");
+    let mut lease = main_of(&dead, "old").unwrap();
+    let agent = Guarded::start(home.path(), &mut lease, "old");
+    std::fs::remove_file(record_path(home.path(), BOOT)).unwrap();
+    nobody_can_claim(home.path(), &[]);
+    assert!(agent.is_running());
+}
+
+#[test]
+fn a_replaced_record_is_as_lost_as_a_deleted_one() {
+    let home = tempfile::tempdir().unwrap();
+    let live = ownership(home.path(), "brain", true, std::process::id());
+    let path = record_path(home.path(), BOOT);
+    let copy = path.with_extension("copy");
+    // Valid, and older than the claim below.
+    std::fs::copy(&path, &copy).unwrap();
+    let mut lease = main_of(&live, "one").unwrap();
+    lease.mark_spawning().unwrap();
+
+    std::fs::rename(&copy, &path).unwrap();
+    nobody_can_claim(home.path(), &[&live]);
+    std::fs::remove_file(&path).unwrap();
+    std::fs::write(&path, b"").unwrap();
+    nobody_can_claim(home.path(), &[&live]);
+}
+
+#[test]
+fn the_same_record_counts_again_when_it_comes_back() {
+    let home = tempfile::tempdir().unwrap();
+    let live = ownership(home.path(), "brain", true, std::process::id());
+    let path = record_path(home.path(), BOOT);
+    let away = path.with_extension("away");
+    std::fs::rename(&path, &away).unwrap();
+    nobody_can_claim(home.path(), &[&live]);
+    std::fs::rename(&away, &path).unwrap();
+    assert!(main_of(&live, "one").is_ok());
+}
+
+#[test]
+fn a_restart_starts_over() {
+    let home = tempfile::tempdir().unwrap();
+    let live = ownership(home.path(), "brain", true, std::process::id());
+    let mut lease = main_of(&live, "one").unwrap();
+    lease.mark_spawning().unwrap();
+    std::fs::remove_file(record_path(home.path(), BOOT)).unwrap();
+
+    let mut restarted = computer(home.path());
+    restarted.boot_id = NEXT_BOOT.to_owned();
+    let next = Ownership::register(restarted, tui("brain", true, std::process::id())).unwrap();
+    assert!(main_of(&next, "two").is_ok());
+    assert!(
+        refuses(&main_of(&live, "three")),
+        "an old handle stays lost"
+    );
+}
+
+#[test]
+fn a_loss_during_a_transaction_takes_the_answer_back() {
+    let home = tempfile::tempdir().unwrap();
+    let live = ownership(home.path(), "brain", true, std::process::id());
+    let answer = live.with_record(|_| {
+        std::fs::remove_file(record_path(home.path(), BOOT))?;
+        Ok("granted")
+    });
+    assert!(is_lost(&answer));
+}
+
+#[test]
+fn a_stop_that_was_confirmed_after_the_loss_lets_the_tab_go() {
+    let home = tempfile::tempdir().unwrap();
+    let live = ownership(home.path(), "brain", true, std::process::id());
+    let mut lease = main_of(&live, "one").unwrap();
+    lease.mark_spawning().unwrap();
+    std::fs::remove_file(record_path(home.path(), BOOT)).unwrap();
+    assert!(is_lost(&lease.confirm_exit()));
+    assert!(is_lost(&live.leave()));
+    assert_eq!(
+        live.recover(Reach::ClearStopped, Scope::Machine).ok(),
+        None::<Vec<(_, Settled)>>
+    );
+}
+```
+
+- [ ] **Step 2: See them fail.** Run `runtest --lib ownership::`. Expected: `service` and `release` are missing.
 
 - [ ] **Step 3: Write the code.** `plan_file` both files.
 
@@ -3403,18 +4750,13 @@ impl Ownership {
     }
 
     /// Every 30 seconds and after a server reconnect. `bound` holds the
-    /// conversation each own launch last reported. Returns the launches that
-    /// lost their conversation while the record was missing.
-    pub fn maintain(
-        &self,
-        bound: &[(String, NativeConversation)],
-    ) -> Result<Vec<String>, RecordError> {
-        self.reassert()?;
+    /// conversation each own launch last reported.
+    pub fn maintain(&self, bound: &[(String, NativeConversation)]) -> Result<(), RecordError> {
         for (nonce, conversation) in bound {
             self.with_record(|record| record.settle_rotation(nonce, conversation))?;
         }
         self.recover(Reach::ClearStopped, Scope::Machine)?;
-        Ok(self.take_lost())
+        Ok(())
     }
 
     /// Whether another TUI's launch still holds this. An unreadable record
@@ -3476,9 +4818,9 @@ impl Ownership {
     pub fn release_reserved_main(&self) -> Result<(), RecordError> {
         let tui = self.tui_id();
         self.with_record(|record| {
-            for held in record.held_by(tui)? {
-                if held.launch.state == LaunchState::Reserved {
-                    record.release(tui, &held.launch.launch_nonce)?;
+            for Owner { launch, .. } in record.contents()?.owners {
+                if launch.tui_id == tui && launch.state == LaunchState::Reserved {
+                    record.release(tui, &launch.launch_nonce)?;
                 }
             }
             Ok(())
@@ -3500,7 +4842,7 @@ impl Ownership {
     }
 
     fn open_again(&self) -> Result<Record, RecordError> {
-        Record::open_or_create(&self.0.home.path, &self.0.home.boot_id)
+        Record::open(&self.0.home.path, &self.0.home.boot_id)
     }
 }
 ```
@@ -3578,6 +4920,7 @@ pub fn address(owner: &Owner) -> String {
 pub enum Reason {
     AgentRunning,
     ProcessesRemain,
+    Unidentified,
     RestartNeeded,
     Unknown,
 }
@@ -3589,6 +4932,7 @@ impl Reason {
             AgentLife::Stopped => None,
             AgentLife::Running => Some(Self::AgentRunning),
             AgentLife::Unproven(Unproven::ChildrenRemain) => Some(Self::ProcessesRemain),
+            AgentLife::Unproven(Unproven::Unidentified) => Some(Self::Unidentified),
             AgentLife::Unproven(Unproven::NoProcessRecorded) => Some(Self::RestartNeeded),
             AgentLife::Unproven(Unproven::Unreadable) => Some(Self::Unknown),
         }
@@ -3598,7 +4942,10 @@ impl Reason {
     pub const fn text(self) -> &'static str {
         match self {
             Self::AgentRunning => "Its TUI ended and its agent is still running.",
-            Self::ProcessesRemain => "Its TUI ended and some of its processes are still running.",
+            Self::ProcessesRemain => {
+                "Its TUI ended and some of its processes may still be running."
+            }
+            Self::Unidentified => "Its TUI ended and a process that may be its agent is running.",
             Self::RestartNeeded => {
                 "Its TUI ended while starting it. Restarting this computer clears it."
             }
@@ -3626,7 +4973,10 @@ pub enum Released {
         title: String,
     },
     StillRunning,
+    /// The recorded process is gone, but its group is not empty.
     ChildrenRemain(Vec<(u32, String)>),
+    /// A process has the recorded ID, and nothing proves that it is the agent.
+    Unidentified(Vec<(u32, String)>),
     /// No process ID was recorded.
     NeedsRestart,
     Unreadable,
@@ -3651,16 +5001,15 @@ impl Released {
                 format!("This conversation is open in {workspace}, tab {title}. Close it there.")
             }
             Self::StillRunning => "The agent did not stop. Try again.".to_owned(),
-            Self::ChildrenRemain(processes) => {
-                let list = processes
-                    .iter()
-                    .map(|(pid, name)| format!("{name} ({pid})"))
-                    .collect::<Vec<_>>()
-                    .join(", ");
-                format!(
-                    "Some of its processes are still running: {list}. End them, then run this again."
-                )
-            }
+            Self::ChildrenRemain(processes) => format!(
+                "Some of its processes may still be running: {}. End them, then run this again.",
+                list(processes)
+            ),
+            Self::Unidentified(processes) => format!(
+                "Brain cannot tell whether {} belongs to this agent, so it did not stop it. If it \
+                 does, end it and run this again. Restarting this computer clears it too.",
+                list(processes)
+            ),
             Self::NeedsRestart => "Brain cannot tell whether this agent stopped, because its TUI \
                                    ended while starting it. Restart this computer to clear it."
                 .to_owned(),
@@ -3669,6 +5018,17 @@ impl Released {
             }
         }
     }
+}
+
+fn list(processes: &[(u32, String)]) -> String {
+    if processes.is_empty() {
+        return "a process".to_owned();
+    }
+    processes
+        .iter()
+        .map(|(pid, name)| format!("{name} ({pid})"))
+        .collect::<Vec<_>>()
+        .join(", ")
 }
 
 /// All of these look at processes and may wait for one to end, so never call
@@ -3721,7 +5081,7 @@ impl Home {
             ReleaseDecision::AskToStop if !confirm(&owner) => return Ok(Released::Declined),
             ReleaseDecision::Clear | ReleaseDecision::AskToStop => {}
         }
-        let mut record = Record::open_or_create(&self.path, &self.boot_id)?;
+        let mut record = Record::open(&self.path, &self.boot_id)?;
         let settled = judge.settle(&owner, Reach::StopIdentified, &mut |nonce, revision| {
             record.clear(nonce, revision)
         })?;
@@ -3743,7 +5103,7 @@ impl Home {
     /// is proven stopped. Returns what is left.
     pub fn clear_all(&self) -> Result<Vec<StuckSession>, RecordError> {
         if Record::open_read_only(&self.path, &self.boot_id)?.is_some() {
-            let mut record = Record::open_or_create(&self.path, &self.boot_id)?;
+            let mut record = Record::open(&self.path, &self.boot_id)?;
             sweep(&mut record, &self.judge(), Reach::StopIdentified, |_| true)?;
         }
         self.stuck()
@@ -3758,21 +5118,35 @@ fn in_use(owner: Owner) -> Released {
 }
 
 fn protected(why: Unproven, judge: &Judge<'_>, owner: &Owner) -> Released {
-    match (why, &owner.launch.agent) {
-        (Unproven::NoProcessRecorded, _) | (_, None) => Released::NeedsRestart,
-        (Unproven::ChildrenRemain, Some(agent)) => {
-            Released::ChildrenRemain(judge.probe.members(agent.pid))
-        }
-        (Unproven::Unreadable, Some(_)) => Released::Unreadable,
+    let Some(agent) = &owner.launch.agent else {
+        return Released::NeedsRestart;
+    };
+    let members = || judge.probe.members(agent.pid).unwrap_or_default();
+    match why {
+        Unproven::NoProcessRecorded => Released::NeedsRestart,
+        Unproven::ChildrenRemain => Released::ChildrenRemain(members()),
+        Unproven::Unidentified => Released::Unidentified(members()),
+        Unproven::Unreadable => Released::Unreadable,
     }
 }
 ```
 
-- [ ] **Step 4: See them pass.** Same commands. Expected: 6 and 5 passed. Then `runtest --lib ownership::`: 41 passed, 38 of them from this module.
+- [ ] **Step 4: See them pass.** Same command. Expected: 62 passed, three of them from before M3.
 
-- [ ] **Step 5: Document.** Decisions: H1. A manual release needs the same proof as automatic recovery, there is no force option, and a launch without a recorded process waits for a restart of the computer.
+- [ ] **Step 5: See each rule fail without its code.** Make each change alone, run the command, see exactly this failure, and undo it. A rule whose removal breaks no test is not tested.
 
-- [ ] **Step 6: Commit** with gate G. Version 0.124.7. Subject: `feat(ownership): recover, release and quit (v0.124.7)`.
+| Change | Fails |
+| --- | --- |
+| `open` creates a new file when the note names one that is missing | `a_used_record_is_never_replaced`, and four in `lost_record_tests` |
+| `open_with` does not compare the file number | `a_used_record_is_never_replaced`, `a_replaced_record_is_as_lost_as_a_deleted_one` |
+| `with_record` does not look again after the transaction | `a_loss_during_a_transaction_takes_the_answer_back` |
+| `agent_life` calls an equal start time `Running` | `an_agent_is_stopped_only_with_proof`, and three in `evidence_tests` |
+| `agent_life` calls an unreadable group `Stopped` | `an_agent_is_stopped_only_with_proof`, `missing_evidence_protects` |
+| `agent_life` calls a free guard lock `Stopped` | `an_agent_is_stopped_only_with_proof`, four in `evidence_tests`, `every_crash_point_keeps_what_it_cannot_prove`, `an_unknown_process_needs_a_restart_and_remaining_children_are_listed` |
+
+- [ ] **Step 6: Document.** Decisions: H1. A manual release needs the same proof as automatic recovery, there is no force option, and a launch without a recorded process, or a lost record, waits for a restart of the computer. An ID with the same start time identifies nothing.
+
+- [ ] **Step 7: Commit** with gate G. Version 0.124.8. Subject: `feat(ownership): recover, release and quit (v0.124.8)`.
 
 ## Phase B: Connecting it
 
@@ -3786,28 +5160,40 @@ help-me-pick: implement L3 (hours=2 cause=known material=familiar stakes=high ve
 
 **Provides:** `AgentController::with_ownership(Option<Ownership>)`, `LaunchRequest::with_session_role(SessionRole, impl Into<String>)`, `FrontendRegistration::accepts_session_id()`, `AgentError::{ConversationOpen,ConversationProtected,OwnershipUnavailable}`. A controller without an `Ownership` behaves as today, which is what most unit tests use.
 
-- [ ] **Step 1: Write the failing tests.** Append `mod ownership;` to `src/agent/controller/tests.rs` and create `src/agent/controller/tests/ownership.rs`:
+- [ ] **Step 1: Write the failing tests.** Append `mod ownership;` to `src/agent/controller/tests.rs`, then `plan_file` this one:
+
+**File `src/agent/controller/tests/ownership.rs`**
 
 ```rust
 //! The controller claims before it spawns and releases after a confirmed exit.
 
+use std::sync::{Arc, Mutex};
+
 use super::*;
+use crate::ownership::handle::Ownership;
 use crate::ownership::model::{LaunchState, SessionRole};
 use crate::ownership::schema::Record;
 use crate::ownership::test_support as owned;
 
 /// Starts a real child, so the recorded process is real.
+#[derive(Default)]
 struct ChildTransport {
     child: Option<owned::Agent>,
     refuse: bool,
+    /// What it was asked to start.
+    spec: Arc<Mutex<Option<LaunchSpec>>>,
 }
 
 fn child_transport(refuse: bool) -> Box<dyn AgentTransport> {
-    Box::new(ChildTransport { child: None, refuse })
+    Box::new(ChildTransport {
+        refuse,
+        ..ChildTransport::default()
+    })
 }
 
 impl AgentTransport for ChildTransport {
-    fn spawn(&mut self, _spec: &LaunchSpec) -> Result<(), AgentError> {
+    fn spawn(&mut self, spec: &LaunchSpec) -> Result<(), AgentError> {
+        *self.spec.lock().unwrap() = Some(spec.clone());
         if self.refuse {
             return Err(AgentError::Transport("spawn failed".to_owned()));
         }
@@ -3837,12 +5223,12 @@ impl AgentTransport for ChildTransport {
     }
 }
 
-fn owner(home: &tempfile::TempDir, workspace: &str) -> crate::ownership::handle::Ownership {
+fn owner(home: &tempfile::TempDir, workspace: &str) -> Ownership {
     owned::ownership(home.path(), workspace, true, std::process::id())
 }
 
 fn start(
-    ownership: &crate::ownership::handle::Ownership,
+    ownership: &Ownership,
     transport: Box<dyn AgentTransport>,
     role: SessionRole,
     plan: SessionPlan,
@@ -3860,7 +5246,7 @@ fn resume(id: &str) -> SessionPlan {
 }
 
 fn states(home: &tempfile::TempDir) -> Vec<(Option<String>, LaunchState)> {
-    let record = Record::open_or_create(home.path(), owned::BOOT).unwrap();
+    let record = Record::open(home.path(), owned::BOOT).unwrap();
     let owners = record.contents().unwrap().owners;
     owners
         .into_iter()
@@ -3874,12 +5260,31 @@ fn a_launch_is_recorded_with_its_process_and_released_after_its_exit() {
     let (mut controller, result) =
         start(&owner(&home, "brain"), child_transport(false), SessionRole::Additional, resume("a"));
     result.unwrap();
-    let record = Record::open_or_create(home.path(), owned::BOOT).unwrap();
+    let record = Record::open(home.path(), owned::BOOT).unwrap();
     let row = record.contents().unwrap().owners.remove(0).launch;
     assert_eq!((row.state, row.tab_title.as_str()), (LaunchState::Running, "Taxes"));
     assert_eq!(row.agent.unwrap().pid, controller.transport.child_pid().unwrap());
     controller.shutdown().unwrap();
     assert!(states(&home).is_empty());
+}
+
+#[test]
+fn the_transport_gets_the_guard_of_this_launch() {
+    let home = tempfile::tempdir().unwrap();
+    let mut computer = owned::computer(home.path());
+    computer.guard_program = Some("/somewhere/brain".into());
+    let tui = owned::tui("brain", true, std::process::id());
+    let mine = Ownership::register(computer, tui).unwrap();
+    let transport = ChildTransport::default();
+    let spec = Arc::clone(&transport.spec);
+    let (mut controller, result) =
+        start(&mine, Box::new(transport), SessionRole::Main, resume("a"));
+    result.unwrap();
+    let guard = spec.lock().unwrap().take().unwrap().guard.unwrap();
+    assert_eq!(guard.program, std::path::Path::new("/somewhere/brain"));
+    assert!(guard.lock.is_file(), "it exists before the agent does");
+    controller.shutdown().unwrap();
+    assert!(!guard.lock.exists());
 }
 
 #[test]
@@ -4141,15 +5546,19 @@ pub(super) fn keep_running(
 
 ```rust
         // 1. After `bundle.mark_spawning()`, before `write_grant`: from the next
-        // line on a process may exist, so this must be committed first.
-        if let Some(lease) = prepared.lease.as_mut()
-            && let Err(error) = lease.mark_spawning()
-        {
-            let _ = frontend.rollback_launch(&prepared.prepared_request);
-            if let Some(bundle) = prepared.bundle.take() {
-                let _ = bundle.cleanup_before_spawn();
+        // line on a process may exist, so this must be committed first. The agent
+        // then starts below its guard (Task 3).
+        if let Some(lease) = prepared.lease.as_mut() {
+            match lease.mark_spawning() {
+                Ok(guard) => prepared.spec.guard = guard,
+                Err(error) => {
+                    let _ = frontend.rollback_launch(&prepared.prepared_request);
+                    if let Some(bundle) = prepared.bundle.take() {
+                        let _ = bundle.cleanup_before_spawn();
+                    }
+                    return Err(error.into());
+                }
             }
-            return Err(error.into());
         }
 ```
 
@@ -4199,8 +5608,8 @@ A `PtyPane` whose `spawn` fails has already ended and reaped its own group, so b
         // After the bundle is confirmed and cleaned, before `self.shutdown = true`.
         if let Some(lease) = self.active_lease.as_mut() {
             match lease.confirm_exit() {
-                // Nobody can read a damaged record, so it cannot hold a tab open.
-                Ok(()) | Err(RecordError::Damaged(_)) => self.active_lease = None,
+                // Nobody can use a damaged or lost record, so it holds no tab open.
+                Ok(()) | Err(RecordError::Damaged(_) | RecordError::Lost) => self.active_lease = None,
                 Err(error) => return Err(error.into()),
             }
         }
@@ -4212,11 +5621,11 @@ A `PtyPane` whose `spawn` fails has already ended and reaped its own group, so b
             || (self.active_lease.is_some() && self.active_bundle.is_none())
 ```
 
-- [ ] **Step 8: See them pass.** Run the Step 2 command: 8 passed. Then `runtest --lib agent::` and `runtest --test agent_registry_boundary`: nothing else changed. If `controller/mod.rs` or `preparation.rs` grew past its budget, move the claim and release code to `controller/ownership.rs`, not the tests' expectations.
+- [ ] **Step 8: See them pass.** Run the Step 2 command: 9 passed. Then `runtest --lib agent::` and `runtest --test agent_registry_boundary`: nothing else changed. If `controller/mod.rs` or `preparation.rs` grew past its budget, move the claim and release code to `controller/ownership.rs`, not the tests' expectations.
 
-- [ ] **Step 9: Document.** Architecture: where the claim sits in a launch, and that the lease ends only with a confirmed exit. Adding a frontend: `accepts_session_id`, and that a new frontend must report its session ID through the start hook.
+- [ ] **Step 9: Document.** Architecture: where the claim sits in a launch, and that the lease ends only with a confirmed exit. The process ID that Brain records is the guard's, which leads the agent's group. Adding a frontend: `accepts_session_id`, and that a new frontend must report its session ID through the start hook.
 
-- [ ] **Step 10: Commit** with gate G. Version 0.124.8. Subject: `feat(agent): claim a conversation before its agent starts (v0.124.8)`.
+- [ ] **Step 10: Commit** with gate G. Version 0.124.9. Subject: `feat(agent): claim a conversation before its agent starts (v0.124.9)`.
 
 ### Task 7: The TUI registers itself and names its launches
 
@@ -4250,7 +5659,7 @@ pub(super) fn test_app_with_ownership(
 pub(super) fn owned_launches(
     temporary: &tempfile::TempDir,
 ) -> Vec<crate::ownership::model::LaunchRow> {
-    crate::ownership::schema::Record::open_or_create(
+    crate::ownership::schema::Record::open(
         &temporary.path().join("ownership-home"),
         crate::ownership::test_support::BOOT,
     )
@@ -4359,7 +5768,7 @@ mod tests {
         )
         .unwrap();
         let ownership = register_at(home.path(), "id-1", "brain", live.lock_name()).unwrap();
-        let record = crate::ownership::schema::Record::open_or_create(
+        let record = crate::ownership::schema::Record::open(
             home.path(),
             &crate::ownership::process::boot_id().unwrap(),
         )
@@ -4369,6 +5778,16 @@ mod tests {
         assert!(tui.process.started.is_some());
         assert_eq!(leave(&ownership), None);
         assert!(record.contents().unwrap().tuis.is_empty());
+    }
+
+    #[test]
+    fn a_tui_does_not_open_without_this_boots_record() {
+        let home = tempfile::tempdir().unwrap();
+        drop(register_at(home.path(), "id-1", "brain", "one.lock").unwrap());
+        std::fs::remove_dir_all(crate::ownership::schema::ownership_dir(home.path())).unwrap();
+        let refused = register_at(home.path(), "id-2", "family", "two.lock").unwrap_err();
+        assert!(refused.to_string().contains("until you restart this computer"), "{refused}");
+        assert!(!crate::ownership::schema::ownership_dir(home.path()).exists());
     }
 }
 ```
@@ -4445,6 +5864,7 @@ pub(super) fn leave(ownership: &Ownership) -> Option<String> {
 
   - `builder.rs`: after `register_live_tui_and_handoff_guard` and before `start_server_lease`, `let ownership = timed_stage("register_ownership", || self.register_ownership(&live))?;`, which records the new `AcquisitionStage::Ownership` between `WorkspaceSingleton` and `ServerLease`. Keep a clone for `AppInit { ownership: Some(ownership), .. }`. `TuiRuntime` gets `ownership: Option<Ownership>`; `for_test` takes it from `app.context.ownership()`.
   - `shutdown.rs`: a new `ShutdownStage::LeaveOwnership` directly after `ReleaseSessionLocks`. In `mod.rs` it runs `if let Some(text) = self.ownership.as_ref().and_then(ownership::leave) { settlement_errors.push(text) }`. Task 13 moves it into the final order. Update the order tests in `shutdown.rs`.
+  - A lost or damaged record is an error of `register`, so the TUI does not open and prints that error's own text. It holds no session, so nothing else has to be undone.
   - `AppInit`, `AppContextInit` and `AppContext` get `ownership: Option<Ownership>`. `AppContext::ownership()` returns a clone, `replacing_config` keeps it, and `#[cfg(test)] with_ownership_for_test(&self, ownership) -> Self` replaces it. The architecture guard pins the fields of `AppContext`, so add `"ownership"` to `CONTEXT_FIELDS` in `tests/tui_state_aggregates_architecture/support/constants.rs`.
   - `controller_for_transport` and the controller in `recovery_launch.rs` end with `.with_ownership(self.context.ownership())`.
 
@@ -4499,9 +5919,9 @@ If a reopened Main fails before its agent starts, its claim is given back while 
 
 - [ ] **Step 8: See them pass.** Run the Step 2 commands, then `runtest --lib tui::` and `runtest --test tui_construction_boundary --test module_structure --test tui_state_aggregates_architecture`. Expected: all pass. Any test that builds an `App` without the fixture gets `ownership: None`.
 
-- [ ] **Step 9: Document.** Architecture: startup and shutdown order with the new stage. Features: a conversation that is open in another workspace is refused, with the message above.
+- [ ] **Step 9: Document.** Architecture: startup and shutdown order with the new stage. Features: a conversation that is open in another workspace is refused, with the message above, and a TUI does not open while the record of this boot is lost or damaged.
 
-- [ ] **Step 10: Commit** with gate G. Version 0.124.9. Subject: `feat(tui): record every TUI and launch (v0.124.9)`.
+- [ ] **Step 10: Commit** with gate G. Version 0.124.10. Subject: `feat(tui): record every TUI and launch (v0.124.10)`.
 
 ### Task 8: The hooks claim, bind and refuse
 
@@ -4511,7 +5931,7 @@ help-me-pick: implement L3 (hours=2 cause=known material=familiar stakes=high ve
 - Create: `tests/fixtures/ownership/test_hooks.py`, `tests/ownership_hooks.rs`, `tests/support/ownership_grant.rs`
 - Modify: `scripts/agent_session_start_hook.py`, `scripts/agent_session_stop_hook.py`, `scripts/receiver_observation_bridge.py`, `scripts/pi_brain_extension.ts`, `src/agent/controller/bundle/grant.rs`, `src/agent/controller/preparation.rs`, `src/startup_migration/prompt_free/recognized_digests.rs`, `src/ownership/test_support.rs`, the test grants listed in Step 6, `docs/integrations.md`, `docs/data-model.md`, `docs/adding-an-agent-frontend.md`
 
-**Provides:** launch grant 2 with `tui_id` and `ownership_db`; `binding-refused.json` in the launch's lifecycle directory: `{"launch_nonce", "session_id", "reason": "conflict" | "unavailable"}`.
+**Provides:** launch grant 2 with `tui_id`, `ownership_db` and `ownership_id`; `binding-refused.json` in the launch's lifecycle directory: `{"launch_nonce", "session_id", "reason": "conflict" | "unavailable"}`.
 
 The order inside the start hook is the point of this task:
 
@@ -4521,6 +5941,10 @@ The order inside the start hook is the point of this task:
 4. Write the receipt, then record the new ID as current and let go of the previous one.
 
 A crash after any step leaves an extra claim on the same launch and never a conversation without its claim.
+
+**A hook uses no record but its own.** `ownership_id` in the grant names it. A hook checks the open file and the path against that identity before it claims and again after its commit. Without its record it answers `unavailable`, with one exception: the conversation this launch was already bound to, which `binding-receipt.json` in its private directory names together with its nonce. So a running agent continues after a loss, and no hook can claim anything new.
+
+The hooks commit the ownership record with `execute("COMMIT")`, not `.commit()`. Three existing crash tests in `hook_integration` stop a hook at its first `.commit()`, and that must stay the one of `state.db`.
 
 - [ ] **Step 1: Write the failing tests.** `plan_file tests/fixtures/ownership/test_hooks.py`:
 
@@ -4543,7 +5967,10 @@ import unittest
 
 REPO = pathlib.Path(__file__).resolve().parents[3]
 CREATE = re.search(r'const CREATE: &str = "(.*?)";', (REPO / "src/ownership/schema.rs").read_text(), re.S).group(1)
-SHARED = ("_open_ownership", "_claim_native", "_bind_native", "_drop_new_claim", "_write_refusal")
+SHARED = (
+  "_is_the_record", "_without_record", "_open_ownership", "_claim_native", "_bind_native", "_drop_new_claim",
+  "_write_refusal",
+)
 FRONTENDS = ("claude", "codex", "pi")
 
 
@@ -4562,6 +5989,7 @@ class Launch:
     os.close(os.open(self.record_path, os.O_CREAT | os.O_WRONLY, 0o600))
     self.record = sqlite3.connect(self.record_path, isolation_level=None)
     self.record.executescript(CREATE)
+    self.record.execute("INSERT INTO meta VALUES ('record-1')")
     for tui, nonce in (("t1", "n1"), ("t2", "n2")):
       self.record.execute("INSERT INTO tuis VALUES (?, 'w', 'brain', '0', 99, 'x', 'l', 1)", (tui,))
       self.record.execute(
@@ -4582,6 +6010,7 @@ class Launch:
       "schema_version": 2, "launch_nonce": "n1", "generation": 1, "role": role, "workspace_id": "w", "actor_id": "a",
       "channel": "interactive", "frontend": frontend, "owner_lock_id": f"{owner.st_dev}:{owner.st_ino}",
       "tui_id": "t1", "ownership_db": self.record_path,
+      "ownership_id": f"record-1:{os.stat(self.record_path).st_ino}",
     }
     if role == "manual":
       self.lock_session("old", "i1", 77)
@@ -4725,12 +6154,51 @@ class Hooks(unittest.TestCase):
       launch.start("s1")
       self.assertEqual((launch.refusal["reason"], launch.ready), ("conflict", False))
 
-  def test_a_missing_record_refuses(self):
+  def lose(self, launch, how):
+    path = launch.record_path
+    if how == "deleted":
+      os.unlink(path)
+    elif how == "copied":
+      # Valid, and the same rows. Only its file number tells.
+      shutil.copy2(path, path + ".copy")
+      os.replace(path + ".copy", path)
+    elif how == "another":
+      launch.record.execute("UPDATE meta SET record_id = 'record-2'")
+
+  def test_a_lost_record_refuses_a_switch_and_lets_the_running_conversation_go_on(self):
+    for how in ("deleted", "copied", "another"):
+      for role in ("manual", "skill"):
+        with self.subTest(how=how, role=role):
+          launch = self.launch(role=role)
+          launch.start("old")
+          self.lose(launch, how)
+          before = os.path.exists(launch.record_path) and pathlib.Path(launch.record_path).read_bytes()
+          launch.start("old")
+          launch.stop("old")
+          self.assertIsNone(launch.refusal)
+          self.assertEqual(launch.answered, role == "manual")
+          launch.start("new")
+          self.assertEqual(launch.refusal["reason"], "unavailable")
+          self.assertEqual(launch.saved if role == "manual" else None, ("old", ["old"]) if role == "manual" else None)
+          launch.stop("new")
+          self.assertEqual(launch.refusal["session_id"], "new")
+          after = os.path.exists(launch.record_path) and pathlib.Path(launch.record_path).read_bytes()
+          self.assertEqual(after, before)
+
+  def test_a_record_that_was_never_there_starts_nothing(self):
+    launch = self.launch(role="skill")
+    os.unlink(launch.record_path)
+    launch.start("s1")
+    self.assertEqual((launch.refusal["reason"], launch.ready), ("unavailable", False))
+
+  def test_a_conversation_from_before_a_loss_belongs_to_its_own_launch_only(self):
     launch = self.launch()
     launch.start("old")
-    os.rename(launch.record_path, launch.record_path + ".gone")
-    launch.start("new")
-    self.assertEqual((launch.refusal["reason"], launch.saved), ("unavailable", ("old", ["old"])))
+    os.unlink(launch.record_path)
+    receipt = pathlib.Path(launch.lifecycle, "binding-receipt.json")
+    receipt.write_text(json.dumps({"session_id": "old", "launch_nonce": "n2"}))
+    launch.stop("old")
+    self.assertEqual((launch.refusal["reason"], launch.answered), ("unavailable", False))
 
   def test_events_of_a_stopping_or_older_launch_change_nothing(self):
     launch = self.launch()
@@ -4792,7 +6260,7 @@ fn the_agent_hooks_claim_bind_and_refuse() {
 }
 ```
 
-- [ ] **Step 2: See them fail.** Run `runtest --test ownership_hooks`. Expected: `Ran 11 tests`, then `FAILED`. The old hooks accept only grant 1 and claim nothing.
+- [ ] **Step 2: See them fail.** Run `runtest --test ownership_hooks`. Expected: `Ran 13 tests`, then `FAILED`. The old hooks accept only grant 1 and claim nothing.
 
 - [ ] **Step 3: Change the hooks.** Write the patch and apply it:
 
@@ -4804,17 +6272,19 @@ git apply --check "$evidence/hooks-m3.diff" && git apply "$evidence/hooks-m3.dif
 **File `hooks-m3.diff`**
 
 ```diff
+diff --git a/scripts/agent_session_start_hook.py b/scripts/agent_session_start_hook.py
+index 711dc57..9853782 100644
 --- a/scripts/agent_session_start_hook.py
 +++ b/scripts/agent_session_start_hook.py
-@@ -13,6 +13,7 @@
+@@ -13,6 +13,7 @@ import sqlite3
  import stat
  import sys
  import time
 +import urllib.parse
-
-
-
-@@ -121,7 +122,7 @@
+ 
+ 
+ 
+@@ -121,7 +122,7 @@ def _load_verified_grant(launch: dict[str, str | None], instance: str | None, pi
    except OSError:
      return False, None
    g = _read_private_json(os.path.join(lifecycle_dir, "grant.json"), 16384)
@@ -4823,10 +6293,27 @@ git apply --check "$evidence/hooks-m3.diff" && git apply "$evidence/hooks-m3.dif
      return False, None
    gen, role, ch = g.get("generation"), g.get("role"), launch.get("BRAIN_CHANNEL")
    if not isinstance(gen, int) or isinstance(gen, bool) or gen < 1 or role not in ("manual", "skill", "receiver"):
-@@ -219,8 +220,117 @@
-     return True
-   _hook_log("session-start", "ready-marker-error")
+@@ -221,6 +222,136 @@ def _write_ready_marker(kind: str) -> bool:
    return False
+ 
+ 
++def _is_the_record(grant: dict, conn: sqlite3.Connection) -> bool:
++  """Whether conn and the path still name the record this launch was started with."""
++  try:
++    record_id = conn.execute("SELECT record_id FROM meta").fetchone()[0]
++    return grant.get("ownership_id") == f"{record_id}:{os.lstat(grant['ownership_db']).st_ino}"
++  except (OSError, TypeError, sqlite3.Error):
++    return False
++
++
++def _without_record(grant: dict, session_id: str) -> str:
++  """The record is lost or cannot be used, so nobody can claim anything new.
++
++  The conversation this launch already runs is still its own.
++  """
++  receipt = _read_private_json(os.path.join(os.environ.get("BRAIN_LIFECYCLE_DIR", ""), "binding-receipt.json"), 8192)
++  bound = {"session_id": session_id, "launch_nonce": grant["launch_nonce"]}
++  return "held" if receipt == bound else "unavailable"
 +
 +
 +def _open_ownership(grant: dict) -> sqlite3.Connection | None:
@@ -4842,7 +6329,7 @@ git apply --check "$evidence/hooks-m3.diff" && git apply "$evidence/hooks-m3.dif
 +  try:
 +    conn.execute("PRAGMA synchronous = OFF")
 +    conn.execute("PRAGMA foreign_keys = ON")
-+    if conn.execute("PRAGMA user_version").fetchone()[0] == 1:
++    if conn.execute("PRAGMA user_version").fetchone()[0] == 1 and _is_the_record(grant, conn):
 +      return conn
 +  except sqlite3.Error:
 +    pass
@@ -4854,7 +6341,7 @@ git apply --check "$evidence/hooks-m3.diff" && git apply "$evidence/hooks-m3.dif
 +  """Claim session_id for this launch: "new", "held", "conflict" or "unavailable"."""
 +  conn = _open_ownership(grant)
 +  if conn is None:
-+    return "unavailable"
++    return _without_record(grant, session_id)
 +  frontend, nonce = grant["frontend"], grant["launch_nonce"]
 +  try:
 +    conn.execute("BEGIN IMMEDIATE")
@@ -4863,7 +6350,7 @@ git apply --check "$evidence/hooks-m3.diff" && git apply "$evidence/hooks-m3.dif
 +      (nonce, grant.get("tui_id"), frontend),
 +    ).fetchone()
 +    if launch is None or launch[0] not in ("spawning", "running"):
-+      conn.rollback()
++      conn.execute("ROLLBACK")
 +      return "unavailable"
 +    added = conn.execute(
 +      "INSERT INTO claims (frontend, native_id, launch_nonce, claimed_at) VALUES (?, ?, ?, ?) "
@@ -4873,16 +6360,18 @@ git apply --check "$evidence/hooks-m3.diff" && git apply "$evidence/hooks-m3.dif
 +    owner = conn.execute(
 +      "SELECT launch_nonce FROM claims WHERE frontend = ? AND native_id = ?", (frontend, session_id)
 +    ).fetchone()
-+    conn.commit()
++    conn.execute("COMMIT")
++    if not _is_the_record(grant, conn):
++      return _without_record(grant, session_id)
 +    if owner is None or owner[0] != nonce:
 +      return "conflict"
 +    return "new" if added else "held"
 +  except sqlite3.Error:
-+    return "unavailable"
++    return _without_record(grant, session_id)
 +  finally:
 +    conn.close()
-
-
++
++
 +def _bind_native(grant: dict, session_id: str, previous: str | None) -> None:
 +  """After state.db committed: record session_id as current and free the previous one."""
 +  conn = _open_ownership(grant)
@@ -4906,7 +6395,7 @@ git apply --check "$evidence/hooks-m3.diff" && git apply "$evidence/hooks-m3.dif
 +        "UPDATE launches SET native_id = ?, revision = revision + 1, updated_at = ? WHERE launch_nonce = ?",
 +        (session_id, int(time.time()), nonce),
 +      )
-+    conn.commit()
++    conn.execute("COMMIT")
 +  except sqlite3.Error:
 +    pass
 +  finally:
@@ -4940,8 +6429,8 @@ git apply --check "$evidence/hooks-m3.diff" && git apply "$evidence/hooks-m3.dif
 +
  def _has_manual_sessions_table(conn: sqlite3.Connection) -> bool:
    return conn.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='manual_sessions'").fetchone() is not None
-
-@@ -334,12 +444,18 @@
+ 
+@@ -334,12 +465,21 @@ def main() -> None:
          _hook_log("session-start", "grant-lock-invalid")
          return
        fcntl.flock(lock_fd, fcntl.LOCK_EX)
@@ -4960,24 +6449,27 @@ git apply --check "$evidence/hooks-m3.diff" && git apply "$evidence/hooks-m3.dif
 +        _write_refusal(lifecycle_dir, grant["launch_nonce"], session_id, claim)
 +      elif _write_ready_marker(launch["BRAIN_AGENT_KIND"]):
 +        _bind_native(grant, session_id, None)
++        _atomic_write_private_json(
++          lifecycle_dir, "binding-receipt.json", {"session_id": session_id, "launch_nonce": grant["launch_nonce"]}
++        )
 +        _unlink_quiet(os.path.join(lifecycle_dir, "binding-refused.json"))
 +        _hook_log("session-start", "skill-ready")
      finally:
        try:
          fcntl.flock(lock_fd, fcntl.LOCK_UN)
-@@ -352,6 +468,8 @@
+@@ -352,6 +492,8 @@ def main() -> None:
    lifecycle_dir = os.environ.get("BRAIN_LIFECYCLE_DIR") or ""
    pending_path = os.path.join(lifecycle_dir, "binding-receipt.pending.json") if lifecycle_dir else ""
    wrote_pending = False
 +  claim: str | None = None
 +  db_committed = False
-
+ 
    try:
      conn = sqlite3.connect(db_path, timeout=5, isolation_level=None)
-@@ -449,6 +567,14 @@
+@@ -449,6 +591,14 @@ def main() -> None:
        else:
          prior_owned_session = session_id if exact else lineage[0]
-
+ 
 +    # The machine-wide owner comes first. Lock order: state.db, then ownership.
 +    claim = _claim_native(grant, session_id)
 +    if claim not in ("new", "held"):
@@ -4989,7 +6481,7 @@ git apply --check "$evidence/hooks-m3.diff" && git apply "$evidence/hooks-m3.dif
      # Reject any occupied target row (including same-instance / different-PID).
      target_existed = False
      target_prior_row = None
-@@ -462,6 +588,7 @@
+@@ -462,6 +612,7 @@ def main() -> None:
        if target is not None:
          if target[1] is not None:
            _hook_log("session-start", "target-conflict")
@@ -4997,7 +6489,7 @@ git apply --check "$evidence/hooks-m3.diff" && git apply "$evidence/hooks-m3.dif
            conn.rollback()
            return
          target_existed, target_prior_row = True, target
-@@ -517,6 +644,7 @@
+@@ -517,6 +668,7 @@ def main() -> None:
          (instance, *scope, prior_owned_session, pid),
        )
      conn.commit()
@@ -5005,17 +6497,17 @@ git apply --check "$evidence/hooks-m3.diff" && git apply "$evidence/hooks-m3.dif
    except Exception as error:
      _hook_log("session-start", f"error-{type(error).__name__}")
      if wrote_pending:
-@@ -528,6 +656,9 @@
+@@ -528,6 +680,9 @@ def main() -> None:
        pass
      conn.close()
      return
 +  finally:
 +    if claim == "new" and not db_committed:
 +      _drop_new_claim(grant, session_id)
-
+ 
    # Transaction 2: Renew BEGIN IMMEDIATE + grant + DB authority before publishing.
    try:
-@@ -593,10 +724,14 @@
+@@ -593,10 +748,14 @@ def main() -> None:
                rolled_back = True
          if not rolled_back:
            conn.rollback()
@@ -5030,23 +6522,23 @@ git apply --check "$evidence/hooks-m3.diff" && git apply "$evidence/hooks-m3.dif
      if not _write_ready_marker(launch["BRAIN_AGENT_KIND"]):
        conn.commit()
        return
+diff --git a/scripts/agent_session_stop_hook.py b/scripts/agent_session_stop_hook.py
+index cd21529..069964e 100644
 --- a/scripts/agent_session_stop_hook.py
 +++ b/scripts/agent_session_stop_hook.py
-@@ -10,6 +10,8 @@
+@@ -10,6 +10,8 @@ import stat
  import subprocess
  import sys
  import tempfile
 +import time
 +import urllib.parse
-
-
-
-@@ -279,8 +281,217 @@
-   except Exception:
-     return None
+ 
+ 
+ 
+@@ -281,6 +283,236 @@ def _read_private_json(path: str, max_bytes: int) -> dict | None:
    return parsed if isinstance(parsed, dict) else None
-+
-+
+ 
+ 
 +def _private_reg_ok(st: os.stat_result) -> bool:
 +  return (
 +    stat.S_ISREG(st.st_mode)
@@ -5113,6 +6605,25 @@ git apply --check "$evidence/hooks-m3.diff" && git apply "$evidence/hooks-m3.dif
 +  return _atomic_write_private_bytes(lifecycle_dir, filename, json.dumps(payload).encode("utf-8"))
 +
 +
++def _is_the_record(grant: dict, conn: sqlite3.Connection) -> bool:
++  """Whether conn and the path still name the record this launch was started with."""
++  try:
++    record_id = conn.execute("SELECT record_id FROM meta").fetchone()[0]
++    return grant.get("ownership_id") == f"{record_id}:{os.lstat(grant['ownership_db']).st_ino}"
++  except (OSError, TypeError, sqlite3.Error):
++    return False
++
++
++def _without_record(grant: dict, session_id: str) -> str:
++  """The record is lost or cannot be used, so nobody can claim anything new.
++
++  The conversation this launch already runs is still its own.
++  """
++  receipt = _read_private_json(os.path.join(os.environ.get("BRAIN_LIFECYCLE_DIR", ""), "binding-receipt.json"), 8192)
++  bound = {"session_id": session_id, "launch_nonce": grant["launch_nonce"]}
++  return "held" if receipt == bound else "unavailable"
++
++
 +def _open_ownership(grant: dict) -> sqlite3.Connection | None:
 +  path = grant.get("ownership_db")
 +  if not isinstance(path, str) or not os.path.isabs(path):
@@ -5126,7 +6637,7 @@ git apply --check "$evidence/hooks-m3.diff" && git apply "$evidence/hooks-m3.dif
 +  try:
 +    conn.execute("PRAGMA synchronous = OFF")
 +    conn.execute("PRAGMA foreign_keys = ON")
-+    if conn.execute("PRAGMA user_version").fetchone()[0] == 1:
++    if conn.execute("PRAGMA user_version").fetchone()[0] == 1 and _is_the_record(grant, conn):
 +      return conn
 +  except sqlite3.Error:
 +    pass
@@ -5138,7 +6649,7 @@ git apply --check "$evidence/hooks-m3.diff" && git apply "$evidence/hooks-m3.dif
 +  """Claim session_id for this launch: "new", "held", "conflict" or "unavailable"."""
 +  conn = _open_ownership(grant)
 +  if conn is None:
-+    return "unavailable"
++    return _without_record(grant, session_id)
 +  frontend, nonce = grant["frontend"], grant["launch_nonce"]
 +  try:
 +    conn.execute("BEGIN IMMEDIATE")
@@ -5147,7 +6658,7 @@ git apply --check "$evidence/hooks-m3.diff" && git apply "$evidence/hooks-m3.dif
 +      (nonce, grant.get("tui_id"), frontend),
 +    ).fetchone()
 +    if launch is None or launch[0] not in ("spawning", "running"):
-+      conn.rollback()
++      conn.execute("ROLLBACK")
 +      return "unavailable"
 +    added = conn.execute(
 +      "INSERT INTO claims (frontend, native_id, launch_nonce, claimed_at) VALUES (?, ?, ?, ?) "
@@ -5157,12 +6668,14 @@ git apply --check "$evidence/hooks-m3.diff" && git apply "$evidence/hooks-m3.dif
 +    owner = conn.execute(
 +      "SELECT launch_nonce FROM claims WHERE frontend = ? AND native_id = ?", (frontend, session_id)
 +    ).fetchone()
-+    conn.commit()
++    conn.execute("COMMIT")
++    if not _is_the_record(grant, conn):
++      return _without_record(grant, session_id)
 +    if owner is None or owner[0] != nonce:
 +      return "conflict"
 +    return "new" if added else "held"
 +  except sqlite3.Error:
-+    return "unavailable"
++    return _without_record(grant, session_id)
 +  finally:
 +    conn.close()
 +
@@ -5190,7 +6703,7 @@ git apply --check "$evidence/hooks-m3.diff" && git apply "$evidence/hooks-m3.dif
 +        "UPDATE launches SET native_id = ?, revision = revision + 1, updated_at = ? WHERE launch_nonce = ?",
 +        (session_id, int(time.time()), nonce),
 +      )
-+    conn.commit()
++    conn.execute("COMMIT")
 +  except sqlite3.Error:
 +    pass
 +  finally:
@@ -5211,8 +6724,8 @@ git apply --check "$evidence/hooks-m3.diff" && git apply "$evidence/hooks-m3.dif
 +    pass
 +  finally:
 +    conn.close()
-
-
++
++
 +def _write_refusal(lifecycle_dir: str, nonce: str, session_id: str, reason: str) -> None:
 +  """Tell the TUI that this launch may not have session_id. The TUI checks it itself."""
 +  _atomic_write_private_json(
@@ -5259,7 +6772,7 @@ git apply --check "$evidence/hooks-m3.diff" && git apply "$evidence/hooks-m3.dif
  def _read_binding_receipt(lifecycle_dir: str, expected_nonce: str) -> str | None:
    receipt = _read_private_json(os.path.join(lifecycle_dir, "binding-receipt.json"), 8192)
    if receipt and receipt.get("launch_nonce") == expected_nonce:
-@@ -393,7 +604,7 @@
+@@ -393,7 +625,7 @@ def _grant_is_current(
    except OSError:
      return False
    grant = _read_private_json(os.path.join(lifecycle_dir, "grant.json"), 16384)
@@ -5268,7 +6781,7 @@ git apply --check "$evidence/hooks-m3.diff" && git apply "$evidence/hooks-m3.dif
      return False
    generation = grant.get("generation")
    if not isinstance(generation, int) or isinstance(generation, bool) or generation < 1:
-@@ -442,6 +653,8 @@
+@@ -442,6 +674,8 @@ def main() -> None:
    )
    launch = {name: os.environ.get(name) for name in required}
    if not all(launch.values()):
@@ -5277,7 +6790,7 @@ git apply --check "$evidence/hooks-m3.diff" && git apply "$evidence/hooks-m3.dif
      _hook_log("session-stop", "missing-env")
      return
    conn = None
-@@ -459,6 +672,9 @@
+@@ -459,6 +693,9 @@ def main() -> None:
      session_id = payload.get("session_id")
      if not session_id and launch["BRAIN_AGENT_KIND"] == "codex":
        session_id = payload.get("thread_id")
@@ -5287,20 +6800,11 @@ git apply --check "$evidence/hooks-m3.diff" && git apply "$evidence/hooks-m3.dif
      response_id = os.environ.get("BRAIN_RESPONSE_ID") or session_id
      message = resolve_final_message(payload, launch["BRAIN_AGENT_KIND"])
      if not session_id or not response_id or not message:
---- a/scripts/receiver_observation_bridge.py
-+++ b/scripts/receiver_observation_bridge.py
-@@ -184,7 +184,7 @@
-   except OSError:
-     return False
-   grant = _read_private_json(os.path.join(lifecycle_dir, "grant.json"), 16384)
--  if not grant or grant.get("schema_version") != 1 or grant.get("launch_nonce") != nonce:
-+  if not grant or grant.get("schema_version") != 2 or grant.get("launch_nonce") != nonce:
-     return False
-   generation = grant.get("generation")
-   if not isinstance(generation, int) or isinstance(generation, bool) or generation < 1:
+diff --git a/scripts/pi_brain_extension.ts b/scripts/pi_brain_extension.ts
+index 5de9ce3..870232b 100644
 --- a/scripts/pi_brain_extension.ts
 +++ b/scripts/pi_brain_extension.ts
-@@ -120,7 +120,7 @@
+@@ -120,7 +120,7 @@ const grantIsCurrent = (dir) => {
        fs.closeSync(fd);
      }
      const grant = JSON.parse(raw);
@@ -5309,32 +6813,74 @@ git apply --check "$evidence/hooks-m3.diff" && git apply "$evidence/hooks-m3.dif
      if (!Number.isInteger(grant.generation) || grant.generation < 1) return false;
      const role = grant.role;
      const channel = process.env.BRAIN_CHANNEL;
+diff --git a/scripts/receiver_observation_bridge.py b/scripts/receiver_observation_bridge.py
+index cb11c17..dd207e9 100644
+--- a/scripts/receiver_observation_bridge.py
++++ b/scripts/receiver_observation_bridge.py
+@@ -184,7 +184,7 @@ def _grant_is_current(
+   except OSError:
+     return False
+   grant = _read_private_json(os.path.join(lifecycle_dir, "grant.json"), 16384)
+-  if not grant or grant.get("schema_version") != 1 or grant.get("launch_nonce") != nonce:
++  if not grant or grant.get("schema_version") != 2 or grant.get("launch_nonce") != nonce:
+     return False
+   generation = grant.get("generation")
+   if not isinstance(generation, int) or isinstance(generation, bool) or generation < 1:
 ```
 
-`_open_ownership`, `_claim_native`, `_bind_native`, `_drop_new_claim` and `_write_refusal` are identical in both hooks, because each installed hook is one file. A test holds them together.
+`_is_the_record`, `_without_record`, `_open_ownership`, `_claim_native`, `_bind_native`, `_drop_new_claim` and `_write_refusal` are identical in both hooks, because each installed hook is one file. A test holds them together.
 
-- [ ] **Step 4: See them pass.** Run the Step 2 command. Expected: `Ran 11 tests`, `OK`.
+- [ ] **Step 4: See them pass.** Run the Step 2 command. Expected: `Ran 13 tests`, `OK`.
 
 - [ ] **Step 5: Write grant 2.** In `src/agent/controller/bundle/grant.rs` set `GRANT_SCHEMA_VERSION` to `2`, and add to `LaunchGrant` (`None` in `new`):
 
 ```rust
-    /// Which TUI launched this, and where its ownership record is.
+    /// Which TUI launched this, and which file its ownership record is.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub(crate) tui_id: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub(crate) ownership_db: Option<PathBuf>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(crate) ownership_id: Option<String>,
 ```
 
 ```rust
     #[must_use]
-    pub(crate) fn with_ownership(mut self, ownership: Option<&crate::ownership::handle::Ownership>) -> Self {
+    pub(crate) fn with_ownership(mut self, ownership: Option<&Ownership>) -> Self {
+        let file = ownership.map(Ownership::record_file);
         self.tui_id = ownership.map(|found| found.tui_id().to_string());
-        self.ownership_db = ownership.map(crate::ownership::handle::Ownership::record_path);
+        self.ownership_db = file.map(|file| file.path.clone());
+        self.ownership_id = file.map(|file| file.identity.clone());
         self
     }
 ```
 
-In `Preparation::begin` end the grant with `.with_response_id(response_id).with_ownership(ownership)`. Extend the first test of `src/agent/controller/tests/ownership.rs` (Task 6) with the check that a grant written by a launch with an `Ownership` holds `schema_version` 2, the TUI's ID and the record's path. Read it at spawn time inside `ChildTransport::spawn`, from the `BRAIN_LIFECYCLE_DIR` of the `LaunchSpec`.
+In `Preparation::begin` end the grant with `.with_response_id(response_id).with_ownership(ownership)`. Write this test first, in `src/agent/controller/tests/ownership.rs`:
+
+```rust
+#[test]
+fn the_hooks_learn_which_record_this_launch_is_in() {
+    let home = tempfile::tempdir().unwrap();
+    let mine = owner(&home, "brain");
+    let transport = ChildTransport::default();
+    let spec = Arc::clone(&transport.spec);
+    let (_controller, result) =
+        start(&mine, Box::new(transport), SessionRole::Main, resume("a"));
+    result.unwrap();
+    let environment = spec.lock().unwrap().take().unwrap().environment;
+    let lifecycle = environment
+        .iter()
+        .find_map(|(name, value)| (name == "BRAIN_LIFECYCLE_DIR").then_some(value))
+        .unwrap();
+    let grant = std::fs::read(std::path::Path::new(lifecycle).join("grant.json")).unwrap();
+    let grant: serde_json::Value = serde_json::from_slice(&grant).unwrap();
+    let record = mine.record_file();
+    assert_eq!(grant["schema_version"], 2);
+    assert_eq!(grant["tui_id"], mine.tui_id().to_string());
+    assert_eq!(grant["ownership_db"], record.path.display().to_string());
+    assert_eq!(grant["ownership_id"], record.identity);
+}
+```
 
 - [ ] **Step 6: Move the hand-written test grants to schema 2.** Create `tests/support/ownership_grant.rs`:
 
@@ -5343,16 +6889,16 @@ In `Preparation::begin` end the grant with `.with_response_id(response_id).with_
 ```rust
 /// Give a hand-written test grant what a real launch has: grant schema 2 and a
 /// row in an ownership record beside the bundle.
-fn own_grant(lifecycle: &std::path::Path, grant: &mut serde_json::Value) {
+pub(crate) fn own_grant(lifecycle: &std::path::Path, grant: &mut serde_json::Value) {
     use std::os::unix::fs::PermissionsExt as _;
 
     let home = lifecycle.parent().unwrap().join("ownership-home");
     std::fs::create_dir_all(&home).unwrap();
     std::fs::set_permissions(&home, std::fs::Permissions::from_mode(0o700)).unwrap();
-    let record = Record::open_or_create(&home, "test-boot").unwrap();
-    let path = record.path().to_path_buf();
+    let record = Record::open(&home, "test-boot").unwrap();
+    let file = record.file.clone();
     drop(record);
-    let connection = rusqlite::Connection::open(&path).unwrap();
+    let connection = rusqlite::Connection::open(&file.path).unwrap();
     connection
         .execute(
             "INSERT OR IGNORE INTO tuis VALUES ('test-tui', 'w', 'test', '0', 4242, NULL, 'lock', 1)",
@@ -5368,32 +6914,35 @@ fn own_grant(lifecycle: &std::path::Path, grant: &mut serde_json::Value) {
         .unwrap();
     grant["schema_version"] = 2.into();
     grant["tui_id"] = "test-tui".into();
-    grant["ownership_db"] = path.display().to_string().into();
+    grant["ownership_db"] = file.path.display().to_string().into();
+    grant["ownership_id"] = file.identity.into();
 }
 ```
 
-Integration tests take it with
+Integration tests take it with this block, and call `owned::own_grant(&lifecycle, &mut grant)`. From a subdirectory the path is `../support/…`.
 
 ```rust
 mod owned {
     use brain::ownership::schema::Record;
     include!("support/ownership_grant.rs");
-    pub(super) use own_grant as own;
 }
 ```
 
-(`../support/…` from a subdirectory), and `src/ownership/test_support.rs` with `include!("../../tests/support/ownership_grant.rs");`, where the function becomes `pub(crate)` through a one-line wrapper. Call it once per grant, right before the grant is written:
+`src/ownership/test_support.rs` gets `include!("../../tests/support/ownership_grant.rs");` below its imports, for the two test grants inside the crate: `crate::ownership::test_support::own_grant(…)`. Call it once per grant, right before the grant is written:
 
 | File | Where |
 | --- | --- |
 | `tests/hook_integration.rs` | `attach_live_test_grant` |
-| `tests/hook_integration/grant.rs` | inside `write_grant`, on a copy of its argument |
-| `tests/hook_integration/start_transaction.rs` | `GrantFixture::write_grant` |
+| `tests/hook_integration/grant.rs` | inside `write_grant`, on a copy of its argument, as `super::owned::own_grant` |
+| `tests/hook_integration/start_transaction.rs` | `GrantFixture::write_grant`, as `super::owned::own_grant` |
 | `tests/stop_hook_actor.rs` | `attach_live_test_grant` |
 | `tests/receiver_observation_privacy.rs` | the grant near line 272 |
+| `tests/receiver_observation_privacy/harness.rs` | its own grant, as `super::owned::own_grant` |
+| `tests/agent_characterization.rs` | its own grant |
 | `tests/receiver_observation_bridge/fixture_support.rs` | `attach_live_receiver_grant` |
 | `tests/pi_extension.rs` | the grant near line 175 |
 | `src/tui/app_brain/tests/receiver_durable_producer_support.rs` | the grant near line 145 |
+| `src/command/server/receiver/hooks/tests_support.rs` | its own grant |
 
 A test that expects a wrong grant to be refused must still be refused for its own reason, so `own_grant` never repairs the fields such a test breaks.
 
@@ -5411,11 +6960,17 @@ A test that expects a wrong grant to be refused must still be refused for its ow
 
 Check both with `git show 84c030d6eae08921dafed849c4f281f8cd7c74c9:scripts/<name> | shasum -a 256`.
 
-- [ ] **Step 8: See everything pass.** Run `runtest --test ownership_hooks --test hook_integration --test stop_hook_actor --test receiver_observation_privacy --test receiver_observation_bridge --test pi_extension`, then `runtest --lib agent::controller` and `runtest --lib receiver_durable`. Expected: all pass, with no changed expectation in an existing test.
+- [ ] **Step 8: See everything pass.** Run `runtest --test ownership_hooks --test hook_integration --test stop_hook_actor --test receiver_observation_privacy --test receiver_observation_bridge --test pi_extension --test agent_characterization`, then `runtest --lib agent::controller`, `runtest --lib command::server::receiver::hooks` and `runtest --lib receiver_durable`. Expected: all pass, with no changed expectation in an existing test. Then make each of these changes alone in both hooks, see the named test of `test_hooks.py` fail, and undo it:
 
-- [ ] **Step 9: Document.** Integrations: the four-step order, grant 2, the refusal file and what the stop hook does for a turn without a start event. Data model: grant 2 and the refusal file. Adding a frontend: a new frontend's start and stop events must go through these two hooks.
+| Change | Fails |
+| --- | --- |
+| `_is_the_record` always answers yes | `test_a_lost_record_refuses_a_switch_and_lets_the_running_conversation_go_on` |
+| `_without_record` always answers `unavailable` | the same |
+| `_without_record` accepts any receipt | the same, and `test_a_conversation_from_before_a_loss_belongs_to_its_own_launch_only` |
 
-- [ ] **Step 10: Commit** with gate G. Version 0.124.10. Subject: `feat(hooks): claim each conversation an agent switches to (v0.124.10)`.
+- [ ] **Step 9: Document.** Integrations: the four-step order, grant 2, the refusal file, what a hook does without its record, and what the stop hook does for a turn without a start event. Data model: grant 2 and the refusal file. Adding a frontend: a new frontend's start and stop events must go through these two hooks.
+
+- [ ] **Step 10: Commit** with gate G. Version 0.124.11. Subject: `feat(hooks): claim each conversation an agent switches to (v0.124.11)`.
 
 ### Task 9: The migration, up and down
 
@@ -5489,6 +7044,18 @@ fn record_directory(fixture: &Fixture) -> PathBuf {
     fixture.home.join(".cache/brain/ownership")
 }
 
+/// The record's directory and that of the notes about it.
+fn directories(fixture: &Fixture) -> [PathBuf; 2] {
+    [
+        record_directory(fixture),
+        fixture.home.join(".config/brain/ownership"),
+    ]
+}
+
+fn nothing_is_left(fixture: &Fixture) -> bool {
+    directories(fixture).iter().all(|path| !path.exists())
+}
+
 fn record_files(fixture: &Fixture) -> Vec<PathBuf> {
     std::fs::read_dir(record_directory(fixture))
         .unwrap()
@@ -5507,7 +7074,7 @@ fn machine_on_the_last_release() -> Fixture {
     let fixture = Fixture::new();
     succeeded(&fixture.run(&["workspace", "list"]));
     succeeded(&fixture.acknowledged_down(LAST_WITHOUT_OWNERSHIP));
-    assert!(!record_directory(&fixture).exists());
+    assert!(nothing_is_left(&fixture));
     assert!(hooks_match(&fixture, FROZEN));
     fixture
 }
@@ -5519,7 +7086,9 @@ fn upgrading_installs_the_claiming_hooks_and_a_private_record() {
     succeeded(&fixture.run(&["workspace", "list"]));
 
     assert!(hooks_match(&fixture, "scripts"));
-    assert_eq!(mode(&record_directory(&fixture)), 0o700);
+    for directory in directories(&fixture) {
+        assert_eq!(mode(&directory), 0o700);
+    }
     let files = record_files(&fixture);
     assert_eq!(files.len(), 1, "one record per boot: {files:?}");
     assert_eq!(mode(&files[0]), 0o600);
@@ -5534,7 +7103,7 @@ fn an_edited_hook_stops_the_upgrade_before_anything_changes() {
     let output = fixture.run(&["workspace", "list"]);
 
     assert!(!output.status.success());
-    assert!(!record_directory(&fixture).exists());
+    assert!(nothing_is_left(&fixture));
     assert_eq!(std::fs::read_to_string(&edited).unwrap(), "# my own edit\n");
     assert_eq!(
         std::fs::read(fixture.family.join(".brain/hooks").join(HOOKS[0])).unwrap(),
@@ -5586,8 +7155,38 @@ fn downgrading_waits_for_a_protected_conversation_and_changes_nothing_until_then
     for _ in 0..2 {
         succeeded(&fixture.acknowledged_down(LAST_WITHOUT_OWNERSHIP));
         assert!(hooks_match(&fixture, FROZEN));
-        assert!(!record_directory(&fixture).exists());
+        assert!(nothing_is_left(&fixture));
     }
+}
+
+#[test]
+fn a_lost_record_is_neither_replaced_nor_downgraded_until_the_next_boot() {
+    let fixture = machine_on_the_last_release();
+    succeeded(&fixture.run(&["workspace", "list"]));
+    let [records, notes] = directories(&fixture);
+    std::fs::remove_dir_all(&records).unwrap();
+
+    // Commands that start no agent work as before.
+    succeeded(&fixture.run(&["workspace", "list"]));
+    assert!(!records.exists(), "a lost record is not replaced");
+    let refused = fixture.acknowledged_down(LAST_WITHOUT_OWNERSHIP);
+
+    assert!(!refused.status.success());
+    let stderr = String::from_utf8_lossy(&refused.stderr);
+    assert!(stderr.contains("Brain was not downgraded"), "{stderr}");
+    assert!(stderr.contains("restart this computer"), "{stderr}");
+    assert!(hooks_match(&fixture, "scripts"));
+
+    // After a restart the note is one of an earlier boot.
+    let note = std::fs::read_dir(&notes)
+        .unwrap()
+        .map(|entry| entry.unwrap().path())
+        .find(|path| path.extension().is_some_and(|extension| extension == "json"))
+        .unwrap();
+    std::fs::rename(note, notes.join("an-earlier-boot.json")).unwrap();
+    succeeded(&fixture.acknowledged_down(LAST_WITHOUT_OWNERSHIP));
+    assert!(hooks_match(&fixture, FROZEN));
+    assert!(nothing_is_left(&fixture));
 }
 ```
 
@@ -5642,8 +7241,9 @@ fn an_open_0_124_tui_defers_the_ownership_migration_and_is_named() {
 //!
 //! `up` creates this boot's record and installs the hooks that claim
 //! conversations. `down` first settles what dead TUIs left behind and stops
-//! before changing anything if one conversation is still protected. Then it
-//! puts the exact 0.124.0 hooks back and deletes the record last.
+//! before changing anything if one conversation is still protected, or if the
+//! record was lost and nobody knows what it protected. Then it puts the exact
+//! 0.124.0 hooks back and deletes the record last.
 
 use std::path::Path;
 
@@ -5653,7 +7253,7 @@ use super::prompt_free::transition;
 use super::session_grant::{validate_registry_and_roots, workspace_hooks_already_current};
 use crate::ownership::handle::Home;
 use crate::ownership::process::boot_id;
-use crate::ownership::schema::{Record, ownership_dir};
+use crate::ownership::schema::{self, Record};
 
 /// The managed files 0.124.0 installs that differ from this release's.
 const LAST_RELEASE: [(&str, &[u8], bool); 4] = [
@@ -5693,7 +7293,8 @@ pub(super) fn up(home: &Path) -> Result<()> {
     }
     // Each TUI creates the record of its own boot. This one only proves early
     // that Brain can, and a failure must not block commands that need no record.
-    if !ownership_dir(home).is_dir()
+    // Something is left of a record that was lost, so this never replaces one.
+    if !schema::is_present(home)
         && let Err(error) = create_record(home)
     {
         crate::logging::log(format!(
@@ -5707,7 +7308,7 @@ pub(super) fn up(home: &Path) -> Result<()> {
 }
 
 fn create_record(home: &Path) -> Result<()> {
-    Record::open_or_create(home, &boot_id()?)?;
+    Record::open(home, &boot_id()?)?;
     Ok(())
 }
 
@@ -5728,24 +7329,23 @@ pub(super) fn down(home: &Path) -> Result<()> {
             }
         }
     }
-    match std::fs::remove_dir_all(ownership_dir(home)) {
-        Err(error) if error.kind() != std::io::ErrorKind::NotFound => {
-            Err(error).context("delete Brain's ownership record")
-        }
-        _ => Ok(()),
+    if schema::is_present(home) {
+        schema::remove_all(home, &boot_id()?).context("delete Brain's ownership record")?;
     }
+    Ok(())
 }
 
 /// Clear and stop what can be proven. An older Brain knows nothing about the
 /// rest, so going back would let two agents write one conversation.
 fn settle_leftovers(home: &Path) -> Result<()> {
-    if !ownership_dir(home).is_dir() {
+    if !schema::is_present(home) {
         return Ok(());
     }
     let computer = Home::new(home.to_path_buf(), super::live::lock_held)
         .context("Brain could not tell when this computer started")?;
     let left = computer
-        .clear_all()?
+        .clear_all()
+        .context("Brain was not downgraded")?
         .iter()
         .map(|session| {
             format!(
@@ -5789,11 +7389,11 @@ const LIVE_OWNERSHIP_VERSION: Version = Version::new(0, 125, 0);
 
 In `compat.rs` set `RUNTIME_COMPAT_EPOCH` and its pinned assertion to `5`. The protocol pin stays 3 until Task 12.
 
-`down` runs only after the existing check that no TUI and no server is live, so every TUI it finds in the record is gone or unproven.
+`up` creates a record only on a computer that keeps nothing about ownership yet, so it cannot replace a lost one. `down` runs only after the existing check that no TUI and no server is live, so every TUI it finds in the record is gone or unproven. A lost or damaged record stops it before it changes anything, because then nobody knows what is still protected.
 
 - [ ] **Step 5: See them pass.** Run the Step 3 commands, then `runtest --test startup_migration`, `runtest --test live_updates`, `runtest --test install_script` and `runtest --lib startup_migration`. Expected: all pass.
 
-- [ ] **Step 6: Document.** Architecture: the migration's place, and that `up` runs again on later starts. Integrations: which hooks 0.124.0 and 0.125.0 install. Data model: the compatibility table of the spec. Decisions: why a downgrade stops for a protected conversation, and why there is no force option.
+- [ ] **Step 6: Document.** Architecture: the migration's place, and that `up` runs again on later starts. Integrations: which hooks 0.124.0 and 0.125.0 install. Data model: the compatibility table of the spec. Decisions: why a downgrade stops for a protected conversation or a lost record, and why there is no force option.
 
 - [ ] **Step 7: Commit** with gate G. Version 0.125.0. Subject: `feat(migration): install live ownership, reversibly (v0.125.0)`.
 
@@ -5818,7 +7418,7 @@ fn a_dead_lock_stays_while_the_ownership_record_protects_it() {
     use crate::ownership::{model::SessionRole, test_support as owned};
 
     let home = tempfile::tempdir().unwrap();
-    let dead = owned::ownership(home.path(), "brain", false, owned::ended_pid());
+    let dead = owned::ended(home.path(), "brain");
     let mine = owned::ownership(home.path(), "brain", true, std::process::id());
     let mut identity = owned::identity("nonce-1", "held", SessionRole::Additional);
     identity.frontend = crate::agent::AgentKind::Claude;
@@ -5852,7 +7452,7 @@ fn a_cleanup_waits_while_the_ownership_record_protects_its_instance() {
     use crate::ownership::{model::SessionRole, test_support as owned};
 
     let home = tempfile::tempdir().unwrap();
-    let dead = owned::ownership(home.path(), "brain", false, owned::ended_pid());
+    let dead = owned::ended(home.path(), "brain");
     let mine = owned::ownership(home.path(), "brain", true, std::process::id());
     let mut identity = owned::identity("nonce-1", "native-session", SessionRole::Email);
     identity.instance_id = Some("ordinary-instance".to_owned());
@@ -6104,8 +7704,12 @@ const MAINTENANCE: Duration = Duration::from_secs(30);
 pub(crate) struct OwnershipWork {
     ownership: Option<Ownership>,
     recovery: Option<Receiver<()>>,
-    maintenance: Option<Receiver<Vec<String>>>,
+    maintenance: Option<Receiver<Result<(), RecordError>>>,
     due: Option<Instant>,
+    /// The last maintenance could not use the record, and trying again is no help.
+    broken: bool,
+    /// The person was told that the record cannot be used.
+    told: bool,
 }
 
 impl OwnershipWork {
@@ -6122,7 +7726,19 @@ impl OwnershipWork {
             recovery,
             maintenance: None,
             due: None,
+            broken: false,
+            told: false,
         }
+    }
+
+    /// Whether this TUI can still claim. One look at the file system, which sees a
+    /// lost record at once. Maintenance finds a damaged one.
+    pub(crate) fn record_is_usable(&self) -> bool {
+        !self.broken
+            && self
+                .ownership
+                .as_ref()
+                .is_none_or(|ownership| ownership.record_file().require_current().is_ok())
     }
 
     pub(crate) const fn recovery_finished(&self) -> bool {
@@ -6138,7 +7754,7 @@ impl OwnershipWork {
         match worker.try_recv() {
             Err(TryRecvError::Empty) => return false,
             Err(TryRecvError::Disconnected) => {
-                crate::logging::log("ownership recovery ended without a result".to_owned());
+                crate::logging::log("ownership recovery ended without a result");
             }
             Ok(()) => {}
         }
@@ -6151,31 +7767,26 @@ impl OwnershipWork {
         self.due = None;
     }
 
-    /// Every 30 seconds: put lost entries back, finish rotations and clear what
-    /// is proven stopped. Returns the launches that lost their conversation.
+    /// Every 30 seconds: finish rotations and clear what is proven stopped.
+    /// Returns what to tell the person, once, if the record cannot be used until
+    /// the computer restarts.
     pub(crate) fn poll_maintenance(
         &mut self,
         now: Instant,
         launches: impl FnOnce() -> Vec<WatchedLaunch>,
-    ) -> Vec<String> {
+    ) -> Option<String> {
         if let Some(worker) = &self.maintenance {
-            return match worker.try_recv() {
-                Err(TryRecvError::Empty) => Vec::new(),
-                Err(TryRecvError::Disconnected) => {
-                    self.maintenance = None;
-                    Vec::new()
-                }
-                Ok(lost) => {
-                    self.maintenance = None;
-                    lost
-                }
+            let result = match worker.try_recv() {
+                Err(TryRecvError::Empty) => return None,
+                Err(TryRecvError::Disconnected) => Ok(()),
+                Ok(result) => result,
             };
+            self.maintenance = None;
+            return self.tell(result);
         }
-        let Some(ownership) = &self.ownership else {
-            return Vec::new();
-        };
+        let ownership = self.ownership.as_ref()?;
         if self.recovery.is_some() || self.due.is_some_and(|due| now < due) {
-            return Vec::new();
+            return None;
         }
         self.due = Some(now + MAINTENANCE);
         let (ownership, launches) = (ownership.clone(), launches());
@@ -6184,12 +7795,16 @@ impl OwnershipWork {
                 .into_iter()
                 .filter_map(|launch| Some((launch.nonce.clone(), launch.bound()?)))
                 .collect();
-            ownership.maintain(&bound).unwrap_or_else(|error| {
-                crate::logging::log(format!("ownership maintenance failed: {error:?}"));
-                Vec::new()
-            })
+            ownership.maintain(&bound)
         }));
-        Vec::new()
+        None
+    }
+
+    fn tell(&mut self, result: Result<(), RecordError>) -> Option<String> {
+        self.broken = matches!(result, Err(RecordError::Lost | RecordError::Damaged(_)));
+        let error = result.err()?;
+        crate::logging::log(format!("ownership maintenance failed: {error:?}"));
+        (self.broken && !std::mem::replace(&mut self.told, true)).then(|| error.to_string())
     }
 }
 
@@ -6229,7 +7844,7 @@ fn report(result: Result<Vec<(Owner, Settled)>, RecordError>) {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::ownership::model::{AgentProcess, SessionRole};
+    use crate::ownership::model::SessionRole;
     use crate::ownership::service::Held;
     use crate::ownership::test_support as owned;
 
@@ -6246,40 +7861,23 @@ mod tests {
         let mut work = OwnershipWork::start(None);
         assert!(work.recovery_finished());
         assert!(!work.poll_recovery());
-        let lost = work.poll_maintenance(Instant::now(), || panic!("nothing to maintain"));
-        assert!(lost.is_empty());
+        assert!(work.record_is_usable());
+        let told = work.poll_maintenance(Instant::now(), || panic!("nothing to maintain"));
+        assert_eq!(told, None);
     }
 
     #[test]
     fn startup_stops_a_leftover_agent_of_this_workspace_only() {
         let home = tempfile::tempdir().unwrap();
-        let mut agents = Vec::new();
-        let mut leases = Vec::new();
-        for workspace in ["brain", "family"] {
-            let dead = owned::ownership(home.path(), workspace, false, owned::ended_pid());
-            let agent = owned::Agent::start("exec sleep 600");
-            let mut lease = dead
+        let agents = ["brain", "family"].map(|workspace| {
+            let mut lease = owned::ended(home.path(), workspace)
                 .claim(owned::identity(workspace, workspace, SessionRole::Main))
                 .unwrap();
-            let process = AgentProcess {
-                pid: agent.pid(),
-                started: owned::started(agent.pid()),
-            };
-            owned::run(home.path(), &mut lease, workspace, &process);
-            agents.push(agent);
-            leases.push(lease);
-        }
+            owned::Guarded::start(home.path(), &mut lease, workspace)
+        });
         let mine = owned::ownership(home.path(), "brain", true, std::process::id());
         let mut work = OwnershipWork::start(Some(mine.clone()));
-        // Reaps the test's own children while the worker waits for them to go.
-        let mut finished = false;
-        wait_for(|| {
-            for agent in &mut agents {
-                agent.is_running();
-            }
-            finished |= work.poll_recovery();
-            finished
-        });
+        wait_for(|| work.poll_recovery());
         assert!(work.recovery_finished() && !work.poll_recovery());
         assert!(!agents[0].is_running());
         assert!(agents[1].is_running());
@@ -6303,13 +7901,11 @@ mod tests {
         let start = Instant::now();
         let asked = std::cell::Cell::new(0);
         let poll = |work: &mut OwnershipWork, now| {
-            assert!(
-                work.poll_maintenance(now, || {
-                    asked.set(asked.get() + 1);
-                    Vec::new()
-                })
-                .is_empty()
-            );
+            let told = work.poll_maintenance(now, || {
+                asked.set(asked.get() + 1);
+                Vec::new()
+            });
+            assert_eq!(told, None);
         };
         poll(&mut work, start);
         assert_eq!(asked.get(), 1);
@@ -6317,7 +7913,7 @@ mod tests {
             poll(&mut work, start);
             work.maintenance.is_none()
         });
-        poll(&mut work, start + MAINTENANCE - Duration::from_secs(1));
+        poll(&mut work, start + MAINTENANCE / 2);
         assert_eq!(asked.get(), 1);
         poll(&mut work, start + MAINTENANCE);
         assert_eq!(asked.get(), 2);
@@ -6328,6 +7924,53 @@ mod tests {
         work.run_soon();
         poll(&mut work, start + MAINTENANCE);
         assert_eq!(asked.get(), 3);
+    }
+
+    /// Break the record, and return what two maintenances tell the person.
+    fn told_after(
+        home: &tempfile::TempDir,
+        broken: impl FnOnce(&std::path::Path),
+    ) -> (OwnershipWork, Vec<String>) {
+        let mine = owned::ownership(home.path(), "brain", true, std::process::id());
+        let path = mine.record_file().path.clone();
+        let mut work = OwnershipWork::start(Some(mine));
+        wait_for(|| work.poll_recovery());
+        assert!(work.record_is_usable());
+        broken(&path);
+        let mut told = Vec::new();
+        for round in 0..2 {
+            let now = Instant::now() + MAINTENANCE * round;
+            told.extend(work.poll_maintenance(now, Vec::new));
+            wait_for(|| {
+                told.extend(work.poll_maintenance(now, Vec::new));
+                work.maintenance.is_none()
+            });
+        }
+        (work, told)
+    }
+
+    #[test]
+    fn a_lost_record_is_told_once_and_stops_new_receiver_work_at_once() {
+        let home = tempfile::tempdir().unwrap();
+        let mine = owned::ownership(home.path(), "brain", true, std::process::id());
+        let path = mine.record_file().path.clone();
+        let work = OwnershipWork::start(Some(mine));
+        std::fs::remove_file(path).unwrap();
+        assert!(!work.record_is_usable(), "before any maintenance");
+
+        let home = tempfile::tempdir().unwrap();
+        let (work, told) = told_after(&home, |path| std::fs::remove_file(path).unwrap());
+        assert!(!work.record_is_usable());
+        assert_eq!(told, [RecordError::Lost.to_string()]);
+    }
+
+    #[test]
+    fn a_damaged_record_is_told_once_and_stops_new_receiver_work() {
+        // The same file with other content.
+        let home = tempfile::tempdir().unwrap();
+        let (work, told) = told_after(&home, |path| std::fs::write(path, "no database").unwrap());
+        assert!(!work.record_is_usable());
+        assert_eq!(told, [RecordError::Damaged(String::new()).to_string()]);
     }
 }
 ```
@@ -6397,6 +8040,29 @@ fn a_waiting_message_is_not_started_before_recovery_has_finished() {
 }
 
 #[test]
+fn a_waiting_message_stays_queued_once_the_record_is_lost() {
+    let temporary = tempfile::tempdir().unwrap();
+    let (mut app, ownership) = test_app_with_ownership(&temporary, AgentKind::Claude);
+    app.receiver.record_intent(true);
+    let db = Db::open(app.context.workspace()).unwrap();
+    let job = super::super::receiver_durable_support::accept_email_job(&app, &db, "hello", 100);
+    let job = job.job_id();
+    let recording = TransportRecording::default();
+    app.brain.replace_receiver_transport(recording.transport());
+
+    std::fs::remove_file(&ownership.record_file().path).unwrap();
+    app.tick_receiver();
+    assert!(recording.launch_specs().is_empty());
+    assert_eq!(
+        db.receiver_job(job).unwrap().unwrap().state(),
+        crate::state::ReceiverJobState::Queued
+    );
+    tick_until(&mut app, |app| app.status.error().is_some());
+    let told = app.status.error().unwrap();
+    assert!(told.contains("until you restart this computer"), "{told}");
+}
+
+#[test]
 fn a_lock_that_recovery_freed_can_be_used_at_once() {
     let temporary = tempfile::tempdir().unwrap();
     let (mut app, ownership) = test_app_with_ownership(&temporary, AgentKind::Claude);
@@ -6453,21 +8119,19 @@ impl App {
             .into_iter()
             .map(|(_, launch)| launch)
             .collect();
-        let lost = self
+        let told = self
             .services
             .ownership_work()
             .poll_maintenance(now, || launches.clone());
-        for nonce in &lost {
-            crate::logging::log(format!(
-                "ownership lost launch={}",
-                nonce.get(..8).unwrap_or("?")
-            ));
+        if let Some(text) = told {
+            self.status.set_error(text);
         }
     }
 
-    /// Whether the receiver may start another job.
-    pub(in crate::tui) const fn receiver_may_start(&self) -> bool {
-        self.services.ownership_recovered()
+    /// Whether the receiver may start another job. A job that could not claim its
+    /// conversation stays queued instead of failing.
+    pub(in crate::tui) fn receiver_may_start(&self) -> bool {
+        self.services.ownership_recovered() && self.services.ownership_is_usable()
     }
 }
 ```
@@ -6483,6 +8147,8 @@ impl OwnershipWork {
             recovery: None,
             maintenance: None,
             due: None,
+            broken: false,
+            told: false,
         }
     }
 
@@ -6505,7 +8171,7 @@ The other places:
 | `src/agent/controller/ownership.rs` | The method below |
 | `src/tui/state/brain/sessions.rs` | `pub(super) fn controllers(&self) -> impl Iterator<Item = (SessionTabId, &AgentController)>` over `self.tabs` |
 | `src/tui/state/brain.rs` | `watched_launches()`, below |
-| `src/tui/state/services.rs` | Field `ownership: OwnershipWork`, `AppServicesInit::ownership: Option<Ownership>`, `OwnershipWork::start(init.ownership)` in `new`. Methods `ownership_work(&mut self) -> &mut OwnershipWork`, `const ownership_recovered(&self) -> bool`, `#[cfg(test)] set_ownership_work_for_test`. |
+| `src/tui/state/services.rs` | Field `ownership: OwnershipWork`, `AppServicesInit::ownership: Option<Ownership>`, `OwnershipWork::start(init.ownership)` in `new`. Methods `ownership_work(&mut self) -> &mut OwnershipWork`, `const ownership_recovered(&self) -> bool` (`recovery_finished`), `ownership_is_usable(&self) -> bool` (`record_is_usable`), `#[cfg(test)] set_ownership_work_for_test`. |
 | `src/tui/app_state/construct.rs` | Pass `ownership: init.ownership.clone()`. The two tests that build `AppServicesInit` pass `None`. |
 | `src/tui/runtime/builder.rs` | `Db::open(&command_context.workspace)?.with_ownership(Some(ownership.clone()))`. Keep the reap that follows. It now frees only what nothing protects. |
 | `src/tui/runtime/tick.rs` | `TickOwnership` is the first stage and calls `app.tick_ownership()`. On `HeartbeatEvent::Recovered` also call `app.services.ownership_work().run_soon()`. |
@@ -6542,7 +8208,7 @@ impl AgentController {
 
 - [ ] **Step 8: See them pass.** Run the Step 6 commands, `runtest --lib agent::controller::watch`, `runtest --lib state::`, `runtest --lib tui::` and `runtest --test tui_state_aggregates_architecture --test tui_receiver_dispatch_architecture --test module_structure`.
 
-- [ ] **Step 9: Document.** Architecture: the start order, the two recovery passes, the 30 second maintenance and what runs on which thread. Data model: `locked_pid` alone no longer means free. Features: tabs wait as **Starting…** while Brain settles what an ended TUI left behind.
+- [ ] **Step 9: Document.** Architecture: the start order, the two recovery passes, the 30 second maintenance and what runs on which thread. Data model: `locked_pid` alone no longer means free. Features: tabs wait as **Starting…** while Brain settles what an ended TUI left behind, and what an open TUI does and says once the record is lost.
 
 - [ ] **Step 10: Commit** with gate G. Version 0.125.1. Subject: `feat(tui): settle what an ended TUI left before starting agents (v0.125.1)`.
 
@@ -6747,17 +8413,12 @@ pub(super) struct Refusals {
 }
 
 impl Refusals {
-    /// Start judging launches with a refusal file, and those in `lost`.
-    pub(super) fn look(
-        &mut self,
-        ownership: &Ownership,
-        launches: &[WatchedLaunch],
-        lost: &[String],
-    ) {
+    /// Start judging launches with a refusal file.
+    pub(super) fn look(&mut self, ownership: &Ownership, launches: &[WatchedLaunch]) {
         for launch in launches {
             let busy = self.judging.iter().any(|(nonce, _)| *nonce == launch.nonce)
                 || self.stopped.contains(&launch.nonce);
-            if busy || !(launch.was_refused() || lost.contains(&launch.nonce)) {
+            if busy || !launch.was_refused() {
                 continue;
             }
             let (ownership, launch) = (ownership.clone(), launch.clone());
@@ -6888,7 +8549,7 @@ mod tests {
         let mut refusals = Refusals::default();
         let deadline = Instant::now() + Duration::from_secs(10);
         let stops = loop {
-            refusals.look(&mine, &launches, &[]);
+            refusals.look(&mine, &launches);
             let stops = refusals.take();
             if !stops.is_empty() {
                 break stops;
@@ -6897,7 +8558,7 @@ mod tests {
             std::thread::yield_now();
         };
         assert_eq!(stops, [("refused".to_owned(), Stop::FreeNow)]);
-        refusals.look(&mine, &launches, &[]);
+        refusals.look(&mine, &launches);
         assert!(refusals.judging.is_empty());
     }
 }
@@ -6906,14 +8567,10 @@ mod tests {
 Add `pub(crate) mod refusal;` to the controller, and `mod refusal;`, `mod stop;` and `pub(crate) use refusal::Stop;` to `src/tui/app_ownership/mod.rs`. In `worker.rs`, `OwnershipWork` gets the field `refusals: Refusals` (`Refusals::default()` in every constructor, and `recovered_for_test` is no longer `const`), and:
 
 ```rust
-    /// Launches that must stop now: refused by a hook, or in `lost`.
-    pub(crate) fn poll_refusals(
-        &mut self,
-        launches: &[WatchedLaunch],
-        lost: &[String],
-    ) -> Vec<(String, Stop)> {
+    /// Launches that a hook refused and that must stop now.
+    pub(crate) fn poll_refusals(&mut self, launches: &[WatchedLaunch]) -> Vec<(String, Stop)> {
         if let Some(ownership) = &self.ownership {
-            self.refusals.look(ownership, launches, lost);
+            self.refusals.look(ownership, launches);
         }
         self.refusals.take()
     }
@@ -7380,13 +9037,10 @@ impl App {
 }
 ```
 
-`tick_ownership` ends with this instead of only logging `lost`:
+`tick_ownership` ends with:
 
 ```rust
-        let stops = self
-            .services
-            .ownership_work()
-            .poll_refusals(&launches, &lost);
+        let stops = self.services.ownership_work().poll_refusals(&launches);
         for (nonce, stop) in stops {
             self.stop_refused_launch(&nonce, &stop);
         }
@@ -7654,6 +9308,9 @@ fn registration_needs_a_running_tui_in_the_ownership_record() {
     drop(ended);
     assert!(register(Some(id)).contains("has ended"));
     assert!(register(Some(fixture.owned.id)).contains("Accepted"));
+    // Without this boot's record no lease is given, not even to that TUI.
+    std::fs::remove_file(&fixture.owned.ownership.record_file().path).unwrap();
+    assert!(register(Some(fixture.owned.id)).contains("lost its record"));
 }
 ```
 
@@ -7685,24 +9342,66 @@ In the test module of `heartbeat.rs`:
 
 ```rust
     #[test]
-    fn a_tui_is_back_in_the_record_before_it_registers_again() {
-        use crate::ownership::{schema::Record, test_support as owned};
+    fn a_tui_that_lost_its_record_may_not_register_again() {
+        use crate::ownership::test_support as owned;
 
         let home = tempfile::tempdir().unwrap();
         let ownership = owned::ownership(home.path(), "brain", true, std::process::id());
-        std::fs::remove_file(ownership.record_path()).unwrap();
-        OwnedClock(ownership.clone()).recovery_boundary();
-        let record = Record::open_or_create(home.path(), owned::BOOT).unwrap();
-        assert_eq!(
-            record.contents().unwrap().tuis[0].tui_id,
-            ownership.tui_id()
-        );
+        let clock = OwnedClock(ownership.clone());
+        assert!(clock.may_register());
+        std::fs::remove_file(&ownership.record_file().path).unwrap();
+        assert!(!clock.may_register());
     }
+```
+
+And that the worker obeys, appended to `tests/server_lifecycle/recovery.rs`:
+
+```rust
+/// Ticks twice for a TUI that may not register.
+struct ForbiddenClock(u8);
+
+impl HeartbeatClock for ForbiddenClock {
+    fn wait_for_tick(&mut self, _stop: &Receiver<()>) -> bool {
+        self.0 += 1;
+        self.0 <= 2
+    }
+
+    fn may_register(&self) -> bool {
+        false
+    }
+
+    fn recovery_boundary(&mut self) {
+        panic!("it may not look for a server");
+    }
+}
+
+#[test]
+fn a_tui_that_may_not_register_never_starts_another_server() {
+    let mut server = RunningServer::start();
+    let family = LiveTui::new(
+        server.home(),
+        "family",
+        "e806258e-491a-436d-9db4-a5ca9903e0d4",
+        "57b162df-983a-45c3-ac7e-bad94eb27a99",
+        "00000000-0000-0000-0000-000000000051",
+    );
+    let registration = family.registration(server.generation);
+    server.client.register_generation(&registration).unwrap();
+    server.child.kill().unwrap();
+    server.child.wait().unwrap();
+    let mut worker =
+        HeartbeatWorker::start_with_clock(server.client.clone(), registration, ForbiddenClock(0));
+    // `shutdown` first waits for the two ticks. A panic would be another error.
+    let error = worker.shutdown().unwrap_err();
+    assert!(format!("{error:#}").contains("unregistering the TUI lease"), "{error:#}");
+    assert_eq!(worker.poll().count(), 0);
+    assert!(server.client.connect_existing().is_err());
+}
 ```
 
 Set the protocol pin in `compat.rs` to `4`.
 
-- [ ] **Step 3: See them fail.** Run `runtest --lib server::` and `runtest --test server_control`. Expected: no field `tui_id`, no `stop_ingress`, no `LiveTuis`.
+- [ ] **Step 3: See them fail.** Run `runtest --lib server::` and `runtest --test server_control --test server_lifecycle`. Expected: no field `tui_id`, no `stop_ingress`, no `LiveTuis`, no `may_register`.
 
 - [ ] **Step 4: Extend the protocol.** In `protocol.rs`, `CONTROL_PROTOCOL_VERSION` becomes `4`, `LeaseRegistration` gets the first item below, and the two enums and `generation()` get the others:
 
@@ -7955,8 +9654,17 @@ fn validate_owned_tui(runtime_home: &Path, registration: &LeaseRegistration) -> 
 `client.rs` has 397 lines, so move `heartbeat`, `refresh_enabled*`, `unregister*` and `stop_ingress` to a new child `src/server/control/client/lease.rs`. `register_server_lease` takes `ownership: &Ownership`, sets `tui_id: Some(ownership.tui_id())` and ends with `HeartbeatWorker::start_owned(client, registration, ownership.clone())`. `habits.rs` sets `tui_id: None`. In `heartbeat.rs`:
 
 ```rust
-/// Production schedule. The server reads the ownership record to accept a TUI,
-/// so this TUI must be in it before it registers again.
+// In `trait HeartbeatClock`, after `wait_for_tick`.
+    /// Whether this TUI may take a new lease when its server is gone.
+    fn may_register(&self) -> bool {
+        true
+    }
+```
+
+```rust
+/// Production schedule of a TUI in the ownership record. Without the record
+/// nothing says what this computer protects, so a TUI that lost it takes no new
+/// lease. It keeps the lease it has.
 struct OwnedClock(Ownership);
 
 impl HeartbeatClock for OwnedClock {
@@ -7964,12 +9672,17 @@ impl HeartbeatClock for OwnedClock {
         IntervalHeartbeatClock.wait_for_tick(stop)
     }
 
-    fn recovery_boundary(&mut self) {
-        if let Err(error) = self.0.reassert() {
-            crate::logging::log(format!("ownership was not put back: {error:?}"));
-        }
+    fn may_register(&self) -> bool {
+        self.0.record_file().require_current().is_ok()
     }
 }
+```
+
+```rust
+                // In the loop, right before `clock.recovery_boundary()`.
+                if !clock.may_register() {
+                    continue;
+                }
 ```
 
 ```rust
@@ -7984,11 +9697,9 @@ impl HeartbeatClock for OwnedClock {
     }
 ```
 
-A conversation that another TUI took while the file was gone is not forgotten here: the next maintenance reports it, and Task 11 stops that agent.
-
 - [ ] **Step 9: See them pass.** Run the Step 3 commands, then `runtest --test server_lifecycle --test habits_workspace_routing --test receiver_workspace_isolation --test server_workspace_routing --test startup_migration` and `runtest --lib startup_migration::compat`.
 
-- [ ] **Step 10: Document.** Architecture and integrations: protocol 4, what a registration is checked against, and that the server never decides who owns a conversation. Features: replace the protocol 3 wording at "The shared control protocol carries an exact version". Decisions: why the server only reads the record.
+- [ ] **Step 10: Document.** Architecture and integrations: protocol 4, what a registration is checked against, and that the server never decides who owns a conversation. Features: replace the protocol 3 wording at "The shared control protocol carries an exact version". Decisions: why the server only reads the record, and why a TUI without it takes no new lease.
 
 - [ ] **Step 11: Commit** with gate G. Version 0.125.3. Subject: `feat(server): register TUIs by identity with control protocol 4 (v0.125.3)`.
 
@@ -8177,11 +9888,11 @@ struct Link {
 }
 ```
 
-In the loop, `link.lost.store(false, SeqCst)` in the `Current` branch. After a failed heartbeat, before `clock.recovery_boundary()`:
+In the loop, `link.lost.store(false, SeqCst)` in the `Current` branch. After a failed heartbeat, instead of the `may_register` check alone:
 
 ```rust
                 link.lost.store(true, Ordering::SeqCst);
-                if link.closing.load(Ordering::SeqCst) {
+                if link.closing.load(Ordering::SeqCst) || !clock.may_register() {
                     continue;
                 }
 ```
@@ -8227,7 +9938,9 @@ After a successful recovery stored the new generation:
 - [ ] **Step 5: Hold the receiver.** `ReceiverRuntime` gets `server_registered: bool`, `true` in `new` because a TUI registers before it builds the app, with `const fn server_registered(&self) -> bool` and `const fn set_server_registered(&mut self, registered: bool)`. `App::receiver_may_start` becomes:
 
 ```rust
-        self.services.ownership_recovered() && self.receiver.server_registered()
+        self.services.ownership_recovered()
+            && self.services.ownership_is_usable()
+            && self.receiver.server_registered()
 ```
 
 First line of `RecurringStage::DrainServerHealthEvents` in `tick.rs`: `app.receiver.set_server_registered(server_lease.registered());`. It runs before `TickReceiver`.
@@ -8278,9 +9991,8 @@ help-me-pick: implement L3 (hours=2 cause=known material=familiar stakes=high ve
 use std::path::Path;
 
 use super::*;
-use crate::ownership::model::{AgentProcess, SessionRole};
-use crate::ownership::process::SystemProbe;
-use crate::ownership::schema::record_path;
+use crate::ownership::model::SessionRole;
+use crate::ownership::schema::ownership_dir;
 use crate::ownership::test_support as owned;
 
 /// Runs the command. `answers` is what a person types, or `None` without a
@@ -8291,12 +10003,7 @@ fn run_with(
     yes: bool,
     answers: Option<&[&str]>,
 ) -> (u8, String) {
-    let computer = Home {
-        path: home.to_path_buf(),
-        boot_id: owned::BOOT.to_owned(),
-        probe: std::sync::Arc::new(SystemProbe),
-        lock_held: owned::lock_held,
-    };
+    let computer = owned::computer(home);
     let mut answers = answers.map(|answers| answers.iter().copied());
     let terminal = answers.is_some();
     let mut ask = |_: &str| Ok(answers.as_mut().and_then(Iterator::next).map(str::to_owned));
@@ -8317,28 +10024,11 @@ fn run_with(
 }
 
 /// An ended TUI of `family` whose agent still runs conversation `a`.
-fn leftover(home: &Path) -> owned::Agent {
-    let agent = owned::Agent::start("exec sleep 600");
-    let dead = owned::ownership(home, "family", false, owned::ended_pid());
-    let mut lease = dead
+fn leftover(home: &Path) -> owned::Guarded {
+    let mut lease = owned::ended(home, "family")
         .claim(owned::identity("one", "a", SessionRole::Main))
         .unwrap();
-    let process = AgentProcess {
-        pid: agent.pid(),
-        started: owned::started(agent.pid()),
-    };
-    owned::run(home, &mut lease, "one", &process);
-    agent
-}
-
-/// Reaps the agent while the command waits for it to go.
-fn while_reaping<T: Send>(agent: &mut owned::Agent, work: impl FnOnce() -> T + Send) -> T {
-    let _group = owned::KillGroup(agent.pid());
-    std::thread::scope(|scope| {
-        let work = scope.spawn(work);
-        agent.0.wait().unwrap();
-        work.join().unwrap()
-    })
+    owned::Guarded::start(home, &mut lease, "one")
 }
 
 #[test]
@@ -8350,13 +10040,14 @@ fn with_nothing_to_clear_it_says_so_and_creates_nothing() {
             (0, "Nothing to clear.\n".to_owned())
         );
     }
-    assert!(!record_path(home.path(), owned::BOOT).exists());
+    assert!(!ownership_dir(home.path()).exists());
+    assert!(!home.path().join(".config").exists());
 }
 
 #[test]
 fn without_a_terminal_it_prints_the_exact_commands_and_changes_nothing() {
     let home = tempfile::tempdir().unwrap();
-    let mut agent = leftover(home.path());
+    let agent = leftover(home.path());
     assert_eq!(
         run_with(home.path(), None, false, None),
         (
@@ -8384,16 +10075,15 @@ Needs attention
 #[test]
 fn a_person_chooses_one_and_agrees() {
     let home = tempfile::tempdir().unwrap();
-    let mut agent = leftover(home.path());
+    let agent = leftover(home.path());
     let (code, text) = run_with(home.path(), None, false, Some(&["1", "no"]));
     assert_eq!(code, 0);
     assert!(text.ends_with("Nothing changed.\n"), "{text}");
     assert!(agent.is_running());
 
-    let (code, text) = while_reaping(&mut agent, || {
-        run_with(home.path(), None, false, Some(&["7", "1", "y"]))
-    });
+    let (code, text) = run_with(home.path(), None, false, Some(&["7", "1", "y"]));
     assert_eq!(code, 0);
+    assert!(!agent.is_running());
     assert!(
         text.ends_with(
             "Type a number from 1 to 1.\nStopping the agent...\n\
@@ -8407,12 +10097,12 @@ fn a_person_chooses_one_and_agrees() {
 #[test]
 fn yes_skips_the_question_and_never_overrides_a_refusal() {
     let home = tempfile::tempdir().unwrap();
-    let mut agent = leftover(home.path());
-    let (code, _) = while_reaping(&mut agent, || run_with(home.path(), Some("a"), true, None));
-    assert_eq!(code, 0);
+    let agent = leftover(home.path());
+    assert_eq!(run_with(home.path(), Some("a"), true, None).0, 0);
+    assert!(!agent.is_running());
 
-    let dead = owned::ownership(home.path(), "family", false, owned::ended_pid());
-    dead.claim(owned::identity("two", "b", SessionRole::Main))
+    owned::ended(home.path(), "family")
+        .claim(owned::identity("two", "b", SessionRole::Main))
         .unwrap()
         .mark_spawning()
         .unwrap();
@@ -8555,19 +10245,21 @@ impl Command<'_> {
         let mut nobody_to_ask = None;
         let released = self.computer.release(target, &mut |owner| {
             let agreed = yes
-                || match ask {
-                    Some(ask) => ask(&theme.prompt(&format!(
-                        "The {} agent of {} is still running. Stop it and clear its \
-                         conversation? [y/N] ",
-                        owner.launch.frontend.as_str(),
-                        owner.tui.workspace_name,
-                    )))
-                    .is_ok_and(|answer| answer.is_some_and(|answer| is_yes(&answer))),
-                    None => {
+                || ask.as_mut().map_or_else(
+                    || {
                         nobody_to_ask = Some(address(owner));
                         false
-                    }
-                };
+                    },
+                    |ask| {
+                        ask(&theme.prompt(&format!(
+                            "The {} agent of {} is still running. Stop it and clear its \
+                             conversation? [y/N] ",
+                            owner.launch.frontend.as_str(),
+                            owner.tui.workspace_name,
+                        )))
+                        .is_ok_and(|answer| answer.is_some_and(|answer| is_yes(&answer)))
+                    },
+                );
             if agreed {
                 let _ = writeln!(out, "{}", theme.muted("Stopping the agent..."));
             }
@@ -8653,7 +10345,8 @@ In `src/workspace/bootstrap_policy.rs`, `ServerAction::Release { .. } => Invocat
 
 ```rust
 /// Stop the agents that ended TUIs left behind, and name what cannot be proven
-/// stopped. Runs even when no Brain process was found.
+/// stopped. Runs even when no Brain process was found. This signals nobody: each
+/// agent's guard is asked to stop it. A lost record is an error with its message.
 fn clear_conversations(theme: Theme) -> Result<()> {
     let computer = super::release::computer()?;
     if computer.stuck()?.is_empty() {
@@ -8758,7 +10451,7 @@ impl Clearing {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::ownership::model::{AgentProcess, SessionRole};
+    use crate::ownership::model::SessionRole;
     use crate::ownership::test_support as owned;
 
     fn wait(clearing: &mut Clearing) -> ClearStep {
@@ -8776,16 +10469,10 @@ mod tests {
     fn it_finds_a_stuck_session_and_clears_the_chosen_one() {
         let home = tempfile::tempdir().unwrap();
         let mine = owned::ownership(home.path(), "brain", true, std::process::id());
-        let mut agent = owned::Agent::start("exec sleep 600");
-        let dead = owned::ownership(home.path(), "family", false, owned::ended_pid());
-        let mut lease = dead
+        let mut lease = owned::ended(home.path(), "family")
             .claim(owned::identity("one", "a", SessionRole::Main))
             .unwrap();
-        let process = AgentProcess {
-            pid: agent.pid(),
-            started: owned::started(agent.pid()),
-        };
-        owned::run(home.path(), &mut lease, "one", &process);
+        let agent = owned::Guarded::start(home.path(), &mut lease, "one");
 
         let mut clearing = Clearing::default();
         assert_eq!(clearing.poll(), None);
@@ -8798,9 +10485,8 @@ mod tests {
         assert!(agent.is_running());
 
         clearing.clear(Some(&mine), found[0].target.clone());
-        // Reaps the test's own child while the worker waits for it to go.
-        agent.0.wait().unwrap();
         assert_eq!(wait(&mut clearing), ClearStep::Done(Released::Cleared));
+        assert!(!agent.is_running());
         clearing.find(Some(&mine));
         assert_eq!(wait(&mut clearing), ClearStep::Found(Vec::new()));
     }
@@ -8810,11 +10496,9 @@ mod tests {
 Add `mod clear_stuck;` to `src/tui/app_brain/tests/manual_session.rs` and create the file:
 
 ```rust
-use std::cell::RefCell;
-
 use super::ownership::tick_until;
 use super::*;
-use crate::ownership::model::{AgentProcess, SessionRole};
+use crate::ownership::model::SessionRole;
 use crate::ownership::test_support as owned;
 use crate::tui::action::GlobalAction;
 use crate::tui::handlers::handle_stuck_session_picker_key;
@@ -8843,17 +10527,10 @@ fn the_chosen_session_is_stopped_and_cleared() {
     let temporary = tempfile::tempdir().unwrap();
     let (mut app, _ownership) = test_app_with_ownership(&temporary, AgentKind::Codex);
     let home = temporary.path().join("ownership-home");
-    let agent = RefCell::new(owned::Agent::start("exec sleep 600"));
-    let dead = owned::ownership(&home, "family-2", false, owned::ended_pid());
-    let mut lease = dead
+    let mut lease = owned::ended(&home, "family-2")
         .claim(owned::identity("one", "held", SessionRole::Main))
         .unwrap();
-    let pid = agent.borrow().pid();
-    let process = AgentProcess {
-        pid,
-        started: owned::started(pid),
-    };
-    owned::run(&home, &mut lease, "one", &process);
+    let agent = owned::Guarded::start(&home, &mut lease, "one");
 
     app.execute_command(Command::Global(GlobalAction::ClearStuckSession));
     tick_until(&mut app, |app| {
@@ -8862,7 +10539,7 @@ fn the_chosen_session_is_stopped_and_cleared() {
     // Nothing is stopped before a choice, and Esc chooses nothing.
     handle_stuck_session_picker_key(&mut app, &KeyEvent::new(KeyCode::Esc, KeyModifiers::NONE));
     assert!(app.overlay.is_none());
-    assert!(agent.borrow_mut().is_running());
+    assert!(agent.is_running());
 
     app.execute_command(Command::Global(GlobalAction::ClearStuckSession));
     tick_until(&mut app, |app| {
@@ -8875,11 +10552,10 @@ fn the_chosen_session_is_stopped_and_cleared() {
     assert_eq!(rows.len(), 1);
     assert!(rows[0].0.contains("family-2 · codex held · still running, choosing it stops it"));
     handle_stuck_session_picker_key(&mut app, &KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE));
-    // `is_running` reaps the test's own child while the worker waits for it.
     tick_until(&mut app, |app| {
-        !agent.borrow_mut().is_running()
-            && flash(app) == "Cleared. The conversation can be opened again."
+        flash(app) == "Cleared. The conversation can be opened again."
     });
+    assert!(!agent.is_running());
 }
 ```
 
@@ -8960,7 +10636,8 @@ fn label(session: &StuckSession) -> String {
     };
     let state = match session.reason {
         Reason::AgentRunning => "still running, choosing it stops it",
-        Reason::ProcessesRemain => "some processes are still running",
+        Reason::ProcessesRemain => "some processes may still be running",
+        Reason::Unidentified => "a process that may be its agent is running",
         Reason::RestartNeeded => "needs a restart of this computer",
         Reason::Unknown => "may still be running",
     };
@@ -9123,13 +10800,11 @@ help-me-pick: implement L2 (hours=2 cause=known material=familiar stakes=publish
 
 ```rust
 use super::decision::{AgentLife, TuiLife, Unproven};
-use super::handle::Home;
 use super::model::{AgentProcess, LaunchRow, LaunchState, Owner, SessionRole, TuiId, TuiRow};
-use super::process::SystemProbe;
 use super::report::{Activity, RecordState, Registered, Report, ServerView, build, render};
 use super::schema::{ownership_dir, record_path};
 use super::store::Contents;
-use super::test_support::{BOOT, identity, lock_held, ownership};
+use super::test_support::{BOOT, computer, identity, ownership};
 use crate::agent::AgentKind;
 use crate::theme::Theme;
 
@@ -9318,14 +10993,9 @@ fn json_is_stable_and_names_unknown_ids_as_null() {
 }
 
 #[test]
-fn a_machine_without_a_record_or_with_a_damaged_one_is_reported_and_left_alone() {
+fn a_machine_without_a_record_or_with_an_unusable_one_is_reported_and_left_alone() {
     let home = tempfile::tempdir().unwrap();
-    let computer = Home {
-        path: home.path().to_path_buf(),
-        boot_id: BOOT.to_owned(),
-        probe: std::sync::Arc::new(SystemProbe),
-        lock_held,
-    };
+    let computer = computer(home.path());
     let shown = || {
         let report = computer.report(&ServerView::NotRunning, &|_| true);
         (report.record, render(&report, Theme::dark(false)))
@@ -9362,6 +11032,13 @@ fn a_machine_without_a_record_or_with_a_damaged_one_is_reported_and_left_alone()
     assert_eq!(state, RecordState::Damaged);
     assert!(text.contains("record is damaged. Restart this computer"));
     assert!(std::fs::read(&path).unwrap().starts_with(b"not a database"));
+
+    std::fs::remove_file(&path).unwrap();
+    let (state, text) = shown();
+    assert_eq!(state, RecordState::Lost);
+    assert!(text.contains("no other one can start until you restart this computer"));
+    assert!(computer.receiver_owner("brain-id", true, true).is_err());
+    assert!(!path.exists(), "status must not make a new one");
 }
 ```
 
@@ -9383,7 +11060,7 @@ use super::decision::{AgentLife, TuiLife};
 use super::handle::Home;
 use super::model::{LaunchState, Owner, SessionRole, TuiId, TuiRow};
 use super::release::{Reason, address};
-use super::schema::{BUSY, DAMAGED, Record, RecordError};
+use super::schema::{BUSY, DAMAGED, LOST, Record, RecordError};
 use super::store::Contents;
 use crate::theme::Theme;
 
@@ -9425,6 +11102,7 @@ pub enum ServerState {
 pub enum RecordState {
     Readable,
     Damaged,
+    Lost,
     Busy,
 }
 
@@ -9524,6 +11202,7 @@ impl Home {
         let (contents, record) = match self.contents() {
             Ok(contents) => (contents, RecordState::Readable),
             Err(RecordError::Damaged(_)) => (Contents::default(), RecordState::Damaged),
+            Err(RecordError::Lost) => (Contents::default(), RecordState::Lost),
             Err(RecordError::Unavailable(_)) => (Contents::default(), RecordState::Busy),
         };
         let judge = self.judge();
@@ -9696,6 +11375,7 @@ pub fn render(report: &Report, theme: Theme) -> String {
             theme.value(&report.tuis.len().to_string())
         ),
         RecordState::Damaged => theme.warning(DAMAGED),
+        RecordState::Lost => theme.warning(LOST),
         RecordState::Busy => theme.warning(BUSY),
     });
     let mut workspace = None;
@@ -9979,7 +11659,7 @@ Then:
 
 - [ ] **Step 7: See them pass.** Run `runtest --lib ownership::report_tests`, `runtest --lib cli::`, `runtest --lib command::dispatch` and `runtest --test server_lifecycle --test status_read_only --test live_updates`.
 
-- [ ] **Step 8: Document.** Features: the screen, its values and `--json`. Data model: the JSON object, version 1, with every value it can hold, `record` included. Integrations: protocol 4 is what lists the TUIs, and status never elects a server. Architecture: the record says who owns a conversation, the server says who is registered.
+- [ ] **Step 8: Document.** Features: the screen, its values and `--json`, and what it shows when the record is lost, damaged or busy. Data model: the JSON object, version 1, with every value it can hold, `record` included. Integrations: protocol 4 is what lists the TUIs, and status never elects a server. Architecture: the record says who owns a conversation, the server says who is registered.
 
 - [ ] **Step 9: Commit** with gate G. Version 0.127.0. Subject: `feat(server): show TUIs, sessions and stuck conversations in status (v0.127.0)`.
 
@@ -10158,6 +11838,8 @@ pub(super) fn status_of(
 
 `receiver_status` stays a pure `const fn` and sets `owner: OwnerRow::Nobody`. `read_receiver_status` and `details::live_status` both end in `status_of(..)`, so the status command still sends one request to the server: `receiver_status_rejects_generation_replacement_in_its_single_control_probe` must pass unchanged.
 
+A lost or damaged record is an error here, so both commands show `unknown` and `--json` says `live-state-unavailable`. `brain server status` is what names the reason.
+
 Two values fill a gap in the spec: a workspace without a live TUI shows `none` for both rows, and a TUI whose receiver is off shows `off`.
 
 - [ ] **Step 4: Show it.** `liveness_rows` adds two rows after `Accepting`, from `status.owner.values()`:
@@ -10291,7 +11973,9 @@ A helper is the test binary itself, started again. It holds a real live lock and
 | Competing claims | `one_of_two_processes_wins_each_conversation`: 40 races and both orders |
 | Stale events | `late_writes_of_a_replaced_launch_change_nothing`; late heartbeats and unregisters in `tests/server_lifecycle/recovery.rs`; late hook events in `tests/fixtures/ownership/test_hooks.py` (Task 8) |
 | Rotation | `tests/fixtures/ownership/test_hooks.py`, which stops the hook after each of its four steps (Task 8) |
-| Process identity | `src/ownership/{process,decision,race}_tests.rs` (Tasks 1, 2 and 4) |
+| Lost record | `a_fresh_process_cannot_claim_after_the_record_was_lost`: the file deleted, replaced by its own copy, and gone with its folder, each with an owner, an uncertain launch, an open TUI and a new one. `a_lost_record_is_named_and_no_command_replaces_it`. In one process: `src/ownership/{witness,lost_record}_tests.rs` (Tasks 2 and 5) |
+| Process identity | `src/ownership/{process,decision}_tests.rs` (Task 1), `src/ownership/evidence_tests.rs` (Task 5): another process with the ID, the same second, an unreadable answer, no guard |
+| The guard | `tests/agent_guard.rs` (Task 3) |
 | Crash points | `a_killed_tui_keeps_exactly_what_cannot_be_proven`: killed at each of the four states |
 | Reboot | `a_restart_of_the_computer_frees_an_unprovable_claim` |
 | Server | `two_tui_heartbeats_race_recovery_and_share_one_replacement_generation`, extended in Step 3 |
@@ -10315,24 +11999,24 @@ mod commands;
 #[path = "ownership_processes/helper.rs"]
 mod helper;
 
+use std::path::Path;
 use std::time::{Duration, Instant};
 
 use brain::agent::AgentKind;
 use brain::ownership::handle::{ClaimRefusal, Home, LaunchIdentity};
 use brain::ownership::model::{LaunchState, NativeConversation, SessionRole};
 use brain::ownership::release::Reason;
-use brain::ownership::schema::Record;
+use brain::ownership::schema::{Record, record_path};
 use brain::ownership::store::Contents;
 use brain::startup_migration::live;
 use helper::{Tui, own};
 
-fn computer(home: &tempfile::TempDir) -> Home {
-    Home::new(home.path().to_path_buf(), live::lock_held).unwrap()
+fn computer(home: &Path) -> Home {
+    Home::new(home.to_path_buf(), live::lock_held).unwrap()
 }
 
-fn contents(home: &tempfile::TempDir) -> Contents {
-    let computer = computer(home);
-    Record::open_read_only(&computer.path, &computer.boot_id)
+fn contents(home: &Path) -> Contents {
+    Record::open_read_only(home, &computer(home).boot_id)
         .unwrap()
         .unwrap()
         .contents()
@@ -10390,7 +12074,7 @@ fn one_of_two_processes_wins_each_conversation() {
             "{answers:?}"
         );
     }
-    assert_eq!(contents(&home).owners.len(), 42);
+    assert_eq!(contents(home.path()).owners.len(), 42);
 }
 
 #[test]
@@ -10403,12 +12087,12 @@ fn a_killed_tui_keeps_exactly_what_cannot_be_proven() {
             Some(Reason::RestartNeeded),
         ),
         (
-            &["claim n1 a", "spawning", "agent"],
+            &["claim n1 a", "spawning", "stubborn"],
             LaunchState::Running,
             Some(Reason::AgentRunning),
         ),
         (
-            &["claim n1 a", "spawning", "agent", "stopping"],
+            &["claim n1 a", "spawning", "stubborn", "stopping"],
             LaunchState::Stopping,
             Some(Reason::AgentRunning),
         ),
@@ -10419,11 +12103,15 @@ fn a_killed_tui_keeps_exactly_what_cannot_be_proven() {
             tui.ask(step);
         }
         let agent = tui.agent();
-        assert_eq!(computer(&home).stuck().unwrap(), [], "its TUI is alive");
+        assert_eq!(
+            computer(home.path()).stuck().unwrap(),
+            [],
+            "its TUI is alive"
+        );
         tui.kill();
-        assert_eq!(contents(&home).owners[0].launch.state, state);
+        assert_eq!(contents(home.path()).owners[0].launch.state, state);
 
-        let stuck = computer(&home).stuck().unwrap();
+        let stuck = computer(home.path()).stuck().unwrap();
         let reasons: Vec<_> = stuck.iter().map(|session| session.reason).collect();
         assert_eq!(reasons, reason.into_iter().collect::<Vec<_>>(), "{state:?}");
         if let Some(pid) = agent {
@@ -10431,15 +12119,28 @@ fn a_killed_tui_keeps_exactly_what_cannot_be_proven() {
         }
 
         // The next TUI of the workspace, as at its start.
-        let (_live, next) = own(home.path(), "brain");
+        let (_live, next) = own(home.path(), "brain").unwrap();
         let claim = next.claim(identity("n2", "a"));
         if state == LaunchState::Spawning {
             assert!(matches!(claim, Err(ClaimRefusal::Protected { .. })));
-            assert_eq!(contents(&home).owners.len(), 1);
+            assert_eq!(contents(home.path()).owners.len(), 1);
             continue;
         }
         let _claim = claim.unwrap_or_else(|refusal| panic!("{state:?}: {refusal:?}"));
         assert!(agent.is_none_or(|pid| !runs(pid)), "one writer at a time");
+    }
+}
+
+/// Nothing of the old boot can run after a restart, so a record and a note of
+/// another boot are what a restarted computer finds.
+fn restart_computer(home: &Path) {
+    const EARLIER: &str = "00000000-0000-0000-0000-000000000001";
+    let boot = computer(home).boot_id;
+    let note = |boot: &str| home.join(format!(".config/brain/ownership/{boot}.json"));
+    std::fs::rename(note(&boot), note(EARLIER)).unwrap();
+    let record = record_path(home, &boot);
+    if record.exists() {
+        std::fs::rename(record, record_path(home, EARLIER)).unwrap();
     }
 }
 
@@ -10450,16 +12151,61 @@ fn a_restart_of_the_computer_frees_an_unprovable_claim() {
     tui.ask("claim n1 a");
     tui.ask("spawning");
     tui.kill();
-    let (_live, next) = own(home.path(), "brain");
+    let (_live, next) = own(home.path(), "brain").unwrap();
     assert!(next.claim(identity("n2", "a")).is_err());
     drop(next);
 
-    // Nothing of the old boot can run after a restart, so its file is ignored.
-    let file = brain::ownership::schema::record_path(home.path(), &computer(&home).boot_id);
-    let earlier = file.with_file_name("00000000-0000-0000-0000-000000000001.db");
-    std::fs::rename(&file, earlier).unwrap();
-    let (_live, next) = own(home.path(), "brain");
+    restart_computer(home.path());
+    let (_live, next) = own(home.path(), "brain").unwrap();
     assert!(next.claim(identity("n3", "a")).is_ok());
+}
+
+/// The case that a record which rebuilds itself gets wrong: between the loss and
+/// the moment its owner notices, a fresh process would find an empty record.
+#[test]
+fn a_fresh_process_cannot_claim_after_the_record_was_lost() {
+    type Loss = fn(&Path);
+    let deleted: Loss = |record| std::fs::remove_file(record).unwrap();
+    let replaced: Loss = |record| {
+        let copy = record.with_extension("copy");
+        std::fs::copy(record, &copy).unwrap();
+        std::fs::rename(copy, record).unwrap();
+    };
+    let cache_deleted: Loss = |record| std::fs::remove_dir_all(record.parent().unwrap()).unwrap();
+    for lose in [deleted, replaced, cache_deleted] {
+        let home = tempfile::tempdir().unwrap();
+        let mut owner = Tui::start(home.path(), "brain");
+        for step in ["claim n1 a", "spawning", "agent"] {
+            owner.ask(step);
+        }
+        let agent = owner.agent().unwrap();
+        // This one ended while starting an agent, so it can never say what runs.
+        let mut uncertain = Tui::start(home.path(), "work");
+        uncertain.ask("claim n2 b");
+        uncertain.ask("spawning");
+        uncertain.kill();
+        let mut waiting = Tui::start(home.path(), "family");
+
+        let record = record_path(home.path(), &computer(home.path()).boot_id);
+        lose(&record);
+        let folder = record.parent().unwrap();
+        let left = (folder.exists(), std::fs::read(&record).ok());
+        let lost = "Brain lost its record of running conversations.";
+        for id in ["a", "b", "c"] {
+            assert!(waiting.ask(&format!("claim n3 {id}")).starts_with(lost));
+        }
+        assert!(Tui::refused(home.path(), "fresh").starts_with(lost));
+        assert!(owner.ask("claim n3 c").starts_with(lost));
+        // Nothing was put back, nothing was stopped, and the agent goes on.
+        assert_eq!((folder.exists(), std::fs::read(&record).ok()), left);
+        assert!(runs(agent));
+
+        restart_computer(home.path());
+        assert_eq!(
+            Tui::start(home.path(), "fresh").ask("claim n3 a"),
+            "claimed"
+        );
+    }
 }
 
 #[test]
@@ -10470,7 +12216,7 @@ fn late_writes_of_a_replaced_launch_change_nothing() {
         old.ask(step);
     }
     let pid = old.agent().unwrap();
-    let before = contents(&home).owners.remove(0);
+    let before = contents(home.path()).owners.remove(0);
     old.kill();
 
     let mut new = Tui::start(home.path(), "family");
@@ -10478,18 +12224,17 @@ fn late_writes_of_a_replaced_launch_change_nothing() {
     new.ask("spawning");
     new.ask("agent");
     wait_until("the new agent's start time", || {
-        let owners = contents(&home).owners;
+        let owners = contents(home.path()).owners;
         owners[0]
             .launch
             .agent
             .as_ref()
             .is_some_and(|agent| agent.started.is_some())
     });
-    let owned = contents(&home);
+    let owned = contents(home.path());
 
     // Everything the old TUI, its hooks or a slow recovery could still send.
-    let computer = computer(&home);
-    let mut record = Record::open_or_create(&computer.path, &computer.boot_id).unwrap();
+    let mut record = Record::open(home.path(), &computer(home.path()).boot_id).unwrap();
     let (tui, nonce) = (before.launch.tui_id, before.launch.launch_nonce.as_str());
     let conversation = NativeConversation {
         frontend: AgentKind::Codex,
@@ -10504,7 +12249,7 @@ fn late_writes_of_a_replaced_launch_change_nothing() {
     assert!(!record.clear("n2", 1).unwrap());
     // Another TUI's launch.
     assert!(!record.release(tui, "n2").unwrap());
-    assert_eq!(contents(&home), owned);
+    assert_eq!(contents(home.path()), owned);
     let holder = record.owner_of(&conversation).unwrap().unwrap();
     assert_eq!(holder.launch.launch_nonce, "n2");
 }
@@ -10515,7 +12260,7 @@ fn a_tui_that_ends_normally_leaves_nothing() {
     let mut tui = Tui::start(home.path(), "brain");
     assert_eq!(tui.ask("claim n1 a"), "claimed");
     assert_eq!(tui.ask("leave"), "left");
-    assert_eq!(contents(&home), Contents::default());
+    assert_eq!(contents(home.path()), Contents::default());
 }
 
 /// Not a test of its own: the body of a helper process.
@@ -10533,21 +12278,27 @@ fn helper_process() {
 
 use std::io::{BufRead as _, BufReader, Write as _};
 use std::os::unix::process::CommandExt as _;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::process::{Child, ChildStdin, ChildStdout, Command, Stdio};
 
-use brain::ownership::handle::{ClaimRefusal, Home, Ownership};
+use brain::ownership::guard::AgentGuard;
+use brain::ownership::handle::{ClaimRefusal, Ownership};
 use brain::ownership::model::{AgentProcess, TuiId, TuiRow};
-use brain::startup_migration::live::{self, LiveGuard};
+use brain::ownership::schema::RecordError;
+use brain::startup_migration::live::LiveGuard;
 use brain::workspace::WorkspaceId;
 
 const HOME: &str = "BRAIN_TEST_OWNERSHIP_HOME";
 const WORKSPACE: &str = "BRAIN_TEST_OWNERSHIP_WORKSPACE";
 /// The test harness prints lines of its own.
 const MARK: &str = "helper: ";
+/// Ends with its TUI, like the real ones.
+const AGENT: &str = "exec sleep 600";
+/// Outlives its TUI, so that the next one has something to stop.
+const STUBBORN: &str = "trap '' HUP; exec sleep 600";
 
 /// A live TUI of `workspace` in this process.
-pub fn own(home: &Path, workspace: &str) -> (LiveGuard, Ownership) {
+pub fn own(home: &Path, workspace: &str) -> Result<(LiveGuard, Ownership), RecordError> {
     let id = WorkspaceId::new();
     let live = LiveGuard::register_tui(home, id, workspace).unwrap();
     let row = TuiRow {
@@ -10563,11 +12314,13 @@ pub fn own(home: &Path, workspace: &str) -> (LiveGuard, Ownership) {
         started_at: 1,
         superseded: false,
     };
-    let computer = Home::new(home.to_path_buf(), live::lock_held).unwrap();
-    (live, Ownership::register(computer, row).unwrap())
+    let mut computer = super::computer(home);
+    computer.guard_program = Some(env!("CARGO_BIN_EXE_brain").into());
+    Ok((live, Ownership::register(computer, row)?))
 }
 
 pub struct Tui {
+    home: PathBuf,
     child: Child,
     commands: ChildStdin,
     answers: BufReader<ChildStdout>,
@@ -10576,6 +12329,17 @@ pub struct Tui {
 
 impl Tui {
     pub fn start(home: &Path, workspace: &str) -> Self {
+        let (tui, answer) = Self::begin(home, workspace);
+        assert_eq!(answer, "ready");
+        tui
+    }
+
+    /// A TUI that may not open, and what it says about that.
+    pub fn refused(home: &Path, workspace: &str) -> String {
+        Self::begin(home, workspace).1
+    }
+
+    fn begin(home: &Path, workspace: &str) -> (Self, String) {
         let mut child = Command::new(std::env::current_exe().unwrap())
             .args(["helper_process", "--exact", "--ignored", "--nocapture"])
             .env(HOME, home)
@@ -10585,13 +12349,14 @@ impl Tui {
             .spawn()
             .unwrap();
         let mut tui = Self {
+            home: home.to_path_buf(),
             commands: child.stdin.take().unwrap(),
             answers: BufReader::new(child.stdout.take().unwrap()),
             child,
             agent: None,
         };
-        assert_eq!(tui.answer(), "ready");
-        tui
+        let answer = tui.answer();
+        (tui, answer)
     }
 
     pub fn send(&mut self, command: &str) {
@@ -10633,12 +12398,8 @@ impl Drop for Tui {
     fn drop(&mut self) {
         let _ = self.child.kill();
         let _ = self.child.wait();
-        if let Some(pid) = self.agent {
-            let _ = Command::new("kill")
-                .args(["-9", "--", &format!("-{pid}")])
-                .stderr(Stdio::null())
-                .status();
-        }
+        // The guard of a stubborn agent ends it, so nothing here needs its ID.
+        let _ = super::computer(&self.home).clear_all();
     }
 }
 
@@ -10655,8 +12416,13 @@ pub fn run() {
         return;
     };
     let workspace = std::env::var(WORKSPACE).unwrap();
-    let (_live, ownership) = own(Path::new(&home), &workspace);
+    let home = Path::new(&home);
+    let (_live, ownership) = match own(home, &workspace) {
+        Ok(owned) => owned,
+        Err(error) => return say(&error.to_string()),
+    };
     let mut leases = Vec::new();
+    let mut guard = None;
     say("ready");
     for line in std::io::stdin().lock().lines() {
         let line = line.unwrap();
@@ -10668,22 +12434,24 @@ pub fn run() {
                     say("claimed");
                 }
                 Err(ClaimRefusal::Open { workspace, .. }) => say(&format!("open {workspace}")),
+                Err(ClaimRefusal::Record(error)) => say(&error.to_string()),
                 Err(other) => say(&format!("refused {other:?}")),
             },
             ["spawning"] => {
-                leases.last_mut().unwrap().mark_spawning().unwrap();
+                guard = leases.last_mut().unwrap().mark_spawning().unwrap();
                 say("spawning");
             }
-            ["agent"] => {
-                let agent = Command::new("/bin/sh")
-                    .args(["-c", "exec sleep 600"])
+            ["agent" | "stubborn"] => {
+                let guard = guard.take().unwrap();
+                let agent = Command::new(&guard.program)
+                    .args(guard.arguments(if line == "agent" { AGENT } else { STUBBORN }))
                     .process_group(0)
                     .stdin(Stdio::null())
                     .stdout(Stdio::null())
                     .spawn()
                     .unwrap();
                 leases.last().unwrap().mark_running(agent.id()).unwrap();
-                wait_for_start_time(Path::new(&home), agent.id());
+                wait_for_agent(home, &guard, agent.id());
                 say(&format!("agent {}", agent.id()));
             }
             ["stopping"] => {
@@ -10700,19 +12468,17 @@ pub fn run() {
     }
 }
 
-/// Without its start time an agent cannot be identified later.
-fn wait_for_start_time(home: &Path, pid: u32) {
-    let computer = Home::new(home.to_path_buf(), live::lock_held).unwrap();
-    super::wait_until("the start time", || {
-        brain::ownership::schema::Record::open_read_only(&computer.path, &computer.boot_id)
-            .unwrap()
-            .unwrap()
-            .contents()
-            .unwrap()
-            .owners
-            .iter()
-            .filter_map(|owner| owner.launch.agent.as_ref())
-            .any(|agent| agent.pid == pid && agent.started.is_some())
+/// Until its guard is in place and its start time is recorded.
+fn wait_for_agent(home: &Path, guard: &AgentGuard, pid: u32) {
+    super::wait_until("the agent", || {
+        let lock = std::fs::File::open(&guard.lock).unwrap();
+        let guarded = fs2::FileExt::try_lock_shared(&lock).is_err();
+        guarded
+            && super::contents(home)
+                .owners
+                .iter()
+                .filter_map(|owner| owner.launch.agent.as_ref())
+                .any(|agent| agent.pid == pid && agent.started.is_some())
     });
 }
 ```
@@ -10724,10 +12490,11 @@ fn wait_for_start_time(home: &Path, pid: u32) {
 
 use std::collections::BTreeMap;
 use std::fs;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 
 use super::helper::Tui;
+use brain::ownership::schema::record_path;
 
 /// The exit code, and everything the command printed.
 fn brain(home: &Path, arguments: &[&str]) -> (i32, String) {
@@ -10747,33 +12514,55 @@ fn brain(home: &Path, arguments: &[&str]) -> (i32, String) {
     (output.status.code().unwrap(), text)
 }
 
-/// Every file of the record's folder, with its bytes. SQLite's shared memory
-/// changes when somebody reads.
-fn record(home: &Path) -> BTreeMap<String, Vec<u8>> {
-    fs::read_dir(home.join(".cache/brain/ownership"))
-        .unwrap()
-        .map(|entry| entry.unwrap())
-        .map(|entry| (entry.file_name().into_string().unwrap(), entry.path()))
-        .filter(|(name, _)| !name.ends_with("-shm"))
-        .map(|(name, path)| (name, fs::read(path).unwrap()))
-        .collect()
+/// Every file of the record and its note, with its bytes.
+fn files(home: &Path) -> BTreeMap<PathBuf, Vec<u8>> {
+    let mut folders = [".cache", ".config"]
+        .map(|parent| home.join(parent).join("brain/ownership"))
+        .to_vec();
+    let mut files = BTreeMap::new();
+    while let Some(folder) = folders.pop() {
+        for entry in fs::read_dir(folder).unwrap() {
+            let path = entry.unwrap().path();
+            if path.is_dir() {
+                folders.push(path);
+            } else {
+                let content = fs::read(&path).unwrap();
+                files.insert(path, content);
+            }
+        }
+    }
+    files
+}
+
+/// `brain` has conversation `a` open. `family` ended while starting `b`.
+fn two_tuis(home: &Path) -> Tui {
+    // The first command on a computer runs Brain's own migrations.
+    let (code, printed) = brain(home, &["server", "status"]);
+    assert_eq!(code, 0, "{printed}");
+    let mut open = Tui::start(home, "brain");
+    open.ask("claim n1 a");
+    let mut ended = Tui::start(home, "family");
+    ended.ask("claim n2 b");
+    ended.ask("spawning");
+    ended.kill();
+    open
+}
+
+/// Run `brain server …` and expect an exit code, a text and no change at all.
+fn expect(home: &Path, arguments: &[&str], code: i32, text: &str) {
+    let before = files(home);
+    let arguments = [&["server"], arguments].concat();
+    let (found, printed) = brain(home, &arguments);
+    assert_eq!(found, code, "{arguments:?}: {printed}");
+    assert!(printed.contains(text), "{arguments:?}: {printed}");
+    assert_eq!(files(home), before, "{arguments:?} wrote");
 }
 
 #[test]
 fn looking_and_refusing_leave_the_record_byte_for_byte() {
     let home = tempfile::tempdir().unwrap();
-    // The first command on a computer runs Brain's own migrations.
-    let (code, printed) = brain(home.path(), &["server", "status"]);
-    assert_eq!(code, 0, "{printed}");
-    let mut open = Tui::start(home.path(), "brain");
-    open.ask("claim n1 a");
-    let mut ended = Tui::start(home.path(), "family");
-    ended.ask("claim n2 b");
-    ended.ask("spawning");
-    ended.kill();
-
-    let before = record(home.path());
-    assert!(!before.is_empty());
+    let _open = two_tuis(home.path());
+    assert!(files(home.path()).len() >= 2);
     for (arguments, code, text) in [
         (&["status"][..], 0, "Needs attention"),
         (&["status", "--json"], 0, "restart-needed"),
@@ -10783,28 +12572,53 @@ fn looking_and_refusing_leave_the_record_byte_for_byte() {
         (&["release", "codex", "b", "--yes"], 1, "Restart this computer"),
         (&["release", "codex", "unknown"], 0, "Nothing to clear"),
     ] {
-        let arguments = [&["server"], arguments].concat();
-        let (found, printed) = brain(home.path(), &arguments);
-        assert_eq!(found, code, "{arguments:?}: {printed}");
-        assert!(printed.contains(text), "{arguments:?}: {printed}");
-        assert_eq!(record(home.path()), before, "{arguments:?} wrote");
+        expect(home.path(), arguments, code, text);
     }
     assert!(
         !home.path().join(".cache/brain/server/process.json").exists(),
         "looking never starts a server"
     );
 }
+
+#[test]
+fn a_lost_record_is_named_and_no_command_replaces_it() {
+    let home = tempfile::tempdir().unwrap();
+    let _open = two_tuis(home.path());
+    let boot = super::computer(home.path()).boot_id;
+    fs::remove_file(record_path(home.path(), &boot)).unwrap();
+    let lost = "until you restart this computer";
+    for (arguments, code, text) in [
+        (&["status"][..], 0, lost),
+        (&["status", "--json"], 0, r#""record": "lost""#),
+        (&["release"], 1, lost),
+        (&["release", "codex", "b", "--yes"], 1, lost),
+    ] {
+        expect(home.path(), arguments, code, text);
+    }
+}
 ```
 
-- [ ] **Step 2: Run them, and prove that they can fail.** `runtest --test ownership_processes`. Expected: 6 passed, 1 ignored (the helper's body). Then break one guard at a time in the working tree, see the named test fail, and put the line back:
+- [ ] **Step 2: Run them, and prove that they can fail.** `runtest --test ownership_processes`. Expected: 8 passed, 1 ignored (the helper's body). Then break one guard at a time in the working tree, see the named test fail, and put the line back:
 
 | Break | Must fail |
 | --- | --- |
 | `store/claims.rs`: `ON CONFLICT DO UPDATE SET launch_nonce = excluded.launch_nonce` | `one_of_two_processes_wins_each_conversation` |
-| `decision.rs`: `spawning` without a process ID reads as stopped | `a_killed_tui_keeps_exactly_what_cannot_be_proven` |
+| `decision.rs`: `spawning` without a process ID reads as stopped | `a_killed_tui_keeps_exactly_what_cannot_be_proven`, `a_restart_of_the_computer_frees_an_unprovable_claim`, `looking_and_refusing_leave_the_record_byte_for_byte` |
 | `store/claims.rs`: `delete_launch` checks `current.is_none()` and ignores the revision | `late_writes_of_a_replaced_launch_change_nothing` |
+| `schema.rs`: `open` creates a new file when the note names one that is missing | `a_fresh_process_cannot_claim_after_the_record_was_lost` |
+| `schema.rs`: `open_read_only` answers `Ok(None)` whenever the file is missing | `a_lost_record_is_named_and_no_command_replaces_it` |
 
-`git diff --stat src` must be empty afterwards. Then run the suite 20 times in a row. No failure is acceptable, and `pgrep -fl 'sleep 600'` finds nothing at the end.
+`git diff --stat src` must be empty afterwards. Then run the suite 20 times in a row, in a folder of its own:
+
+```sh
+own=$(umask 077 && mktemp -d /tmp/m3.XXXXXX)
+passed=0
+for run in $(seq 20); do TMPDIR="$own" runtest --test ownership_processes || break; passed=$run; done
+echo "$passed of 20 runs passed"
+left "$own"
+```
+
+Expected: `20 of 20 runs passed`, and `left` prints nothing. A guard's command names its test's folder, and a guard outlives every process of its agent, so no guard means no agent.
 
 - [ ] **Step 3: Both TUIs return to one server.** In `tests/server_lifecycle/recovery.rs`, in `two_tui_heartbeats_race_recovery_and_share_one_replacement_generation`, after `assert_ne!(family_recovered, Some(server.generation));`:
 
@@ -10863,7 +12677,7 @@ import unittest
 
 from isolated import verify_outbound_denied_once, wrap_loopback_only
 from m3_cases import expected_m3_keys
-from m3_computer import Gate, boot_id, started_at
+from m3_computer import Gate, Left, boot_id, left_behind, started_at
 from m3_looking import conversation_file
 from m3_matrix import select_keys
 from m3_window import wait_for
@@ -10910,11 +12724,25 @@ class CaseTests(unittest.TestCase):
         program, arguments = wrap_loopback_only("/bin/ps", ["-o", "lstart=", "-p", str(os.getpid())])
         inside = subprocess.run(
             [str(program), *arguments], capture_output=True, text=True, timeout=10, check=False,
-            env={"LC_ALL": "C"},
+            env={"LC_ALL": "C", "TZ": "UTC"},
         )
         self.assertEqual((inside.returncode, inside.stderr), (0, ""))
-        self.assertEqual(" ".join(inside.stdout.split()), started_at(os.getpid()))
+        self.assertEqual(inside.stdout.strip(), started_at(os.getpid()))
         self.assertTrue(verify_outbound_denied_once())
+
+    def test_only_what_names_the_case_may_be_killed(self) -> None:
+        listing = """\
+    1     1 /sbin/launchd
+   20    20 /x/brain __agent-guard /tmp/case-a/home/b.guards/n.lock /tmp/case-a/home/live /bin/sh -c claude
+   21    20 claude --resume one
+   30    30 somebody else, with a process ID that this case recorded
+   31    30 their child
+   40    39 /bin/sh /tmp/case-a/tools/open http://127.0.0.1
+   50    50 /x/brain __agent-guard /tmp/case-b/home/b.guards/n.lock /tmp/case-b/home/live /bin/sh -c claude
+   51    50 claude
+"""
+        left = left_behind(listing, "case-a", {20, 30})
+        self.assertEqual(left, Left(seen=[20, 21, 30, 31, 40], ours=[20, 21, 40]))
 
     def test_a_conversation_is_found_by_its_whole_id(self) -> None:
         with tempfile.TemporaryDirectory() as folder:
@@ -11190,7 +13018,7 @@ python3 -B -m unittest discover -s tests/fixtures/m1 -p 'test_m3_*.py'
 
 Expected: three import errors that name `m3_cases` and `m3_window`.
 
-- [ ] **Step 3: Open the shared helpers.** M3 reuses the M1 and M2 helpers. The patch lets the row checks take another suite's phases, gives the provider settings a name, and lets the sandbox run `/bin/ps`. Without that last line Brain cannot read start times inside the sandbox and protects every leftover agent.
+- [ ] **Step 3: Open the shared helpers.** M3 reuses the M1 and M2 helpers. The patch lets the row checks take another suite's phases, gives the provider settings a name, and lets the sandbox run `/bin/ps`. Without that last line Brain cannot read a start time or list a process group inside the sandbox.
 
 ```sh
 plan_file m3-harness.diff "$evidence/m3-harness.diff"
@@ -11775,10 +13603,12 @@ run or see. The databases are only read, to compare the two.
 """
 from __future__ import annotations
 
+import contextlib
 import dataclasses
 import json
 import os
 import pathlib
+import signal
 import socket
 import subprocess
 import tempfile
@@ -11803,6 +13633,7 @@ from registry import LoopbackNpmRegistry
 from runner import _read_brain_logs
 from workspace import create_disposable_workspace
 
+GUARD = "__agent-guard"
 OWNERS = (
     "SELECT launches.launch_nonce AS launch, tuis.workspace_name AS workspace, launches.role, "
     "launches.native_id, launches.state, launches.agent_pid, launches.agent_started "
@@ -11826,12 +13657,41 @@ class Ran:
 
 
 def started_at(pid: int) -> str:
-    """When this process started, or nothing when it is gone."""
+    """When this process started, as Brain records it, or nothing when it is gone.
+
+    Only for looking. An equal start time does not prove the same process.
+    """
     found = subprocess.run(
         ["/bin/ps", "-o", "lstart=", "-p", str(pid)],
-        capture_output=True, text=True, timeout=10, check=False, env={"LC_ALL": "C"},
+        capture_output=True, text=True, timeout=10, check=False, env={"LC_ALL": "C", "TZ": "UTC"},
     )
-    return " ".join(found.stdout.split())
+    return found.stdout.strip()
+
+
+@dataclasses.dataclass(frozen=True)
+class Left:
+    """What still runs when a case is over."""
+
+    seen: list[int]
+    ours: list[int]
+
+
+def left_behind(listing: str, folder: str, recorded: set[int]) -> Left:
+    """Read `ps -axww -o pid=,pgid=,command=` after a case.
+
+    A recorded process ID may be somebody else's by now, so its group is only
+    reported. A command that names the folder of this case is certainly ours, and
+    so is the whole group of a guard whose command does. Nothing else is killed.
+    """
+    rows = []
+    for line in listing.splitlines():
+        pid, group, command = line.split(None, 2)
+        rows.append((int(pid), int(group), command))
+    named = {pid for pid, _, command in rows if folder in command}
+    guards = {pid for pid, group, command in rows if pid == group and pid in named and GUARD in command}
+    ours = named | {pid for pid, group, _ in rows if group in guards}
+    seen = ours | {pid for pid, group, _ in rows if group in recorded}
+    return Left(sorted(seen), sorted(ours))
 
 
 def boot_id() -> str:
@@ -11905,7 +13765,7 @@ class Computer:
         self.brain_binary = brain.resolve()
         self.windows: list[Window] = []
         self.ready: set[str] = set()
-        self.agents: dict[int, str] = {}
+        self.agents: set[int] = set()
         self._base = context.base
         self._screen = require_m2_screen()
         self.workspaces: dict[str, Workspace] = {}
@@ -12033,8 +13893,20 @@ class Computer:
         for workspace in self.workspaces.values():
             self.ready |= find_verified_ready_launch_ids(self.home, workspace.id, self.frontend)
 
+    def ownership_folders(self) -> tuple[pathlib.Path, pathlib.Path]:
+        """Where the record is, and where the note that knows it is."""
+        return self.home / ".cache" / "brain" / "ownership", self.home / ".config" / "brain" / "ownership"
+
     def record_file(self) -> pathlib.Path:
-        return self.home / ".cache" / "brain" / "ownership" / f"{boot_id()}.db"
+        return self.ownership_folders()[0] / f"{boot_id()}.db"
+
+    def restart(self) -> None:
+        """Leave what a restarted computer finds: a record and a note of another boot."""
+        cache, notes = self.ownership_folders()
+        earlier = uuid.uuid4()
+        (cache / f"{boot_id()}.db").rename(cache / f"{earlier}.db")
+        (cache / f"{boot_id()}.guards").rename(cache / f"{earlier}.guards")
+        (notes / f"{boot_id()}.json").rename(notes / f"{earlier}.json")
 
     def owners(self, workspace: str | None = None) -> list[dict[str, Any]]:
         """Every launch in the ownership record of this boot."""
@@ -12047,9 +13919,7 @@ class Computer:
             found = [dict(zip(names, row)) for row in rows.fetchall()]
         finally:
             connection.close()
-        for owner in found:
-            if owner["agent_pid"]:
-                self.agents[owner["agent_pid"]] = owner["agent_started"]
+        self.agents |= {owner["agent_pid"] for owner in found if owner["agent_pid"]}
         return [owner for owner in found if workspace in (None, owner["workspace"])]
 
     def saved(self, workspace: str) -> list[dict[str, str]]:
@@ -12068,24 +13938,26 @@ class Computer:
 
     # The end of a case.
 
-    def left_agents(self) -> list[int]:
-        """Agents of this case that still run, and whatever names its folder."""
+    def left(self) -> Left:
         self.owners()
-        # A reused process ID has another start time.
-        left = {pid for pid, started in self.agents.items() if started and started_at(pid) == started}
         running = subprocess.run(
-            ["/bin/ps", "-axo", "pid=,command="], capture_output=True, text=True, timeout=10, check=True
+            ["/bin/ps", "-axww", "-o", "pid=,pgid=,command="], capture_output=True, text=True, timeout=10, check=True
         )
-        left |= {int(line.split()[0]) for line in running.stdout.splitlines() if str(self._base) in line}
-        return sorted(left)
+        # The random name of the folder, which a resolved path has as well.
+        return left_behind(running.stdout, self._base.name, self.agents)
 
-    def left_server(self) -> list[int]:
-        record = self.home / ".cache" / "brain" / "server" / "process.json"
+    def server(self) -> int | None:
+        """The shared server of this computer. Its command names its generation, which is random."""
+        file = self.home / ".cache" / "brain" / "server" / "process.json"
         try:
-            pid = int(json.loads(record.read_text(encoding="utf-8"))["pid"])
+            record = json.loads(file.read_text(encoding="utf-8"))
+            pid, generation = int(record["pid"]), str(uuid.UUID(record["generation"]))
         except (OSError, ValueError, KeyError):
-            return []
-        return [pid] if started_at(pid) else []
+            return None
+        found = subprocess.run(
+            ["/bin/ps", "-ww", "-o", "command=", "-p", str(pid)], capture_output=True, text=True, timeout=10, check=False
+        )
+        return pid if generation in found.stdout else None
 
     def finish(self) -> dict[str, Any]:
         """Close what is open and report what stayed, before anything is cleaned up."""
@@ -12100,12 +13972,14 @@ class Computer:
             server_ended = False
         evidence = {
             "owners_left": len(self.owners()),
-            "agents_left": len(self.left_agents()),
+            "agents_left": len(self.left().seen),
             "server_ended": server_ended,
             "tuis_killed": sum(window.killed for window in self.windows),
         }
-        for pid in self.left_agents() + self.left_server():
-            os.kill(pid, 9)
+        server = self.server()
+        for pid in self.left().ours + ([server] if server else []):
+            with contextlib.suppress(ProcessLookupError):
+                os.kill(pid, signal.SIGKILL)
         return {
             "ownership": evidence,
             "windows_closed": not open_windows,
@@ -12114,11 +13988,6 @@ class Computer:
             ),
             "trust_unchanged": self.trust == _hash_trust_files(self.home, self.frontend),
         }
-
-
-def other_boot() -> str:
-    """A name the record would have had before this computer started."""
-    return str(uuid.uuid4())
 ```
 
 **File `tests/fixtures/m1/m3_scene.py`**
@@ -12811,7 +14680,9 @@ if __name__ == "__main__":
     raise SystemExit(main())
 ```
 
-- [ ] **Step 5: See them pass.** The Step 2 command: 14 tests, `OK`. Then `runtest --test m1_harness --test m2_harness`: the M1 and M2 checks of the shared helpers still pass.
+- [ ] **Step 5: See them pass.** The Step 2 command: 15 tests, `OK`. Then `runtest --test m1_harness --test m2_harness`: the M1 and M2 checks of the shared helpers still pass.
+
+What the harness may kill at the end of a case: processes whose command names the case's own folder, which has a random name, the group of a guard whose command does, and the server whose command names the recorded generation. A recorded process ID alone is only counted, so a case fails instead of killing somebody else's process.
 
 - [ ] **Step 6: Run O01, O02 and O03.** Set up once, and reuse it in Tasks 19 and 20:
 
@@ -12829,7 +14700,7 @@ o_cases() { # o_cases <name of the report> <--row O01 | --cases O01:pi,O02:codex
 o_cases o01 --row O01; o_cases o02 --row O02; o_cases o03 --row O03
 ```
 
-Expected: 3, 1 and 6 cases pass. A failure prints its phase and reason, and the row in the report holds more. Rerun only the failed case with `--cases`. These runs guide the work. The evidence for the milestone is Task 22's run on the release binary.
+Expected: 3, 1 and 6 cases pass. A failure prints its phase and reason, and the row in the report holds more. Rerun only the failed case with `--cases`. These runs guide the work. The evidence for the milestone is the [full gate](#the-full-gate-once-by-the-coordinator) on the release binary.
 
 A failed phase is a fault in the product until shown otherwise. Change an expectation only when the spec says the product is right.
 
@@ -13131,7 +15002,7 @@ HANDLERS = {
 
 Two facts about Codex 0.180.0 shape O05. It refuses by itself to open a conversation that another process is writing, and it sends its start event only with the next prompt. So the Codex case first sees Codex's own refusal, where nothing changes hands. Then it closes the other tab's agent, switches, and lets Brain refuse the claim that the first tab still reserves.
 
-- [ ] **Step 4: See it pass.** The Step 2 command: 6 tests, `OK`.
+- [ ] **Step 4: See it pass.** The Step 2 command: 7 tests, `OK`.
 
 - [ ] **Step 5: Run O04, O05, O06, O10 and O11** with `o_cases`, one row each. Expected: 3, 3, 3, 1 and 1 cases pass.
 
@@ -13197,13 +15068,13 @@ pub(super) fn wait_at_test_spawn_gate(path: Option<std::ffi::OsString>) {
 }
 ```
 
-In `Preparation::spawn`, right after the block that calls `lease.mark_spawning()` (Task 6, Step 6, addition 1):
+In `Preparation::spawn`, right after the `if let` block around `match lease.mark_spawning()` (Task 6, Step 6, addition 1):
 
 ```rust
         super::ownership::wait_at_test_spawn_gate(std::env::var_os("BRAIN_TEST_SPAWN_GATE"));
 ```
 
-- [ ] **Step 4: See it pass.** The Step 2 command: 9 passed.
+- [ ] **Step 4: See it pass.** The Step 2 command: 11 passed.
 
 - [ ] **Step 5: Write the failing harness tests.** `plan_file tests/fixtures/m1/test_m3_launcher.py`. In `test_m3_cases.py` import `AXES` from `m3_cases` and `handlers` from `m3_matrix`, and add:
 
@@ -13250,14 +15121,20 @@ def group_of(pid: int) -> list[int]:
     return [int(member) for member in found.stdout.split()]
 
 
-def command_of(pid: int) -> str:
-    """The name of a process, or nothing when it is gone."""
-    found = subprocess.run(["ps", "-o", "comm=", "-p", str(pid)], capture_output=True, text=True)
-    return os.path.basename(found.stdout.strip())
+def runs(launcher: pathlib.Path, pid: int) -> bool:
+    """Whether this process is this test's launcher. Its folder has a random name."""
+    found = subprocess.run(["ps", "-ww", "-o", "command=", "-p", str(pid)], capture_output=True, text=True)
+    return found.stdout.startswith(str(launcher))
+
+
+def end(launcher: pathlib.Path, group: int) -> None:
+    """End what a failed test left, and nothing else."""
+    if runs(launcher, group):
+        os.killpg(group, signal.SIGKILL)
 
 
 class OutlivingLauncherTests(unittest.TestCase):
-    def start(self, *arguments: str) -> tuple[subprocess.Popen[str], int]:
+    def start(self, *arguments: str) -> tuple[subprocess.Popen[str], pathlib.Path, int]:
         folder = tempfile.TemporaryDirectory()
         self.addCleanup(folder.cleanup)
         launcher = CompiledFixtureLauncher(
@@ -13276,22 +15153,24 @@ class OutlivingLauncherTests(unittest.TestCase):
         self.addCleanup(owner.stdout.close)
         self.addCleanup(owner.wait)
         self.addCleanup(owner.kill)
-        return owner, int(owner.stdout.readline())
+        agent = int(owner.stdout.readline())
+        self.addCleanup(end, launcher.launcher_path, agent)
+        return owner, launcher.launcher_path, agent
 
     def test_it_stays_after_a_kill_and_ends_with_a_normal_stop(self) -> None:
-        owner, agent = self.start("-c", "read forever")
+        owner, launcher, agent = self.start("-c", "read forever")
         wait_for("the real program", lambda: len(group_of(agent)) == 2, 5.0)
         owner.kill()
         owner.wait()
         wait_for("the real program to end", lambda: group_of(agent) == [agent], 5.0)
-        self.assertEqual(command_of(agent), "claude")
+        self.assertTrue(runs(launcher, agent))
         os.killpg(agent, signal.SIGHUP)
-        self.assertEqual(command_of(agent), "claude")
+        self.assertTrue(runs(launcher, agent))
         os.killpg(agent, signal.SIGTERM)
-        wait_for("the launcher to end", lambda: not command_of(agent), 5.0)
+        wait_for("the launcher to end", lambda: not runs(launcher, agent), 5.0)
 
     def test_a_normal_end_passes_through(self) -> None:
-        owner, _agent = self.start("-c", "exit 7")
+        owner, _launcher, _agent = self.start("-c", "exit 7")
         self.assertEqual(owner.stdout.readline().strip(), "7")
 
 
@@ -13301,7 +15180,7 @@ if __name__ == "__main__":
 
 Run `python3 -B -m unittest discover -s tests/fixtures/m1 -p 'test_m3_*.py'`. Expected: `CompiledFixtureLauncher` takes no `outlives_brain`, and `O07`, `O08`, `O09` and `O12` have no handler.
 
-- [ ] **Step 6: Write the stand-in and the cases.** An agent whose terminal is gone usually ends by itself, so O07 runs it behind a launcher that stays:
+- [ ] **Step 6: Write the stand-in and the cases.** An agent whose terminal is gone usually ends by itself, and its guard with it. So O07 runs it behind a launcher that stays. The launcher ignores the hangup, and it stays only when the terminal is really closed:
 
 ```sh
 plan_file m3-launcher.diff "$evidence/m3-launcher.diff"
@@ -13312,13 +15191,14 @@ git apply --check "$evidence/m3-launcher.diff" && git apply "$evidence/m3-launch
 
 ```diff
 diff --git a/tests/fixtures/m1/launcher.py b/tests/fixtures/m1/launcher.py
-index 774f31a..a67cf61 100644
+index 774f31a..1f4a102 100644
 --- a/tests/fixtures/m1/launcher.py
 +++ b/tests/fixtures/m1/launcher.py
-@@ -22,14 +22,17 @@ _VERSION_HELP_FLAGS: frozenset[str] = frozenset({"--version", "-V", "--help", "-
+@@ -22,14 +22,18 @@ _VERSION_HELP_FLAGS: frozenset[str] = frozenset({"--version", "-V", "--help", "-
 
  _C_SOURCE_TEMPLATE = r"""
  #include <errno.h>
++#include <poll.h>
 +#include <signal.h>
  #include <stdio.h>
  #include <stdlib.h>
@@ -13333,16 +15213,14 @@ index 774f31a..a67cf61 100644
  static const char *SOCK_PATH = __SOCK_PATH__;
 
  static int coordinate(const char *line, char *reply, size_t reply_cap) {
-@@ -91,12 +94,34 @@ static int is_probe_invocation(int argc, char **argv) {
+@@ -91,12 +95,33 @@ static int is_probe_invocation(int argc, char **argv) {
      return 0;
  }
 
 +/* Stands in for an agent that ignores its closed terminal. The real CLI runs as
-+   a child in the same process group. When it ends because Brain was killed, this
-+   process stays, with the process ID that Brain recorded. A normal end passes
-+   through. */
++   a child in the same process group. When it ends because its terminal is gone,
++   this process stays until a signal ends it. A normal end passes through. */
 +static void run_and_outlive(char **argv) {
-+    pid_t brain = getppid();
 +    signal(SIGHUP, SIG_IGN);
 +    pid_t child = fork();
 +    if (child == 0) {
@@ -13352,9 +15230,10 @@ index 774f31a..a67cf61 100644
 +    }
 +    int status = 0;
 +    while (waitpid(child, &status, 0) < 0 && errno == EINTR) {}
-+    /* A dying Brain closes the terminal shortly before its children move. */
-+    for (int tries = 0; tries < 20 && getppid() == brain; tries++) usleep(25000);
-+    while (getppid() != brain) pause();
++    struct pollfd terminal = {.fd = STDIN_FILENO, .events = POLLIN};
++    if (poll(&terminal, 1, 0) == 1 && (terminal.revents & POLLHUP)) {
++        for (;;) pause();
++    }
 +    _exit(WIFEXITED(status) ? WEXITSTATUS(status) : 1);
 +}
 +
@@ -13422,7 +15301,7 @@ from typing import Any, Iterator
 from isolated import IsolatedContext, build_child_path
 from launcher import CompiledFixtureLauncher
 from m2_state import query_receiver_jobs
-from m3_computer import other_boot, started_at
+from m3_computer import started_at
 from m3_scene import Run, Scene, play_case
 from m3_window import Stuck, wait_for
 from runner import _resolve_frontend_binary
@@ -13521,8 +15400,7 @@ def interrupted_start(scene: Scene) -> None:
     )
     window.quit()
 
-    record = computer.record_file()
-    record.rename(record.with_name(f"{other_boot()}.db"))
+    computer.restart()
     window = computer.open("brain")
     scene.owned(window, "brain", native_id)
     later = scene.ask(window)
@@ -13554,7 +15432,9 @@ def lost_server(scene: Scene) -> None:
             scene.deliver(second)
             scene.wait("two jobs", lambda: len(query_receiver_jobs(jobs)) == 2)
             lost = computer.logs().count(LOST_SERVER)
-            os.kill(computer.status()["server"]["pid"], signal.SIGKILL)
+            server = computer.server()
+            assert server is not None and server == computer.status()["server"]["pid"]
+            os.kill(server, signal.SIGKILL)
             scene.wait("both TUIs to miss it", lambda: computer.logs().count(LOST_SERVER) >= lost + 2)
         finally:
             held.set()
@@ -13594,7 +15474,7 @@ from __future__ import annotations
 
 import hashlib
 
-from m3_computer import Computer, other_boot
+from m3_computer import Computer
 from m3_crashes import killed_while_starting
 from m3_scene import Scene, play_case
 
@@ -13616,17 +15496,17 @@ def there_and_back(scene: Scene) -> None:
     word = scene.model.matched_nonce_order()[0]
     hooks = installed_hooks(computer)
     assert hooks, "0.124.0 installed no hook"
-    folder = computer.record_file().parent
+    folders = computer.ownership_folders()
 
     waiting = computer.brain("workspace", "list")
     scene.check(
         "update_waits",
-        waiting.code == WAITS_FOR_OLDER_TUIS and "brain" in waiting.err and not folder.exists(),
+        waiting.code == WAITS_FOR_OLDER_TUIS and "brain" in waiting.err and not any(folder.exists() for folder in folders),
         f"exit {waiting.code} while the older TUI is open",
     )
     window.quit()
     computer.settle()
-    updated = folder.is_dir() and installed_hooks(computer) != hooks
+    updated = folders[0].is_dir() and installed_hooks(computer) != hooks
     window = computer.open("brain")
     scene.owned(window, "brain", native_id)
     later = scene.ask(window)
@@ -13641,13 +15521,13 @@ def there_and_back(scene: Scene) -> None:
     refused = computer.brain(*down)
     scene.check(
         "downgrade_refused",
-        refused.code != 0 and "Restart this computer" in refused.err and folder.is_dir(),
+        refused.code != 0 and "Restart this computer" in refused.err and all(folder.is_dir() for folder in folders),
         f"exit {refused.code} with a protected conversation",
     )
-    record = computer.record_file()
-    record.rename(record.with_name(f"{other_boot()}.db"))
+    computer.restart()
     restored = computer.brain(*down)
-    clean = restored.code == 0 and not folder.exists() and installed_hooks(computer) == hooks
+    clean = restored.code == 0 and not any(folder.exists() for folder in folders)
+    clean = clean and installed_hooks(computer) == hooks
     window = computer.open("brain", program=older)
     later = scene.ask(window)
     scene.check(
@@ -13674,11 +15554,11 @@ def installed_hooks(computer: Computer) -> dict[str, str]:
 HANDLERS = {"O12": lambda run, key: play_case(run, key, there_and_back, names=("brain",), settled=False)}
 ```
 
-- [ ] **Step 7: See them pass.** The Step 5 command: 18 tests, `OK`.
+- [ ] **Step 7: See them pass.** The Step 5 command: 19 tests, `OK`.
 
 - [ ] **Step 8: Run O07, O08, O09 and O12** with `o_cases`, one row each. Expected: 3, 1, 3 and 1 cases pass. O12 opens the older Brain from `$evidence/brain-0.124`, updates, is refused a downgrade, and goes back.
 
-- [ ] **Step 9: Document.** Testing: the spawn gate, the outliving launcher, and that O08 and O12 stand in for a restart of the computer by renaming the record to another boot's name.
+- [ ] **Step 9: Document.** Testing: the spawn gate, the outliving launcher, and that O08 and O12 stand in for a restart of the computer by renaming the record, its note and its guards to another boot's name.
 
 - [ ] **Step 10: Commit** with gate G. Version 0.128.4. Subject: `test(ownership): crash, recover, update and go back with real Brain (v0.128.4)`.
 
@@ -13695,22 +15575,22 @@ Each task updated the docs it touched. This one rereads them against the code, b
 
 | Document | Must be true at the end |
 | --- | --- |
-| Glossary | TUI ID, launch, native conversation, ownership record, claim, leftover agent, protected, stuck session, each with its place in the code |
-| Architecture | `src/ownership/` in the module list, with each file's job. The two authorities and the diagram of the spec. The order of a start and of a quit. What runs on a worker. Protocol 4. |
-| Features | `brain server status` and its `--json`, `brain server release` with every result and exit code, the two receiver rows, **Clear a stuck session**, the refused switch, what `brain killall` stops |
-| Data model | The three tables, the per-boot file, grant 2, `binding-refused.json`, the two JSON objects with their values, and which schemas did not change |
-| Integrations | The hook order, the compatibility table, the migration, what each frontend does when a conversation is already open, and that Brain's Codex starts no managed daemon, so the recorded process is the one that writes |
+| Glossary | TUI ID, launch, native conversation, ownership record, its note, lost record, claim, guard, leftover agent, protected, stuck session, each with its place in the code |
+| Architecture | `src/ownership/` in the module list, with each file's job. The two authorities and the diagram of the spec. The order of a start and of a quit. The guard between Brain and each agent, and who may signal what. When a record is created, and what stops when it is lost. What runs on a worker. Protocol 4. |
+| Features | `brain server status` and its `--json`, `brain server release` with every result and exit code, the two receiver rows, **Clear a stuck session**, the refused switch, what `brain killall` stops, what a person sees while the record is lost or damaged |
+| Data model | The four tables, the per-boot file, its note, the guard files, grant 2 with `ownership_id`, `binding-refused.json`, the two JSON objects with their values, and which schemas did not change |
+| Integrations | The hook order, the compatibility table, the migration, what each frontend does when a conversation is already open, and that Brain's Codex starts no managed daemon, so the agent writes from inside the group that its guard leads. The recorded process ID is the guard's. |
 | Keybindings | The palette row without a shortcut, Enter on a stopped tab |
 | Config | No new setting. The record is not configuration. |
 | Testing | The process tests, the O cases, the gate with three matrices, and the pinned values: epoch 5, protocol 4 |
 | Decisions | G1 to G4 and H1 with their rejected options, in the words of the spec |
-| Adding an agent frontend | Start and stop events must claim through the shared hooks. `accepts_session_id`. One launch leads its own process group. |
+| Adding an agent frontend | Start and stop events must claim through the shared hooks. `accepts_session_id`. One launch is one process group, led by its guard: what leaves the group is not tracked. |
 | `AGENTS.md` | A docs-contract row, and the stdout rule |
 
 The docs-contract row, after the one for the brain HTTP server:
 
 ```markdown
-| Live ownership: the record under `~/.cache/brain/ownership/`, what counts as proof that an agent stopped, `brain server status`, `brain server release`, or the refused switch | `docs/architecture.md` + `docs/data-model.md` + `docs/integrations.md` + `docs/features.md` + `docs/decisions.md` (pure decisions, store and recovery in `src/ownership/`; claims in `src/agent/controller/ownership.rs` and the hooks; TUI side in `src/tui/app_ownership/`; commands in `src/command/server/`) |
+| Live ownership: the record under `~/.cache/brain/ownership/`, its note under `~/.config/brain/ownership/`, the agent guard, what counts as proof that an agent stopped, what happens when the record is lost, `brain server status`, `brain server release`, or the refused switch | `docs/architecture.md` + `docs/data-model.md` + `docs/integrations.md` + `docs/features.md` + `docs/decisions.md` (pure decisions, store, guard and recovery in `src/ownership/`; claims in `src/agent/controller/ownership.rs` and the hooks; TUI side in `src/tui/app_ownership/`; commands in `src/command/server/`) |
 ```
 
 In both places where `AGENTS.md` lists what may go to stdout, add `` `server status` and `server release` ``.
@@ -13719,93 +15599,144 @@ In both places where `AGENTS.md` lists what may go to stdout, add `` `server sta
 
 ```sh
 grep -rnE 'epoch (is )?4|protocol (is |version )?3|grant schema 1|live TUI count' docs AGENTS.md \
-  | grep -v 'docs/superpowers/\|docs/code-walkthroughs/\|docs/product-manager/'
+  | grep -v 'docs/superpowers/\|docs/code-walkthroughs/\|docs/product-manager/' || true
 runtest --test workspace_docs
 ```
 
 Expected: each match is history and says so, or is corrected.
 
-- [ ] **Step 3: Roadmap.** Set the M3 row to "Implemented on the milestone branch. Verification pending", and link the spec and this plan. Task 22 adds the results.
+- [ ] **Step 3: Roadmap.** Set the M3 row to "Implemented on the milestone branch. Verification pending", and link the spec and this plan. The [full gate](#the-full-gate-once-by-the-coordinator) adds the results.
 
 - [ ] **Step 4: Commit** with gate G, without Clippy when only Markdown changed. Version 0.128.5. Subject: `docs: reconcile live ownership with the code (v0.128.5)`.
 
-### Task 22: The milestone gate
+### Task 22: Focused proof and strict lint
 
-help-me-pick: implement L3 (hours=2 cause=known material=familiar stakes=high verified=yes)
+help-me-pick: implement L2 (hours=1 cause=known material=familiar stakes=high verified=yes)
 
-Follow **The milestone gate** in [testing](/docs/testing.md). Everything below runs on one clean commit, in one shell, on a Mac that is otherwise idle. A fix means a new commit, and the affected checks again.
+This is the end of the implementation work. It proves what the milestone changed, on one clean commit, and stops there. The whole suite and the live matrices belong to the [full gate](#the-full-gate-once-by-the-coordinator), which runs once, on the merged revision.
 
-- [ ] **Step 1: Offline first, once.**
-
-```sh
-test -z "$(git status --porcelain)"; revision=$(git rev-parse HEAD)
-cargo test --profile fast-test 2>&1 | tee "$evidence/suite.txt" | grep -E '^test result|FAILED|panicked'
-cargo clippy --release --all-targets -- -D warnings
-```
-
-Expected: no failure and no warning. Note the totals and the ignored tests.
-
-- [ ] **Step 2: Ask which matrices are needed.** The base is the last commit whose M1 and M2 matrices passed. It is named in the roadmap or in the newest milestone record under `docs/`.
+- [ ] **Step 1: Run the suites that this milestone wrote or changed, and Clippy.** The subshell stops at the first failure, and its exit status is the result. Nothing is piped, so nothing can hide it.
 
 ```sh
-python3 -B scripts/gate_scope.py <that commit>
+proof() (
+  set -euo pipefail
+  test -z "$(git status --porcelain)"
+  runtest --lib -- ownership:: agent:: state:: server:: command::server startup_migration:: \
+    pty_pane:: cli:: tui::app_ownership tui::app_brain tui::runtime tui::overlay tui::palette tasks::shortcuts
+  runtest --test agent_guard --test ownership_processes --test ownership_hooks \
+    --test hook_integration --test server_control --test server_lifecycle --test startup_migration \
+    --test live_updates --test receiver_details_cli --test status_read_only --test m1_harness \
+    --test module_structure --test agent_registry_boundary --test workspace_docs
+  cargo clippy --release --all-targets -- -D warnings
+)
+own=$(umask 077 && mktemp -d /tmp/m3.XXXXXX)
+TMPDIR="$own" proof >"$evidence/proof.txt" 2>&1; echo "focused proof: exit $?"
+grep -E '^test result|^error|FAILED|panicked' "$evidence/proof.txt"
+left "$own"
 ```
 
-Expected: `live matrices: needed`, because launches, hooks and the server changed. When a later fix touches only documentation or the version, run it again with the commit of the last green run as the base. `not needed` keeps the evidence.
+Expected: `focused proof: exit 0`, no suite with 0 passed, and nothing from `left`. `m1_harness` runs the offline tests of the live harness, `test_m3_*.py` included. A red suite is fixed in the task it belongs to, red first, and then this step runs again.
 
-- [ ] **Step 3: Build the binaries.**
+- [ ] **Step 2: Rerun only the live rows that changed since they passed.** Each O row passed in Tasks 18 to 20. Compare the commit of that run with `HEAD`. If a later commit changed what a row exercises, run that row again with `o_cases`. Do not run a matrix.
 
-```sh
-cargo build --release --locked --bin brain --example m2_screen
-cargo build --profile fast-test --locked --bin brain --features test-leases --target-dir target/test-leases
-sha=$(shasum -a 256 target/release/brain | cut -d' ' -f1)
-lease_sha=$(shasum -a 256 target/test-leases/fast-test/brain | cut -d' ' -f1)
-```
-
-- [ ] **Step 4: Run the three matrices, one after another.** M3 first: it is the shortest, about 7 minutes, and the likeliest to find something.
-
-```sh
-python3 -B scripts/check_m3_ownership.py --matrix all --brain target/release/brain \
-  --older-brain "$evidence/brain-0.124" --supported-dir "$tools" --results "$evidence/m3.jsonl"
-for suite in m1_trust m2_sessions; do
-  python3 -B "scripts/check_$suite.py" --matrix all --brain target/release/brain \
-    --lease-brain target/test-leases/fast-test/brain \
-    --supported-dir "$tools" --results "$evidence/${suite%%_*}.jsonl"
-done
-```
-
-Expected: 29, 56 and 88 cases pass. The runners rerun up to five failed cases themselves. Never rerun a matrix for a flaky case: work on it with `--cases`, and track each `flaked` row as a task. Stop a broken run early with Ctrl+C.
-
-- [ ] **Step 5: Validate all three reports independently.**
-
-```sh
-python3 -B scripts/check_m3_ownership.py --validate "$evidence/m3.jsonl" --revision "$revision" --binary-sha256 "$sha"
-for suite in m1 m2; do
-  python3 -B scripts/check_m2_sessions.py --validate "$evidence/$suite.jsonl" --suite "$suite" \
-    --revision "$revision" --binary-sha256 "$sha" --lease-binary-sha256 "$lease_sha"
-done
-test "$(git rev-parse HEAD)" = "$revision" && test -z "$(git status --porcelain)"
-pgrep -fl 'brain-m1-' && exit 1 || true
-```
-
-Expected: three `OK` lines and no process left from a case.
-
-- [ ] **Step 6: Record the result.** In the roadmap, a section **M3 verification** like M1's and M2's: the revision, the version, and one row each for the suite with Clippy, the three matrices and the review. Say what did not run: Linux is simulated only, and no real provider was used. This is a documentation commit, version 0.128.6, subject `docs(roadmap): record the M3 verification (v0.128.6)`. `gate_scope.py "$revision"` must then print `not needed`.
-
-- [ ] **Step 7: Do not install, push, merge or publish.** Report the revision, where the evidence is, the totals, every flake and what stayed unverified.
+- [ ] **Step 3: Hand over.** Report the revision, the versions, the result of Step 1, which rows ran on which commit, each deviation from this plan with its reason, and what stayed unverified. Do not install, push, merge or publish.
 
 ## Final review
 
 help-me-pick: bug-hunting-and-code-review L3 (hours=3 cause=known material=familiar stakes=high verified=yes)
 
 - [ ] Reread every architecture section this milestone touched against the code, and record each correction (`AGENTS.md`, "Reconcile the architecture docs when a milestone closes").
-- [ ] Request an independent review of the whole branch, from `84c030d6eae08921dafed849c4f281f8cd7c74c9` to the verified commit. Give the reviewer the spec, this plan and the reports, and these questions:
+- [ ] Request an independent review of the whole branch, from `84c030d6eae08921dafed849c4f281f8cd7c74c9` to the commit of Task 22. Give the reviewer the spec, this plan and the reports, and these questions:
   1. Can two agents write one conversation, in any order of crash, restart, update and late event?
-  2. Can Brain signal a process that is not the agent it recorded?
+  2. Can Brain signal, or ask a guard to stop, anything except the agent it recorded? Is there a place that trusts a process ID and a start time?
   3. Can a claim be cleared without proof, by any command, key, migration or test hook?
-  4. Does anything probe, wait or open a database on the UI thread, or probe inside a transaction?
-  5. Does any status, log or file hold what the privacy section forbids?
-- [ ] Reproduce each finding, fix it red first in its own versioned commit, and rerun the checks it affects. Ask `gate_scope.py` whether the matrices are needed again.
+  4. Between the loss of the record and the next restart, can any process, new or old, get a conversation, start a receiver job or free a claim? Can any path create a second record in one boot?
+  5. Does anything probe, wait or open a database on the UI thread, or probe inside a transaction?
+  6. Does any status, log or file hold what the privacy section forbids?
+- [ ] Reproduce each finding, fix it red first in its own versioned commit, and rerun the focused suites it affects. The live matrices wait for the full gate.
+
+## The full gate, once, by the Coordinator
+
+Not a task for an implementer. The Coordinator runs it after the reviews, when the branch holds the latest `main` and its final version, so that it runs once and on the revision that is merged. Read **The milestone gate** in [testing](/docs/testing.md) first. Use a Mac that is otherwise idle and a shell of its own. `-e` and `pipefail` end that shell at the first failure, because nothing after a failure counts.
+
+- [ ] **Step 1: Set up.** Steps 1 to 5 share this shell.
+
+```sh
+set -euo pipefail
+export CARGO_TERM_COLOR=never
+test -z "$(git status --porcelain)"; revision=$(git rev-parse HEAD)
+evidence=$(umask 077 && mktemp -d "${TMPDIR:-/tmp}/brain-m3-gate.XXXXXXXX"); echo "$evidence"
+# Every case runs below this folder. Short, because it holds Unix sockets.
+cases=$(umask 077 && mktemp -d /tmp/m3.XXXXXX)
+# Processes whose command names a folder. Only for a folder that this run made.
+left() {
+  local listing
+  listing=$(ps -axww -o pid=,command=)
+  printf '%s\n' "$listing" | grep -F -- "$1" || true
+}
+```
+
+- [ ] **Step 2: Offline first, once.** Cargo's own exit status decides, not what `grep` finds.
+
+```sh
+suite=0
+TMPDIR="$cases" cargo test --profile fast-test >"$evidence/suite.txt" 2>&1 || suite=$?
+grep -E '^test result|^error|FAILED|panicked' "$evidence/suite.txt" || true
+echo "suite: exit $suite"; test "$suite" -eq 0
+cargo clippy --release --all-targets -- -D warnings
+```
+
+Expected: `suite: exit 0` and no warning. Note the totals and the ignored tests.
+
+- [ ] **Step 3: Ask which matrices are needed.** The base is the last commit whose M1 and M2 matrices passed. It is named in the roadmap or in the newest milestone record under `docs/`.
+
+```sh
+python3 -B scripts/gate_scope.py <that commit>
+```
+
+Expected: `live matrices: needed`, because launches, hooks and the server changed. If `main` moves again after this gate and only documentation or the version changed, ask again with this gate's revision as the base. `not needed` keeps the evidence.
+
+- [ ] **Step 4: Build, then run the three matrices, one after another.** M3 first: it is the shortest, about 7 minutes, and the likeliest to find something. The older Brain is built from its own commit, outside the repository.
+
+```sh
+cargo build --release --locked --bin brain --example m2_screen
+cargo build --profile fast-test --locked --bin brain --features test-leases --target-dir target/test-leases
+older="$evidence/older" && mkdir "$older"
+git archive 84c030d6eae08921dafed849c4f281f8cd7c74c9 | tar -x -C "$older"
+cargo build --release --locked --bin brain --manifest-path "$older/Cargo.toml" --target-dir "$older/target"
+tools="$evidence/tools" && mkdir "$tools"
+ln -s "$(command -v claude)" "$tools/claude" && ln -s "$(command -v codex)" "$tools/codex"
+
+TMPDIR="$cases" python3 -B scripts/check_m3_ownership.py --matrix all --brain target/release/brain \
+  --older-brain "$older/target/release/brain" --supported-dir "$tools" --results "$evidence/m3.jsonl"
+for suite in m1_trust m2_sessions; do
+  TMPDIR="$cases" python3 -B "scripts/check_$suite.py" --matrix all --brain target/release/brain \
+    --lease-brain target/test-leases/fast-test/brain \
+    --supported-dir "$tools" --results "$evidence/${suite%%_*}.jsonl"
+done
+```
+
+Expected: 29, 56 and 88 cases pass. The runners rerun up to five failed cases themselves. Never rerun a matrix for a flaky case: work on it with `--cases`, and track each `flaked` row as a task. Stop a broken run early with Ctrl+C. A fix means a new commit, its focused suites, and then this gate again from Step 1.
+
+- [ ] **Step 5: Validate all three reports independently, and look for leftovers of this run.**
+
+```sh
+sha=$(shasum -a 256 target/release/brain | cut -d' ' -f1)
+lease_sha=$(shasum -a 256 target/test-leases/fast-test/brain | cut -d' ' -f1)
+python3 -B scripts/check_m3_ownership.py --validate "$evidence/m3.jsonl" --revision "$revision" --binary-sha256 "$sha"
+for suite in m1 m2; do
+  python3 -B scripts/check_m2_sessions.py --validate "$evidence/$suite.jsonl" --suite "$suite" \
+    --revision "$revision" --binary-sha256 "$sha" --lease-binary-sha256 "$lease_sha"
+done
+test "$(git rev-parse HEAD)" = "$revision"; test -z "$(git status --porcelain)"
+found=$(left "$cases"); printf '%s\n' "$found"; test -z "$found"
+```
+
+Expected: three `OK` lines and no process. `left` can only find what this run started, because the name of its folder is new and random. It finds guards and whatever a case ran from its own folder. An agent without its guard does not name the folder: the M3 cases look for those themselves, in the process groups they recorded, and `agents_left` is 0 in every row. If a process is listed, look at it before anything else. Never end processes by a pattern such as `brain-m1-` or `sleep`: other runs on the same Mac match it too.
+
+- [ ] **Step 6: Record the result.** In the roadmap, a section **M3 verification** like M1's and M2's: the revision, the version, and one row each for the suite with Clippy, the three matrices and the review. Say what did not run: Linux is simulated only, and no real provider was used. This is a documentation commit with the next version, subject `docs(roadmap): record the M3 verification (v0.128.6)` with that version in it. `gate_scope.py "$revision"` must then print `not needed`.
+
+- [ ] **Step 7: Report** the revision, where the evidence is, the totals, every flake and what stayed unverified. Installing Brain is not part of this milestone's gate.
 
 ## Coverage
 
@@ -13814,28 +15745,29 @@ help-me-pick: bug-hunting-and-code-review L3 (hours=3 cause=known material=famil
 | Criterion | Tasks | Evidence |
 | --- | --- | --- |
 | Status tells workspace, TUI, role, frontend, ID, receiver owner, idle and active apart, without private data | 5, 15, 16 | O01, O02, O03, `report_tests`, `tests/server_lifecycle/status.rs` |
-| One winner of competing claims. Late events cannot affect a newer owner. A new conversation updates the right tab. | 1, 3, 4, 6, 8, 11 | O04, O05, O06, `race_tests`, `tests/ownership_processes.rs`, `test_hooks.py` |
-| One server after any start or recovery. TUIs reestablish ownership first. A disconnected live controller stays protected. Proven termination frees. | 4, 5, 10, 12, 13, 14 | O07, O08, O09, O10, `tests/server_lifecycle/` |
+| One winner of competing claims. Late events cannot affect a newer owner. A new conversation updates the right tab. | 1, 2, 4, 6, 8, 11 | O04, O05, O06, `race_tests`, `tests/ownership_processes.rs`, `test_hooks.py` |
+| One server after any start or recovery. TUIs reestablish ownership first. A disconnected live controller stays protected. Proven termination frees. | 3, 4, 5, 10, 12, 13, 14 | O07, O08, O09, O10, `tests/server_lifecycle/`, `tests/agent_guard.rs`, `evidence_tests` |
 | Closing one TUI preserves the others. Last exit and habits as before. No competing server. | 9, 12, 13 | O11, O12 |
 
 ### The design
 
 | Section of the spec | Tasks |
 | --- | --- |
-| G1, the ownership record, one file per boot | 3, 9 |
-| G2, proof and recovery | 1, 2, 4, 5, 10 |
+| G1, the ownership record, one file per boot, and its note | 2, 9 |
+| G2, what the system can prove, the guard, the decision and recovery | 1, 3, 4, 5, 10 |
 | G3, a refused switch | 8, 11 |
 | G4, older TUIs during the update | 9, 12, and case O12 |
-| H1, no release without proof, reboot for an unidentifiable agent | 5, 14, and cases O08 and O12 |
+| H1, no release without proof, reboot for an unidentifiable agent | 1, 5, 14, and cases O08 and O12 |
 | Claiming, start order, lock order | 4, 6, 8 |
 | A start event that never arrives | 8 |
 | Places that trust a dead TUI today | 10 |
-| The file disappears or is damaged | 3, 5, 10 |
+| A lost record: first use, loss, new processes, old connections, old hooks | 2, 4, 5 and 7 (claims and TUIs), 8 (hooks), 9 (migration), 10 (receiver and message), 11 (refused switch), 12 (server), 14 and 15 (commands), 17 (real processes) |
+| A damaged record | 2, 5, 10, 15 |
 | The shared server, readiness, quitting | 12, 13 |
 | Status and JSON | 15, 16 |
 | Clearing a stuck conversation, palette, `brain killall` | 14 |
 | Update and downgrade | 9, 12 |
-| Privacy | 3, 8, 15, and case O01 |
+| Privacy | 2, 8, 15, and case O01 |
 | Limits | 21 documents them. Nothing is built for them. |
 
 ### Compatibility and reversibility
@@ -13844,14 +15776,16 @@ help-me-pick: bug-hunting-and-code-review L3 (hours=3 cause=known material=famil
 | --- | --- | --- | --- | --- |
 | Compatibility epoch | 4 to 5 | Waits while an older TUI or server is live, and names it | Refused while anything is live | 9 |
 | Control protocol | 3 to 4 | An older client can still read a snapshot. Every other request is refused. | The server is gone before a downgrade starts | 12 |
-| Launch grant | 1 to 2 | Old agents end with their TUI, so both sides change together | The 0.124.0 hooks accept only grant 1 again | 8, 9 |
+| Launch grant | 1 to 2, with the TUI, the record's path and its identity | Old agents end with their TUI, so both sides change together | The 0.124.0 hooks accept only grant 1 again | 8, 9 |
 | Managed hooks | New bytes | Installed in every ready workspace, repaired on later starts | The exact 0.124.0 bytes return | 8, 9 |
-| Ownership record | New, version 1 | Created, and recreated when it is missing | Refused while a conversation is protected, then deleted last | 3, 9 |
+| Ownership record, note and guard files | New, version 1 | Created once per boot, at first use. Never made again in that boot. | Refused while a conversation is protected or the record is lost, then deleted last | 2, 3, 9 |
 | Workspace database, registry, users, tasks | None | Unchanged at 14, 5, 1, 2 | Unchanged | All |
 
 ### Not covered
 
 - Agents that a crash of Brain 0.124.0 left before the update.
 - An agent started by another agent inside a tab. It inherits that tab's launch, as today.
-- A Brain that itself runs inside a sandbox that blocks `ps`. It protects every leftover agent.
+- A Brain that itself runs inside a sandbox that blocks `ps`. An agent with a guard is still stopped and freed. One whose guard was killed stays protected.
+- A process that leaves its agent's process group, as today.
+- Somebody who deletes the record and its note together. That looks like a first use in this boot, and the spec names it as a limit.
 - Linux: written and unit-tested where a Mac can do it, never run on a real one here.

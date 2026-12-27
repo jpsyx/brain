@@ -4,6 +4,12 @@
 written spec is self-approved by its writer, which is what Pablo chose for this
 job. It is not user-approved. Implementation and acceptance are pending.
 
+**Revised on December 27, 2026, before implementation.** The Coordinator's review
+of this text found two rules that could free a conversation without proof: how a
+[lost record](#a-lost-record) was replaced, and how an agent was
+[identified and stopped](#proof-that-an-agent-stopped). Both now fail closed. No
+decision below changed.
+
 The baseline is Brain 0.124.0 at `84c030d6eae08921dafed849c4f281f8cd7c74c9`. See
 the [multi-TUI roadmap](/docs/superpowers/plans/2026-12-16-multi-tui-roadmap.md),
 the [M1 launch contract](/docs/superpowers/specs/2026-12-17-multi-tui-m1-prompt-free-trust-design.md)
@@ -32,6 +38,8 @@ content in status; a session-management dashboard.
 | **Claim** | The row that says one launch owns one native conversation. |
 | **Leftover agent** | An agent whose TUI is proven gone. |
 | **Protected** | A claim that cannot be cleared yet, because nothing proves its agent stopped. |
+| **Guard** | A small Brain process that leads an agent's process group. It is how Brain recognizes an agent and stops it. |
+| **Lost record** | This boot had an ownership record, and the file at its path is not that one. |
 
 Product text keeps the word "TUI", which `brain server status` already uses.
 
@@ -50,6 +58,11 @@ Pablo gave no reasons beyond the choices, so the reasons below are the writer's.
 The full design put four additions in front of Pablo by name, and H1 approves
 them: `brain server release`, `brain killall` also stopping agents, the receiver
 waiting until its TUI is registered again, and full session IDs in status.
+
+The revision of December 27 keeps G2 and H1 as Pablo approved them: the same
+moments, the same gradual stop, and no exception from proof. It changes what
+counts as proof. Its one visible addition is a guard process beside each running
+agent.
 
 ## What is missing today
 
@@ -80,16 +93,20 @@ messages. Neither stands in for the other: losing the server never frees a
 conversation, and owning a conversation never makes a TUI reachable.
 
 A new module, `src/ownership/`, holds all of it. Decisions are pure functions.
-SQLite, process probes and signals are thin shells around them.
+SQLite, process probes and the guard are thin shells around them.
 
 | Unit | Job | Depends on |
 | --- | --- | --- |
 | `model.rs` | `TuiId`, `NativeConversation`, `SessionRole`, `AgentProcess`, `LaunchState`, `Protection` | Nothing |
 | `decision.rs` | Pure: `tui_life`, `agent_life`, `claim_decision`, `release_decision` | `model` |
-| `process.rs` | `ProcessProbe` trait and the real probe: start time, group members, boot ID | OS |
-| `schema.rs` | Path, open, permissions, schema version, creation | `rusqlite` |
+| `process.rs` | `ProcessProbe` trait and the real probe: start time, group members, boot ID. It sends no signal. | OS |
+| `guard/` | The guard process, its lock and its stop request. The only code that signals an agent of a dead TUI. | OS |
+| `witness.rs` | The note that says which record this boot uses | OS |
+| `schema.rs` | Path, permissions, schema version, first creation, and whether a file is this boot's record | `rusqlite`, `witness` |
 | `store/` | `tuis`, `launches`, `claims`, `read`: short transactions | `schema`, `model` |
-| `recovery.rs` | Clear proven-stopped claims, stop leftover agents, put own entries back | `store`, `process`, `decision` |
+| `recovery.rs` | Clear proven-stopped claims, ask guards to stop leftover agents | `store`, `process`, `guard`, `decision` |
+| `handle.rs`, `lease.rs`, `service.rs` | One TUI's place in the record, one launch's row, and upkeep | `recovery`, `store` |
+| `release.rs` | `brain server release`, `brain killall` and the downgrade | `recovery` |
 | `report.rs` | The read-only model behind both status commands | `store::read`, server client |
 
 ## The ownership record
@@ -103,8 +120,19 @@ machine, so a new boot starts with an empty record, and that is all the "reboot
 evidence" there is to check. The first TUI of a boot deletes files of earlier
 boots. A boot ID that cannot be read is an error that stops the launch.
 
+| Beside it | Holds |
+| --- | --- |
+| `~/.config/brain/ownership/<boot-id>.json` | The **note**: the identity of this boot's record. It is not in the cache, so it is still there when the cache was deleted. |
+| `~/.cache/brain/ownership/<boot-id>.guards/` | Per launch, the lock its [guard](#proof-that-an-agent-stopped) holds and, when asked to stop, a request |
+
+A record's **identity** is a random ID inside it plus its file number. A copy has
+another file number. A new file that gets the same number has another random ID.
+
 ```sql
 PRAGMA user_version = 1;
+CREATE TABLE meta (
+  record_id TEXT NOT NULL
+);
 CREATE TABLE tuis (
   tui_id          TEXT PRIMARY KEY,
   workspace_id    TEXT NOT NULL,
@@ -141,6 +169,9 @@ CREATE TABLE claims (
 CREATE INDEX claims_by_launch ON claims (launch_nonce);
 ```
 
+- **No write-ahead log.** With SQLite's rollback journal, a connection whose file
+  was deleted, moved or replaced can no longer write. With a write-ahead log it
+  still could. Both were tried.
 - **`live_lock`** is the file name under `~/.cache/brain/live/` that this TUI
   keeps locked for its whole life. The kernel drops the lock when the TUI ends.
 - **`native_id`** is empty until the frontend reports it. A placeholder such as
@@ -187,8 +218,9 @@ restarts the decision.
 | A reserved row of the same TUI | Transfer |
 | Another launch, TUI live or not proven gone | Refuse: already open |
 | Another launch, TUI gone, agent stopped | Clear it and grant |
-| Another launch, TUI gone, agent running and identified | Stop the agent, then decide again |
-| Another launch, TUI gone, agent not identified | Refuse: protected |
+| Another launch, TUI gone, agent running (its guard lives) | Ask the guard to stop it, then decide again |
+| Another launch, TUI gone, neither proven | Refuse: protected |
+| Unknown, because the record is [lost](#a-lost-record) or damaged | Refuse |
 
 **Lock order.** The workspace database first, the ownership record second. Code
 that holds an ownership transaction never opens or waits for a workspace
@@ -197,27 +229,70 @@ That is safe, and the launch's owner removes it.
 
 **Start order in the controller.** State `claimed` with the claim, then
 `spawning`, then the grant, then the process, then `running` with its process ID
-and start time. `spawning` is committed before the process can exist, so a
-`claimed` row with a dead TUI never had an agent.
+and start time. `spawning` and the guard's lock file are there before the process
+can exist, so a `claimed` row with a dead TUI never had an agent.
 
 ## Proof that an agent stopped
 
-Each agent leads its own process group, and its group ID equals its process ID.
-Brain records that ID and the process start time. The start time comes from
-`ps -o lstart=` run with `LC_ALL=C` and `TZ=UTC` on macOS, and from
-`/proc/<pid>/stat` on Linux.
+### What the system can prove
+
+| Evidence | What it proves |
+| --- | --- |
+| No process has the ID, and its group is empty | The agent and everything in its group ended. |
+| The ID now has another start time | The same. The kernel does not reuse an ID while its group exists. |
+| The ID has the same start time | Nothing. macOS reports whole seconds and Linux hundredths, and an ID can come back sooner. |
+| A probe that failed | Nothing |
+| A check that was right a moment ago | Nothing about the moment of a signal. The ID can change hands in between. |
+| A kernel lock that only the agent's guard takes is held | The guard lives, so the group it leads is the agent's group. |
+
+So a start time can end a claim but never identify an agent, and no process may
+signal an agent because of what it saw.
+
+Both systems have calls that are bound to one process, and none of them fits.
+macOS can signal one exact process (`proc_signal_with_audittoken`), but not its
+group. Linux can signal a group through a process handle (`pidfd`) from version
+6.9, but that handle ends with the TUI that holds it. Both need unsafe code, which
+this repository forbids, or a new dependency. The guard needs neither and covers
+the whole group on both systems.
+
+### The guard
+
+Brain starts each agent through itself: `brain __agent-guard` leads the agent's
+process group, takes the launch's lock, then starts the agent's command as its
+child. The process ID that Brain records is the guard's.
+
+- It refuses to start the agent if its TUI is already gone.
+- While its TUI lives it does nothing. The controller stops the group as today,
+  and the guard passes on the agent's exit code.
+- When its TUI ends, it hangs up on its own group, as the closed terminal does
+  today, and then waits until the group is empty or somebody asks it to stop.
+- Another process asks by writing the launch's stop request. The guard acts on it
+  only when its TUI is gone. It hangs up, terminates and kills its **own** group,
+  which the kernel addresses without any process ID, so the signal cannot reach a
+  stranger.
+- It holds the lock for its whole life. Any end of it drops the lock.
+
+Nothing else signals an agent of a dead TUI. A live controller still signals the
+group it started: that process is its own child, and the kernel keeps the ID of a
+child until its parent has collected it.
+
+### The decision
 
 `agent_life`, for an agent whose TUI is gone:
 
 | Recorded | Observed | Life |
 | --- | --- | --- |
 | `claimed` or `reserved` | Anything | **Stopped** |
-| `spawning`, no process ID | Anything | **Unproven** |
-| Process ID | No process in the group | **Stopped** |
-| Process ID and start time | Leader exists, same start time | **Running** |
-| Process ID and start time | Leader exists, other start time | **Stopped**. The kernel does not reuse an ID while its group exists. |
-| Process ID | Group exists, leader gone or start time unknown | **Unproven** |
-| Process ID | The probe failed | **Unproven** |
+| `spawning`, no process ID | Anything, even a guard | **Unproven** |
+| Process ID | Its guard's lock is held | **Running** |
+| Process ID | No guard, no process in the group | **Stopped** |
+| Process ID and start time | No guard, the ID has another start time | **Stopped** |
+| Process ID | No guard, the ID has the same start time, or none was recorded | **Unproven**: not identified |
+| Process ID | No guard, group exists, leader gone | **Unproven**: child processes remain |
+| Process ID | A check failed | **Unproven** |
+
+A free guard lock alone proves nothing, because a guard can be killed while its
+agent goes on. The evidence is read again right before a claim is cleared.
 
 The controller that started an agent has better evidence: its own confirmed
 shutdown of the group. It releases with that and needs no probe.
@@ -244,9 +319,9 @@ never evidence.
 | `brain server release` | The chosen conversation | Yes | After confirmation |
 | `brain killall` | The machine | Yes | Yes |
 
-Stopping uses the stages of a normal quit: hang up, terminate, kill, with the
-same waits. Brain checks the identity again before each signal and stops if it
-no longer matches. It then needs **Stopped** before it clears the claim.
+Stopping means asking the agent's guard, which uses the stages of a normal quit:
+hang up, terminate, kill, with the same waits. Brain then needs **Stopped** before
+it clears the claim. If the guard ends and that is not proven, the claim stays.
 
 All probes and waits run on workers, never on the UI thread or inside a
 transaction. Restored tabs show **Starting…** while recovery runs.
@@ -255,24 +330,72 @@ transaction. Restored tabs show **Starting…** while recovery runs.
 cleanup checks ask one question instead: is this conversation, or this instance,
 still protected? They free a lock only when it is not.
 
-**The file disappears or is damaged.** Each TUI compares the open file with the
-path every 30 seconds and after a server reconnect. If the file is missing or
-replaced, it opens the new one and puts its own TUI, launches and claims back.
-If the file is unreadable, new launches stop with: "Brain's ownership record is
-damaged. Restart this computer to start a new one." Running agents continue.
+### A lost record
+
+A boot gets one record. Once a TUI could have used it, no other file can take its
+place, because nobody could tell what the first one protected: a live TUI knows
+its own claims, but nobody speaks for a leftover agent, or for one that was killed
+while starting. So a lost record is not replaced or rebuilt. **Restarting the
+computer is what ends it**, and the new boot ID is the proof.
+
+| Note | File | Meaning |
+| --- | --- | --- |
+| None | None | **First use** in this boot. Create the record. |
+| "Being created" | Anything | The first creation was interrupted and nobody could use the file yet. Start over. |
+| Names a record | That record | Normal |
+| Names a record | Missing, or another file | **Lost** |
+| None | Any file | **Lost** |
+| Unreadable or not understood | Anything | **Lost** |
+
+The first use writes "being created", then the complete record, then its identity,
+all under one lock. TUIs that start together agree on one record.
+
+While the record is lost:
+
+| Who | What happens |
+| --- | --- |
+| **A new process** | It cannot claim, whether it comes before or after anybody noticed the loss. A new TUI does not open, and says why. |
+| **An open TUI** | It starts no agent and no receiver job. It says so once. Its server registration stays, but it cannot register with another server. |
+| **A running agent** | It continues in its conversation, and a receiver answer in progress is delivered. A switch to another conversation is refused and the agent is stopped, as below. |
+| **A leftover agent** | It is not stopped, and its conversation is not freed. |
+| **`brain server release`, `brain killall`, a downgrade** | They clear nothing. The downgrade changes nothing. |
+
+The message is: "Brain lost its record of running conversations. Agents that are
+running continue, but no other one can start until you restart this computer."
+
+**Processes from before the loss** cannot use what they still have open:
+
+- **A TUI's connection.** SQLite refuses the write. Brain also compares the path
+  with the file it opened before and after every transaction, so an answer read
+  from a deleted file, or committed as it disappeared, does not count.
+- **An agent's hook.** The launch grant carries the record's identity. A hook uses
+  no other file, and checks again after its commit. Without the record it accepts
+  only the conversation that this launch was already bound to, which its private
+  receipt names. It never accepts a new one.
+
+If the same file comes back, for example out of the Trash, it is this boot's
+record again and everything works again.
+
+**A damaged record.** If the file is still there but cannot be read, the same rules
+apply. An open TUI finds out with its next launch or its 30 second check. The
+message is: "Brain's ownership record is damaged. Restart this computer to start a
+new one."
 
 ### What can stay stuck
 
 If a TUI is killed between "about to start the agent" and "the agent's process
 ID is recorded", Brain never learned which process to look for. No later check
-can prove that agent stopped. The same is true if only some of its child
-processes remain.
+can prove that agent stopped. The same is true if somebody kills an agent's guard,
+or if only some of its child processes remain.
 
 - The conversation stays protected. Other conversations are not affected.
-- When child processes remain, `brain server release` lists them. Once they have
+- When child processes remain, or a process that may be the agent has its ID,
+  `brain server release` lists them. Brain does not stop them. Once they have
   ended, the release succeeds.
 - When no process ID was recorded, **restarting the computer is the only
   supported recovery.** There is no force option.
+- A [lost record](#a-lost-record) stops every new launch on the computer until a
+  restart. It takes somebody deleting or replacing Brain's files while it runs.
 - On an unattended Mac, one email or SMS conversation can wait for that restart.
   Its jobs follow the existing bounded recovery and unavailable-notice rules.
 
@@ -296,7 +419,8 @@ message is: "This conversation was left behind by a TUI that ended. It is free
 now. Reopen the previous conversation, then switch again."
 
 If the ownership record could not be reached, the agent is stopped too, with:
-"Brain could not protect this conversation, so it was stopped."
+"Brain could not protect this conversation, so it was stopped." The saved
+conversation of the tab stays saved.
 
 **What each frontend does by itself.** Claude 2.1.358 warns and switches. pi
 1.12.0 switches without a word. Codex 0.180.0 refuses to open a conversation that
@@ -331,15 +455,16 @@ case do not change. Control protocol 4 adds:
 Every other request from another protocol version is refused as today, and an
 older TUI that finds a live newer server never starts its own.
 
-**After a server restart.** Every TUI elects or finds the new server, puts its
-ownership entries back if needed, then registers with the same `lease_id`. A
-delayed heartbeat or unregister carries an old generation or lease ID and
-changes nothing. Running agents are not touched.
+**After a server restart.** Every TUI elects or finds the new server, then
+registers with the same `lease_id`. A delayed heartbeat or unregister carries an
+old generation or lease ID and changes nothing. Running agents are not touched. A
+TUI whose record is lost would be refused, so it neither starts nor joins a
+server. It takes no messages until the computer restarts.
 
 **Receiver readiness.** The receiver starts a new job, ordinary or recovery, only
-when its TUI is registered with the current server **and** startup recovery for
-the workspace has finished. A running job continues, and committed answers are
-still delivered.
+when its TUI is registered with the current server, startup recovery for the
+workspace has finished, **and** the ownership record is still this boot's one. A
+running job continues, and committed answers are still delivered.
 
 **Quitting.**
 
@@ -389,6 +514,7 @@ Needs attention
 | TUI without a registration | `reconnecting to the server` |
 | No server | `Brain server  not running`, then the same TUIs and **Needs attention** |
 | Server of another version | `Brain server  running a different version`, and what to restart |
+| Record lost, damaged or busy | Its message in place of the TUIs, which are not known then |
 
 `brain receiver` and `brain receiver status` add two rows per workspace, **Owner**
 (`TUI 7f3a5c21` or `none`) and **Activity** (`idle`, `answering an email`,
@@ -398,7 +524,8 @@ shows the same.
 **`--json`** on `brain server status`, `brain receiver` and
 `brain receiver status` prints one object with `schema_version: 1` and stable
 kebab-case values. It holds the fields above, full IDs, and `null` for an ID not
-known yet. Color never appears in it.
+known yet. `record` is `readable`, `lost`, `damaged` or `busy`. Color never appears
+in it.
 
 ## Clearing a stuck conversation
 
@@ -413,9 +540,11 @@ brain server release [<frontend> <session-id>] [--yes]
 | Nothing needs attention, or no such claim | Say so | 0 |
 | Its TUI is live or not proven gone | Refuse, name the workspace and tab | 1 |
 | Agent proven stopped | Clear it | 0 |
-| Agent running and identified | Ask to stop it. `--yes` skips the question. Stop, prove, clear. | 0, or 1 if it would not stop |
+| Agent running, its guard lives | Ask to stop it. `--yes` skips the question. Stop, prove, clear. | 0, or 1 if it would not stop |
 | Child processes remain, leader gone | Refuse, list their process IDs and command names | 1 |
+| A process has the agent's ID, and nothing proves that it is the agent | Refuse, name it, and say that ending it or restarting the computer clears the conversation | 1 |
 | No process ID was recorded | Refuse, and say that restarting the computer clears it | 1 |
+| The record is lost or damaged | Refuse with its message | 1 |
 
 A launch with no session ID yet is chosen from the list, and addressed as
 `<frontend> launch:<first 8 characters of its nonce>`.
@@ -430,19 +559,19 @@ sessions." It has no shortcut.
 | --- | --- | --- |
 | Compatibility epoch | 4 | 5 |
 | Control protocol | 3 | 4 |
-| Launch grant | 1 | 2, adds `tui_id` and `ownership_db` |
+| Launch grant | 1 | 2, adds `tui_id`, `ownership_db` and `ownership_id` |
 | Ownership record | none | 1 |
 | Workspace database, registry, users, tasks | 14, 5, 1, 2 | unchanged |
 
 **Up** (`live_ownership`, introduced with the first release that claims):
 
 1. Check every workspace's managed files first. Change nothing if one is unsafe.
-2. Create the ownership directory and this boot's file.
+2. If this computer keeps nothing about ownership yet, create this boot's record.
 3. Install the new hooks in every ready workspace.
 
-It runs again on later starts and repairs what is missing. If older TUIs or an
-older server are live, the existing deferral applies: the new binary is
-installed, the migration waits, and commands name the TUIs to restart.
+It runs again on later starts and repairs hooks. It never replaces a lost record.
+If older TUIs or an older server are live, the existing deferral applies: the new
+binary is installed, the migration waits, and commands name the TUIs to restart.
 
 **Down:**
 
@@ -450,8 +579,9 @@ installed, the migration waits, and commands name the TUIs to restart.
 2. Clear proven-stopped claims and stop identified leftover agents.
 3. If a claim is still protected, stop before changing any hook or file. Name each
    conversation and its `brain server release` command, or the restart it needs.
+   Do the same if the record is lost or damaged, because then nothing is known.
 4. Restore the exact 0.124.0 hooks in every workspace.
-5. Delete the ownership directory last.
+5. Delete both ownership directories last, the note after the record.
 
 Saved tabs, titles, order, receiver jobs and answers live in the workspace
 database, whose schema does not change, so both directions keep them. Agents left
@@ -465,7 +595,8 @@ by a crash of an older Brain before the update are not covered.
 - Tab titles and full session IDs appear in status, because people need them to
   recognize and resume a conversation. Logs use the first 8 characters of an ID
   and never a title.
-- The record, its directory and the refusal file are readable only by their owner.
+- The record, the note, the guard files, their directories and the refusal file are
+  readable only by their owner. The note holds a random ID and a file number.
 
 ## Limits
 
@@ -474,6 +605,11 @@ by a crash of an older Brain before the update are not covered.
 - Text typed right after a refused switch can be lost.
 - An agent stopped after a crash may have been in the middle of a file change.
 - A process that leaves its agent's process group is not tracked, as today.
+- Each running agent has a guard process beside it. In a trial it used 1.7 MB and
+  no measurable processor time.
+- Brain recognizes a lost record by its note. It cannot tell if somebody deletes
+  both `~/.cache/brain` and `~/.config/brain` while agents run, or writes older
+  content into the same file. The second folder also holds the list of workspaces.
 - An agent that another agent starts inside a tab inherits that tab's launch
   environment, as today. M3 does not tell the two apart. The stop-hook check keeps
   both conversations claimed.
@@ -491,7 +627,10 @@ barrier, then race. Cover both winners. No sleeps as synchronization.
 | Competing claims | Two workspaces and one conversation: one winner, the loser starts nothing |
 | Stale events | Late start, stop, completion, release, heartbeat and unregister change nothing |
 | Rotation | A crash after each step leaves the conversation owned by its launch |
-| Process identity | Reused process ID, reused group, unreadable start time, survivor without leader |
+| Process identity | With evidence chosen by the test: an ID reused within the same second, reused later, without a recorded start time, unreadable, changing between two looks, and changing during a stop. None of them stops or frees anything it should not. |
+| The guard | A real guard in a real terminal: an agent that ends, one that ignores hangup, one that leaves children, a request under a live TUI, a TUI that is already gone, a killed guard |
+| Lost record | A new process that claims after the file was deleted, or replaced by an older copy, and before anybody noticed: refused, and no file appears. The same for open TUIs, hooks, release, killall and downgrade. A leftover and an uncertain launch stay protected. A new boot starts over. |
+| First use | Several TUIs at once agree on one record. A creation interrupted at each step starts over. |
 | Crash points | Killed at `claimed`, `spawning`, `running` and `stopping` |
 | Server | Killed during use, two TUIs re-register, old generation refused, one server elected |
 | Order | Quit keeps the lease until agents have stopped |
@@ -526,6 +665,6 @@ again, because this changes launches, hooks and the server.
 | Roadmap criterion | Design section | Evidence |
 | --- | --- | --- |
 | Status distinguishes workspace, TUI, role, frontend, ID, receiver owner, idle and active, without private data | [Status](#status), [Privacy](#privacy) | O01, O02, O03 |
-| One winner. Late events cannot affect a newer owner. A new conversation updates the right tab. | [Claiming](#claiming), [Switching](#switching-into-a-conversation-that-is-open-elsewhere) | O04, O05, O06, stale-event tests |
-| One server after any start or recovery. TUIs reestablish ownership first. A disconnected live controller stays protected. Proven termination frees. | [Recovery](#recovery), [The shared server](#the-shared-server) | O07, O08, O09, O10 |
+| One winner. Late events cannot affect a newer owner. A new conversation updates the right tab. | [Claiming](#claiming), [Switching](#switching-into-a-conversation-that-is-open-elsewhere), [A lost record](#a-lost-record) | O04, O05, O06, stale-event and lost-record tests |
+| One server after any start or recovery. TUIs reestablish ownership first. A disconnected live controller stays protected. Proven termination frees. | [Proof](#proof-that-an-agent-stopped), [Recovery](#recovery), [The shared server](#the-shared-server) | O07, O08, O09, O10, process-evidence and guard tests |
 | Closing one TUI preserves others. Last exit and habits as before. No competing server. | [The shared server](#the-shared-server), [Update and downgrade](#update-and-downgrade) | O11, O12 |
