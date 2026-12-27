@@ -33,6 +33,7 @@ use portable_pty::{
 use crate::agent::{
     AgentError, AgentTransport, ChildExitObservation, InputSequence, InputWrite, LaunchSpec,
 };
+use crate::ownership::guard::AgentGuard;
 
 mod shutdown;
 
@@ -156,19 +157,19 @@ impl PtyPane {
         cols: u16,
     ) -> Result<Self> {
         let mut pane = Self::new(rows, cols);
-        pane.start_shell_command(command, env, cwd)?;
+        pane.start_shell_command(None, command, env, cwd)?;
         Ok(pane)
     }
 
     fn start_shell_command(
         &mut self,
+        guard: Option<&AgentGuard>,
         command: &str,
         env: &[(String, String)],
         cwd: &Path,
     ) -> Result<()> {
-        let mut cmd = CommandBuilder::new("/bin/sh");
+        let mut cmd = shell_command(guard, command);
         cmd.env_clear();
-        cmd.args(["-c", command]);
         // Start the child in the selected workspace from the first instant,
         // before a compatibility command's own `cd` can run.
         cmd.cwd(cwd);
@@ -549,8 +550,13 @@ impl AgentTransport for PtyPane {
             }
             self.reap_and_mark_drained();
         }
-        self.start_shell_command(&spec.command, &spec.environment, &spec.cwd)
-            .map_err(|error| AgentError::Transport(format!("{error:#}")))
+        self.start_shell_command(
+            spec.guard.as_ref(),
+            &spec.command,
+            &spec.environment,
+            &spec.cwd,
+        )
+        .map_err(|error| AgentError::Transport(format!("{error:#}")))
     }
 
     fn send(&mut self, input: InputSequence) -> Result<(), AgentError> {
@@ -645,6 +651,23 @@ impl Drop for PtyPane {
             );
         }
     }
+}
+
+/// `command` in a shell, below its guard when the launch has one. The guard then
+/// leads the process group that every stop here signals.
+fn shell_command(guard: Option<&AgentGuard>, command: &str) -> CommandBuilder {
+    let (program, arguments) = guard.map_or_else(
+        || ("/bin/sh".into(), vec!["-c".into(), command.into()]),
+        |guard| {
+            (
+                guard.program.clone().into_os_string(),
+                guard.arguments(command),
+            )
+        },
+    );
+    let mut builder = CommandBuilder::new(program);
+    builder.args(arguments);
+    builder
 }
 
 #[cfg(test)]

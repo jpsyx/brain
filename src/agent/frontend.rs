@@ -10,6 +10,7 @@ use crate::{
         AgentObservationResult, AgentSession, CompletionStrategy, HookMetadata, InputSequence,
         SessionPlan,
     },
+    ownership::guard::AgentGuard,
     workspace::WorkspaceContext,
 };
 
@@ -329,6 +330,9 @@ pub struct LaunchSpec {
     pub hooks: HookMetadata,
     /// Honest per-capability enforcement derived from concrete launch flags.
     pub capabilities: crate::access::CapabilityEnforcementReport,
+    /// The process that has to lead the agent's group. `None` for a launch that
+    /// no ownership record knows.
+    pub guard: Option<AgentGuard>,
 }
 
 impl std::fmt::Debug for LaunchSpec {
@@ -347,6 +351,7 @@ impl std::fmt::Debug for LaunchSpec {
             )
             .field("hooks", &self.hooks)
             .field("capabilities", &self.capabilities)
+            .field("guard", &self.guard)
             .finish()
     }
 }
@@ -366,6 +371,7 @@ impl LaunchSpec {
             environment,
             hooks,
             capabilities: crate::access::CapabilityEnforcementReport::default(),
+            guard: None,
         }
     }
 

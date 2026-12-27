@@ -507,7 +507,14 @@ already-selected `WorkspaceContext::root()` before the child starts, so the
 agent begins in that workspace from the first instant without consulting the
 default workspace. The transport evaluates the configured command with fixed
 `/bin/sh -c`; it does not load a login or interactive profile and never depends
-on a shell alias.
+on a shell alias. When `LaunchSpec::guard` carries an `AgentGuard`, `PtyPane`
+launches `brain __agent-guard <lock> <live> /bin/sh -c <command>` instead of
+`/bin/sh -c <command>` directly: the guard leads the PTY process group, checks
+that the TUI's live lock is still held before spawning the agent, passes on the
+agent's exit code while the TUI is live (keeping live `PtyPane::shutdown`
+group signaling intact), and is the sole process that signals the group after
+its TUI ends. `LaunchSpec::guard` defaults to `None` for launches not yet
+attached to an ownership record.
 
 Trusted `HookMetadata` lives on `LaunchRequest` and is merged into the explicit
 child environment by each functional adapter. The separate hook slot retained

@@ -8028,3 +8028,33 @@ note (`~/.config/brain/ownership/<boot-id>.json`). What we chose, and why:
   power loss, because a power loss boots the computer with a new boot ID and an
   empty record. The witness note uses an atomic temp-file rename without drive
   flushes for the same reason.
+
+## Why leftover agents are stopped only through their own guard (M3)
+
+After a TUI crashes, another Brain process may need to prove whether a leftover
+agent ended or stop it. What the operating system can and cannot prove rules out
+signaling by process ID or start time:
+
+- **A matching start time proves nothing.** macOS reports process start times in
+  whole seconds and Linux in hundredths, so a reused process ID can carry the
+  same reported start time as the dead agent. A different start time (or an
+  empty process group) can prove the old agent ended because the kernel does not
+  reuse an ID while its group still exists, so start times can clear a claim but
+  never identify a live agent to signal.
+- **Any check-then-signal by PID has a race.** A check that was right a moment
+  ago proves nothing at the moment `kill` or `killpg` runs, because the ID can
+  change hands in between.
+- **Process-bound OS calls do not cover the requirement safely.** macOS can
+  signal one exact process (`proc_signal_with_audittoken`) but not its process
+  group. Linux can signal a group through a process handle (`pidfd`) starting in
+  6.9, but that handle ends with the TUI that holds it. Both also require
+  `unsafe` code (which this repository forbids) or a new dependency.
+- **The guard needs neither and covers the whole group on macOS and Linux.**
+  `brain __agent-guard` leads the agent's process group, holds an exclusive
+  kernel lock (`<nonce>.lock`) for its whole life, and addresses only its own
+  process group via `kill(Pid::from_raw(0), ...)`: the kernel never looks up a
+  process ID that could belong to another process. While its TUI is live it does
+  nothing (ignoring stop requests) and passes on the agent's exit code; the live
+  controller still signals its own unreaped child group directly. Once the TUI's
+  live lock drops, the guard hangs up its own group and runs the staged
+  `SIGHUP -> SIGTERM -> SIGKILL` shutdown only when requested via `<nonce>.stop`.

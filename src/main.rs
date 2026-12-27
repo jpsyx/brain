@@ -3,6 +3,12 @@
 use anyhow::Result;
 
 fn main() -> Result<()> {
+    // An agent's guard. Before the parser, because the rest of its arguments
+    // are the agent's.
+    if let Some(code) = brain::ownership::guard::run_if_asked(std::env::args_os()) {
+        std::process::exit(code);
+    }
+
     let mut cli = brain::cli::parse();
     let selected_agent = match cli.selected_agent() {
         Ok(selected_agent) => selected_agent,

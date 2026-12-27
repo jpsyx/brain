@@ -1,6 +1,7 @@
 //! Which TUI owns which conversation on this computer.
 
 pub mod decision;
+pub mod guard;
 pub mod model;
 pub mod process;
 pub mod schema;

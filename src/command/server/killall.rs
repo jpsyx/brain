@@ -150,12 +150,15 @@ fn is_tui_process(command: &str) -> bool {
     )
 }
 
+/// An agent's guard does not count: its other words are its agent's command,
+/// which may hold any text, and it stops with its TUI.
 fn is_brain_command(command: &str) -> bool {
-    command
-        .split_whitespace()
+    let mut words = command.split_whitespace();
+    words
         .next()
         .and_then(|executable| Path::new(executable).file_name())
         .is_some_and(|name| name == "brain")
+        && words.next() != Some(crate::ownership::guard::COMMAND)
 }
 
 fn tui_lock_paths() -> Result<Vec<PathBuf>> {
@@ -218,5 +221,16 @@ mod tests {
         assert!(is_tui_process("/usr/local/bin/brain --codex"));
         assert!(!is_tui_process("/usr/local/bin/brainish"));
         assert!(is_server_process("/tmp/brain server run"));
+    }
+
+    #[test]
+    fn an_agents_guard_is_neither_a_server_nor_a_tui() {
+        let guard = "/usr/local/bin/brain __agent-guard /a.lock /b.lock /bin/sh -c claude 'What \
+                     does brain server run do?'";
+        assert!(!is_server_process(guard));
+        assert!(!is_tui_process(guard));
+        let plain_guard = "/usr/local/bin/brain __agent-guard /a.lock /b.lock /bin/sh -c claude";
+        assert!(!is_server_process(plain_guard));
+        assert!(!is_tui_process(plain_guard));
     }
 }

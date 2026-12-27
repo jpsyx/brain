@@ -523,7 +523,11 @@ runner, election, transfer, daemon, and lease code; Brain wires it to
 when it exceeds 10 MiB so the `rclone rcd` log cannot grow without bound.
 
 ### `main.rs`
-The binary entry point is intentionally thin: parse, context-free help/version
+The binary entry point is intentionally thin: first check
+`ownership::guard::run_if_asked(std::env::args_os())` before command parsing
+so `brain __agent-guard` launches never enter clap, logging, startup
+migration, or workspace bootstrap (exiting with the agent's status, or `125`
+on guard refusal); then parse, context-free help/version
 exit, early logging init (`logging::init_with` before
 `recover_interrupted_pull` and `startup_migration::run_current()` so neither
 runs blind), one workspace bootstrap followed by `logging::bind_workspace`,
@@ -2717,8 +2721,8 @@ probes, kernel locks, SQLite storage, and the guard stay thin shells around
 those decisions, and anything uncertain protects the conversation.
 
 Units of `src/ownership/` (M3; `model.rs`, `decision.rs`, `process.rs`,
-`witness.rs`, `schema/`, and `store/` are implemented, with the remaining
-units planned in
+`guard/`, `witness.rs`, `schema/`, and `store/` are implemented, with the
+remaining units planned in
 `docs/superpowers/specs/2026-12-26-multi-tui-m3-live-ownership-design.md`):
 
 | Unit | Job |
@@ -2726,10 +2730,11 @@ units planned in
 | `model.rs` | Plain types (`TuiId`, `NativeConversation`, `SessionRole`, `LaunchState`, `AgentProcess`, `TuiRow`, `LaunchRow`, `Owner`) with no runtime dependencies. |
 | `decision.rs` | Pure functions: `tui_life`, `agent_life`, `claim_decision`, `release_decision`, and `claimable`. |
 | `process.rs` | `ProcessProbe` trait, `SystemProbe` (start time, process group membership, and `boot_id`), and the only code in this module that runs `/bin/ps`. Nothing here sends a signal: `kill(..., None)` and `killpg(..., None)` only query existence, because a process ID can change hands between checking and signaling. |
+| `guard/` | The per-launch agent guard (`brain __agent-guard`), split into `mod.rs` (`COMMAND`, `AgentGuard`, `AgentGuard::arguments`), `files.rs` (`Guards::{new,lock,stop,create,is_held,request_stop,remove}`), and `run.rs` (`run_if_asked`). It uses two owner-only files under `~/.cache/brain/ownership/<boot-id>.guards/` (mode `0700`, never recreating a missing ownership directory and rejecting symlinks or hardlinks): `<nonce>.lock` (`0600`, exclusively flocked by the guard for its full life) and `<nonce>.stop` (`0600`, written by another Brain process to request shutdown). At launch the guard verifies it leads its process group (`getpgrp() == getpid()`), locks `<nonce>.lock`, verifies the TUI's live lock is held (exiting `125` without starting the agent if the TUI is already gone), spawns the agent, blocks group termination/terminal signals on itself, and spawns a watcher thread on the TUI's live lock. While the TUI lives the guard does nothing (ignoring any `.stop` file) and passes on the agent's exit code. Once the TUI's live lock drops, the watcher sends `SIGHUP` to its own process group (`kill(0, ...)`), waits for `<nonce>.stop`, and then runs the normal quit stages (`SIGHUP` 400 ms -> `SIGTERM` 600 ms -> `SIGKILL` 1 s) against its own group; while the TUI is gone, the guard stays alive holding `<nonce>.lock` until its process group is empty (`is_alone`). `command::server::killall` excludes `brain __agent-guard` processes because their trailing arguments carry the agent's command text. |
 | `witness.rs` | The out-of-cache per-boot witness note (`~/.config/brain/ownership/<boot-id>.json`) and its writer lock, distinguishing first use and interrupted creation from a lost record. Depends only on `schema::error` and `schema::fs`. |
 | `schema/` | Per-boot SQLite record location (`~/.cache/brain/ownership/<boot-id>.db`), split into `error.rs` (`RecordError` and rusqlite/IO classification), `fs.rs` (paths and private-directory/path-error helpers shared with `witness.rs`), `record.rs` (DDL, `Record::{open,open_read_only}`, `RecordFile::require_current`), `cleanup.rs` (`remove_earlier_boots`, `is_present`, `remove_all`), and thin re-exports in `mod.rs`. |
 | `store/` | Short SQLite transactions (`tuis`, `launches`, `claims`, `read`) with no probes or waits inside a transaction, guarded before and after by `RecordFile::require_current`. |
-| `guard/`, `recovery.rs`, `handle.rs`, `lease.rs`, `service.rs`, `release.rs`, `report.rs` | Planned thin OS, recovery, TUI handle, manual release, and status shells around the pure decisions. |
+| `recovery.rs`, `handle.rs`, `lease.rs`, `service.rs`, `release.rs`, `report.rs` | Planned thin recovery, TUI handle, manual release, and status shells around the pure decisions. |
 
 `startup_migration::live` exposes `LiveGuard::lock_name` and `lock_held` so
 ownership can inspect whether a TUI's kernel-flocked live lock is still held

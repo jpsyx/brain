@@ -592,3 +592,35 @@ fn dropping_drained_transport_leaves_child_pid_cleared() {
     );
     drop(pty);
 }
+
+/// The real guard has its own tests in `tests/agent_guard.rs`. This one only
+/// writes down that it was started, and then runs what it was given.
+#[test]
+fn a_launch_with_a_guard_starts_the_agent_below_it() {
+    use std::os::unix::fs::PermissionsExt as _;
+    let directory = tempfile::tempdir().unwrap();
+    let path = |name: &str| directory.path().join(name);
+    let program = path("guard");
+    std::fs::write(
+        &program,
+        "#!/bin/sh\necho \"$1|$2|$3|$$\" > guarded\nshift 3\n\"$@\"\n",
+    )
+    .unwrap();
+    std::fs::set_permissions(&program, std::fs::Permissions::from_mode(0o700)).unwrap();
+    let mut spec = spec("echo \"it's $$\" > ran", directory.path());
+    spec.guard = Some(AgentGuard {
+        program,
+        lock: "/a lock".into(),
+        live: "/live".into(),
+    });
+    let mut pty = PtyPane::new(24, 80);
+    AgentTransport::spawn(&mut pty, &spec).unwrap();
+    let leader = pty.child_pid.unwrap();
+    wait_until_stopped(&pty);
+    assert_eq!(
+        std::fs::read_to_string(path("guarded")).unwrap(),
+        format!("__agent-guard|/a lock|/live|{leader}\n")
+    );
+    let ran = std::fs::read_to_string(path("ran")).unwrap();
+    assert!(ran.starts_with("it's ") && ran != format!("it's {leader}\n"));
+}
