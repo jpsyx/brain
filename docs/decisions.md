@@ -8087,3 +8087,35 @@ unproven launches:
   probes and guard waits run outside SQLite transactions and off the UI thread,
   with a bounded retry cap (`MAX_DECISIONS`) only when the record changed
   between reading and `BEGIN IMMEDIATE`.
+
+## Why manual release has no force option and unproven claims wait for a reboot (M3, H1)
+
+Manual release (`Home::release` behind `brain server release` and the palette's
+**Clear a stuck session**), bulk cleanup (`Home::clear_all`), and TUI upkeep
+(`src/ownership/service.rs`) obey the same proof contract as automatic recovery
+without an override:
+
+- **No force option (H1).** `release_decision` requires the same `TuiLife::Gone`
+  and `AgentLife::Stopped` proof (or a live guard lock confirmed by the user) as
+  `claim_decision`. An override flag that clears a claim after a warning would
+  break the one-owner guarantee whenever a background agent is still writing.
+- **Unrecorded launches and a lost record wait for a restart of the computer.**
+  If a TUI crashes after advancing a launch to `spawning` and before recording a
+  process ID (`Unproven::NoProcessRecorded`), no later process check can prove
+  whether the agent started or stopped; similarly, if the per-boot record is
+  deleted or replaced (`RecordError::Lost`), nobody can speak for leftover or
+  interrupted launches. Both fail closed until the next OS boot ID starts a
+  fresh record.
+- **A matching process start time identifies nothing.** Because macOS reports
+  whole-second start times (and Linux hundredths), a reused process ID can carry
+  the same start time as the dead agent. Brain never signals or clears such a
+  process (`Unproven::Unidentified`); `Home::release` lists the remaining
+  process group members so the user can inspect or end them manually, or restart
+  the computer, then run release again once the group is empty or carries a
+  different start time.
+- **Read-only inspection first and re-checked settlement.** `Home::release`
+  opens the record read-only so live, protected, absent, or user-declined
+  targets never create or modify the database. When the first look was
+  `ReleaseDecision::Clear`, settlement uses `Reach::ClearStopped` so an agent
+  can never be stopped without confirmation, and `Judge::settle` re-reads
+  process evidence before deleting the row at its exact `revision`.

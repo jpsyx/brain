@@ -7,18 +7,28 @@ pub mod lease;
 pub mod model;
 pub mod process;
 pub mod recovery;
+pub mod release;
 pub mod schema;
+pub mod service;
 pub mod store;
 mod witness;
 
 #[cfg(test)]
 mod decision_tests;
 #[cfg(test)]
+mod evidence_tests;
+#[cfg(test)]
+mod lost_record_tests;
+#[cfg(test)]
 mod process_tests;
 #[cfg(test)]
 mod race_tests;
 #[cfg(test)]
+mod release_tests;
+#[cfg(test)]
 mod schema_tests;
+#[cfg(test)]
+mod service_tests;
 #[cfg(test)]
 mod store_tests;
 #[cfg(test)]

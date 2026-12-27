@@ -2721,8 +2721,9 @@ probes, kernel locks, SQLite storage, and the guard stay thin shells around
 those decisions, and anything uncertain protects the conversation.
 
 Units of `src/ownership/` (M3; `model.rs`, `decision.rs`, `process.rs`,
-`guard/`, `witness.rs`, `schema/`, `store/`, `recovery.rs`, `handle.rs`, and
-`lease.rs` are implemented, with the remaining units planned in
+`guard/`, `witness.rs`, `schema/`, `store/`, `recovery.rs`, `handle.rs`,
+`lease.rs`, `service.rs`, and `release.rs` are implemented, with `report.rs`
+planned in
 `docs/superpowers/specs/2026-12-26-multi-tui-m3-live-ownership-design.md`):
 
 | Unit | Job |
@@ -2737,7 +2738,9 @@ Units of `src/ownership/` (M3; `model.rs`, `decision.rs`, `process.rs`,
 | `recovery.rs` | `Judge` (evaluates `tui_life` and `agent_life` with live locks, guard locks, and `ProcessProbe` off the UI thread and outside SQLite transactions), `Reach` (`ClearStopped`, `StopIdentified`), `Settled`, and `sweep` (checks `RecordFile::require_current` before each launch and idle-TUI cleanup, settles matching launches, removes guard files only after a revision-matched `Record::clear`, and drops idle dead TUIs). `Judge::stop` writes `<nonce>.stop` and waits up to 4 s for fresh `AgentLife::Stopped` proof; it never sends a signal. |
 | `handle.rs` | `Home` (record home, boot ID, `ProcessProbe`, live-lock check, optional guard binary), `Ownership` (`register`, `claim`, `home`, `tui_id`, `record_file`, `with_record` checking `require_current` before and after every transaction), `LaunchIdentity`, and `ClaimRefusal` (`Open`, `Protected`, `Record`). |
 | `lease.rs` | `LaunchLease` for one claimed launch: `mark_spawning` (creates `<nonce>.lock` and advances to `Spawning` before a process can exist, returning `Option<AgentGuard>`), `spawn_failed`, `mark_running` (records PID immediately and captures start time asynchronously on a worker thread), `mark_stopping`, `confirm_exit` (moves `Main` to `Reserved` and releases other roles, removing guard files), and `release`. Dropping a lease before `mark_spawning` releases its claim; dropping afterwards keeps the claim until confirmed exit or post-TUI recovery. |
-| `service.rs`, `release.rs`, `report.rs` | Planned thin upkeep, manual release, and status shells around the pure decisions. |
+| `service.rs` | TUI upkeep on `Ownership`: `recover` (workspace- or machine-scoped sweep on its own verified connection, rejecting a lost or swapped record before reopening), `maintain` (settles interrupted hook rotations and clears proven-stopped machine-wide claims), `protects` (checks `Held::{Session,Instance}` for other TUIs, failing closed on any unreadable record), `judge_refusal` (verifies hook refusal files against the record, settles dead-TUI leftovers, and re-checks current ownership on `Settled::Changed`), `rename`, `release_reserved_main`, and `leave` (releases reserved Main, drops an idle TUI row, and returns any launches whose agents did not stop). |
+| `release.rs` | Manual and bulk release on `Home`: `Target` (`Session` or unique/exact `launch:<nonce>` prefix of at least 8 characters), `address`, `Reason`, `StuckSession`, `Released` (with exit codes and user messages), `Home::stuck` (read-only list of dead-TUI launches not proven stopped), `Home::release` (opens read-only first so live, protected, absent, or declined targets never create or touch the record; passes `Reach::ClearStopped` when confirmation was not requested and `Reach::StopIdentified` only after confirmation; re-verifies record identity before mutating and cleans up an idle dead TUI after clearing), and `Home::clear_all` (sweeps with `Reach::StopIdentified` only when a record exists, then reports remaining stuck sessions). |
+| `report.rs` | Planned thin read-only status shell around `store::read` and the server client. |
 
 **Claim path (`Ownership::claim`):** runs off the UI thread with no transaction
 open while probing or waiting. It filters placeholders via `claimable`, then
