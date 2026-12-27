@@ -601,9 +601,11 @@ fn a_launch_with_a_guard_starts_the_agent_below_it() {
     let directory = tempfile::tempdir().unwrap();
     let path = |name: &str| directory.path().join(name);
     let program = path("guard");
+    let ready = path("ready");
+    let release = path("release");
     std::fs::write(
         &program,
-        "#!/bin/sh\necho \"$1|$2|$3|$$\" > guarded\nshift 3\n\"$@\"\n",
+        "#!/bin/sh\necho \"$1|$2|$3|$$\" > guarded\ntouch ready\ni=0\nwhile [ ! -f release ] && [ \"$i\" -lt 300 ]; do sleep 0.01; i=$((i+1)); done\nshift 3\n\"$@\"\n",
     )
     .unwrap();
     std::fs::set_permissions(&program, std::fs::Permissions::from_mode(0o700)).unwrap();
@@ -615,7 +617,9 @@ fn a_launch_with_a_guard_starts_the_agent_below_it() {
     });
     let mut pty = PtyPane::new(24, 80);
     AgentTransport::spawn(&mut pty, &spec).unwrap();
-    let leader = pty.child_pid.unwrap();
+    wait_for_file(&ready);
+    let leader = AgentTransport::child_pid(&pty).expect("guarded leader pid");
+    std::fs::write(&release, b"go\n").unwrap();
     wait_until_stopped(&pty);
     assert_eq!(
         std::fs::read_to_string(path("guarded")).unwrap(),
