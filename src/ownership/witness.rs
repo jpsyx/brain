@@ -13,10 +13,12 @@ use std::time::{Duration, Instant};
 use fs2::FileExt as _;
 use serde::{Deserialize, Serialize};
 
-use super::schema::{RecordError, classify_path_error, create_private_dir};
+use super::schema::error::RecordError;
+use super::schema::fs::{classify_path_error, create_private_dir, verify_directory};
 
 const LOCK_LIMIT: Duration = Duration::from_secs(5);
 const LOCK: &str = "lock";
+const READ_RETRY_LIMIT: usize = 4;
 
 /// What the note of one boot says.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -49,43 +51,73 @@ pub(super) fn witness_path(home: &Path, boot_id: &str) -> PathBuf {
 
 /// A note that cannot be understood proves nothing, so the record counts as lost.
 pub(super) fn read(home: &Path, boot_id: &str) -> Result<Witness, RecordError> {
+    read_with_after_open(home, boot_id, || {})
+}
+
+#[cfg(test)]
+pub(super) fn read_after_open(
+    home: &Path,
+    boot_id: &str,
+    after_open: impl FnMut(),
+) -> Result<Witness, RecordError> {
+    read_with_after_open(home, boot_id, after_open)
+}
+
+fn read_with_after_open(
+    home: &Path,
+    boot_id: &str,
+    mut after_open: impl FnMut(),
+) -> Result<Witness, RecordError> {
     let euid = nix::unistd::geteuid().as_raw();
-    match fs::symlink_metadata(witness_dir(home)) {
-        Ok(found) if found.is_dir() && found.uid() == euid && found.mode() & 0o777 == 0o700 => {}
-        Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(Witness::Missing),
-        Ok(_) | Err(_) => return Err(RecordError::Lost),
-    }
-
+    let directory = witness_dir(home);
     let path = witness_path(home, boot_id);
-    let mut file = match OpenOptions::new()
-        .read(true)
-        .custom_flags(nix::libc::O_NOFOLLOW | nix::libc::O_NONBLOCK)
-        .open(&path)
-    {
-        Ok(file) => file,
-        Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(Witness::Missing),
-        Err(_) => return Err(RecordError::Lost),
-    };
-    let found = file.metadata().map_err(|_| RecordError::Lost)?;
-    if !found.is_file()
-        || found.nlink() != 1
-        || found.uid() != euid
-        || found.mode() & 0o777 != 0o600
-    {
-        return Err(RecordError::Lost);
+
+    for _ in 0..READ_RETRY_LIMIT {
+        match fs::symlink_metadata(&directory) {
+            Ok(found) if found.is_dir() && found.uid() == euid && found.mode() & 0o777 == 0o700 => {
+            }
+            Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(Witness::Missing),
+            Ok(_) | Err(_) => return Err(RecordError::Lost),
+        }
+
+        let mut file = match OpenOptions::new()
+            .read(true)
+            .custom_flags(nix::libc::O_NOFOLLOW | nix::libc::O_NONBLOCK)
+            .open(&path)
+        {
+            Ok(file) => file,
+            Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(Witness::Missing),
+            Err(_) => return Err(RecordError::Lost),
+        };
+        after_open();
+        let found = file.metadata().map_err(|_| RecordError::Lost)?;
+        if !found.is_file()
+            || found.nlink() > 1
+            || found.uid() != euid
+            || found.mode() & 0o777 != 0o600
+        {
+            return Err(RecordError::Lost);
+        }
+        // `Writer::write` replaces the note atomically via `fs::rename`, leaving the
+        // previously opened inode with `nlink == 0`. Retry opening the replacement.
+        if found.nlink() == 0 {
+            continue;
+        }
+
+        let mut bytes = Vec::new();
+        if file.read_to_end(&mut bytes).is_err() {
+            return Err(RecordError::Lost);
+        }
+        return match serde_json::from_slice(&bytes) {
+            Ok(Note {
+                schema_version: 1,
+                record,
+            }) => Ok(record.map_or(Witness::Unfinished, Witness::Names)),
+            _ => Err(RecordError::Lost),
+        };
     }
 
-    let mut bytes = Vec::new();
-    if file.read_to_end(&mut bytes).is_err() {
-        return Err(RecordError::Lost);
-    }
-    match serde_json::from_slice(&bytes) {
-        Ok(Note {
-            schema_version: 1,
-            record,
-        }) => Ok(record.map_or(Witness::Unfinished, Witness::Names)),
-        _ => Err(RecordError::Lost),
-    }
+    Err(RecordError::Lost)
 }
 
 /// The only writer of the note, for as long as it exists.
@@ -99,13 +131,7 @@ impl Writer {
         let euid = nix::unistd::geteuid().as_raw();
         let directory = witness_dir(home);
         create_private_dir(&directory, "unsafe ownership witness directory")?;
-        let dir_meta = fs::symlink_metadata(&directory)
-            .map_err(|error| classify_path_error(&error, "unsafe ownership witness directory"))?;
-        if !dir_meta.is_dir() || dir_meta.uid() != euid || dir_meta.mode() & 0o777 != 0o700 {
-            return Err(RecordError::Damaged(
-                "unsafe ownership witness directory".to_owned(),
-            ));
-        }
+        verify_directory(&directory, true, "unsafe ownership witness directory")?;
         let lock = OpenOptions::new()
             .write(true)
             .create(true)

@@ -2717,7 +2717,7 @@ probes, kernel locks, SQLite storage, and the guard stay thin shells around
 those decisions, and anything uncertain protects the conversation.
 
 Units of `src/ownership/` (M3; `model.rs`, `decision.rs`, `process.rs`,
-`witness.rs`, `schema.rs`, and `store/` are implemented, with the remaining
+`witness.rs`, `schema/`, and `store/` are implemented, with the remaining
 units planned in
 `docs/superpowers/specs/2026-12-26-multi-tui-m3-live-ownership-design.md`):
 
@@ -2726,8 +2726,8 @@ units planned in
 | `model.rs` | Plain types (`TuiId`, `NativeConversation`, `SessionRole`, `LaunchState`, `AgentProcess`, `TuiRow`, `LaunchRow`, `Owner`) with no runtime dependencies. |
 | `decision.rs` | Pure functions: `tui_life`, `agent_life`, `claim_decision`, `release_decision`, and `claimable`. |
 | `process.rs` | `ProcessProbe` trait, `SystemProbe` (start time, process group membership, and `boot_id`), and the only code in this module that runs `/bin/ps`. Nothing here sends a signal: `kill(..., None)` and `killpg(..., None)` only query existence, because a process ID can change hands between checking and signaling. |
-| `witness.rs` | The out-of-cache per-boot witness note (`~/.config/brain/ownership/<boot-id>.json`) and its writer lock, distinguishing first use and interrupted creation from a lost record. |
-| `schema.rs` | Per-boot SQLite record location (`~/.cache/brain/ownership/<boot-id>.db`), private permissions and safety checks, `Record::{open,open_read_only}`, `RecordFile::require_current`, `RecordError`, `remove_earlier_boots`, `is_present`, and `remove_all`. |
+| `witness.rs` | The out-of-cache per-boot witness note (`~/.config/brain/ownership/<boot-id>.json`) and its writer lock, distinguishing first use and interrupted creation from a lost record. Depends only on `schema::error` and `schema::fs`. |
+| `schema/` | Per-boot SQLite record location (`~/.cache/brain/ownership/<boot-id>.db`), split into `error.rs` (`RecordError` and rusqlite/IO classification), `fs.rs` (paths and private-directory/path-error helpers shared with `witness.rs`), `record.rs` (DDL, `Record::{open,open_read_only}`, `RecordFile::require_current`), `cleanup.rs` (`remove_earlier_boots`, `is_present`, `remove_all`), and thin re-exports in `mod.rs`. |
 | `store/` | Short SQLite transactions (`tuis`, `launches`, `claims`, `read`) with no probes or waits inside a transaction, guarded before and after by `RecordFile::require_current`. |
 | `guard/`, `recovery.rs`, `handle.rs`, `lease.rs`, `service.rs`, `release.rs`, `report.rs` | Planned thin OS, recovery, TUI handle, manual release, and status shells around the pure decisions. |
 

@@ -1,15 +1,18 @@
-//! Where the ownership record lives, and how it is opened safely.
+//! SQLite schema and open/create lifecycle for the per-boot ownership record.
 
-use std::fs::{self, DirBuilder, OpenOptions, Permissions};
-use std::os::unix::fs::{
-    DirBuilderExt as _, MetadataExt as _, OpenOptionsExt as _, PermissionsExt as _,
-};
+use std::fs::{self, OpenOptions, Permissions};
+use std::os::unix::fs::{MetadataExt as _, OpenOptionsExt as _, PermissionsExt as _};
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 use rusqlite::{Connection, OpenFlags, OptionalExtension as _};
 
-use super::witness::{self, Witness};
+use super::error::RecordError;
+use super::fs::{
+    classify_path_error, create_private_dir, ownership_dir, record_exists, record_path,
+    verify_directory,
+};
+use crate::ownership::witness::{self, Witness};
 
 pub const OWNERSHIP_SCHEMA_VERSION: i64 = 1;
 const BUSY_TIMEOUT: Duration = Duration::from_secs(5);
@@ -55,79 +58,6 @@ CREATE INDEX claims_by_launch ON claims (launch_nonce);
 PRAGMA user_version = 1;
 ";
 
-/// The ownership record could not be used.
-#[derive(Debug)]
-pub enum RecordError {
-    /// Unsafe path, foreign owner, newer schema, or not a database.
-    Damaged(String),
-    /// This boot had a record, and the file at its path is not that one. What
-    /// it protected is unknown, so nothing may be claimed until the next boot.
-    Lost,
-    /// Anything that may pass, such as a busy file.
-    Unavailable(String),
-}
-
-pub(super) const DAMAGED: &str =
-    "Brain's ownership record is damaged. Restart this computer to start a new one.";
-pub(super) const LOST: &str = "Brain lost its record of running conversations. Agents that are \
-     running continue, but no other one can start until you restart this computer.";
-pub(super) const BUSY: &str = "Brain's ownership record is busy. Try again.";
-
-impl std::fmt::Display for RecordError {
-    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        match self {
-            Self::Damaged(_) => formatter.write_str(DAMAGED),
-            Self::Lost => formatter.write_str(LOST),
-            Self::Unavailable(_) => formatter.write_str(BUSY),
-        }
-    }
-}
-
-impl std::error::Error for RecordError {}
-
-impl From<rusqlite::Error> for RecordError {
-    fn from(error: rusqlite::Error) -> Self {
-        use rusqlite::ErrorCode::{DatabaseCorrupt, NotADatabase, Unknown};
-        // SQLite refuses to write through a connection whose file was deleted
-        // or replaced. It does so only without a write-ahead log.
-        if error
-            .sqlite_error()
-            .is_some_and(|found| found.extended_code == rusqlite::ffi::SQLITE_READONLY_DBMOVED)
-        {
-            return Self::Lost;
-        }
-        if matches!(
-            error,
-            rusqlite::Error::FromSqlConversionFailure(..)
-                | rusqlite::Error::InvalidColumnType(..)
-                | rusqlite::Error::IntegralValueOutOfRange(..)
-                | rusqlite::Error::Utf8Error(..)
-        ) {
-            return Self::Damaged(error.to_string());
-        }
-        match error.sqlite_error_code() {
-            Some(DatabaseCorrupt | NotADatabase | Unknown) => Self::Damaged(error.to_string()),
-            _ => Self::Unavailable(error.to_string()),
-        }
-    }
-}
-
-impl From<std::io::Error> for RecordError {
-    fn from(error: std::io::Error) -> Self {
-        Self::Unavailable(error.to_string())
-    }
-}
-
-#[must_use]
-pub fn ownership_dir(home: &Path) -> PathBuf {
-    home.join(".cache/brain/ownership")
-}
-
-#[must_use]
-pub fn record_path(home: &Path, boot_id: &str) -> PathBuf {
-    ownership_dir(home).join(format!("{boot_id}.db"))
-}
-
 /// Which file a record is.
 #[derive(Debug, Clone)]
 pub struct RecordFile {
@@ -159,7 +89,7 @@ impl RecordFile {
 
 /// One open record and the file it was opened from.
 pub struct Record {
-    pub(super) conn: Connection,
+    pub(in crate::ownership) conn: Connection,
     pub file: RecordFile,
 }
 
@@ -192,7 +122,7 @@ impl Record {
         writer.write(boot_id, None)?;
         let directory = ownership_dir(home);
         create_private_dir(&directory, "unsafe ownership directory")?;
-        verify_directory(&directory, false)?;
+        verify_directory(&directory, false, "unsafe ownership directory")?;
         fs::set_permissions(&directory, Permissions::from_mode(0o700))?;
         let path = record_path(home, boot_id);
         for unfinished in [path.clone(), path.with_extension("db-journal")] {
@@ -261,7 +191,7 @@ impl Record {
             }
             Err(error) if error.kind() == std::io::ErrorKind::PermissionDenied => {
                 if let Some(parent) = path.parent() {
-                    verify_directory(parent, true)?;
+                    verify_directory(parent, true, "unsafe ownership directory")?;
                 }
                 return Err(RecordError::Damaged("unsafe ownership file".to_owned()));
             }
@@ -278,7 +208,7 @@ impl Record {
             return Err(RecordError::Damaged("unsafe ownership file".to_owned()));
         }
         if let Some(parent) = path.parent() {
-            verify_directory(parent, true)?;
+            verify_directory(parent, true, "unsafe ownership directory")?;
         }
         let file = RecordFile::new(path, identity.to_owned(), &found);
         let conn = match connect(path, mode) {
@@ -303,7 +233,7 @@ impl Record {
         Ok(Self { conn, file })
     }
 
-    pub(super) fn checked<T>(
+    pub(in crate::ownership) fn checked<T>(
         &self,
         run: impl FnOnce(&Connection) -> Result<T, RecordError>,
     ) -> Result<T, RecordError> {
@@ -313,7 +243,7 @@ impl Record {
         Ok(value)
     }
 
-    pub(super) fn checked_mut<T>(
+    pub(in crate::ownership) fn checked_mut<T>(
         &mut self,
         run: impl FnOnce(&mut Connection) -> Result<T, RecordError>,
     ) -> Result<T, RecordError> {
@@ -331,150 +261,6 @@ fn connect(path: &Path, mode: OpenFlags) -> rusqlite::Result<Connection> {
     Ok(conn)
 }
 
-pub(super) fn create_private_dir(directory: &Path, detail: &str) -> Result<(), RecordError> {
-    if let Some(parent) = directory.parent() {
-        fs::create_dir_all(parent).map_err(|error| classify_path_error(&error, detail))?;
-    }
-    match DirBuilder::new().mode(0o700).create(directory) {
-        Ok(()) => Ok(()),
-        Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => Ok(()),
-        Err(error) => Err(classify_path_error(&error, detail)),
-    }
-}
-
-pub(super) fn classify_path_error(error: &std::io::Error, detail: &str) -> RecordError {
-    let is_unsafe = matches!(
-        error.kind(),
-        std::io::ErrorKind::AlreadyExists
-            | std::io::ErrorKind::IsADirectory
-            | std::io::ErrorKind::NotADirectory
-            | std::io::ErrorKind::PermissionDenied
-    ) || matches!(
-        error.raw_os_error(),
-        Some(nix::libc::ELOOP | nix::libc::ENXIO)
-    );
-    if is_unsafe {
-        RecordError::Damaged(format!("{detail}: {error}"))
-    } else {
-        RecordError::Unavailable(error.to_string())
-    }
-}
-
-/// Whether anything is at `path`, a dangling link included.
-fn exists(path: &Path) -> std::io::Result<bool> {
-    match fs::symlink_metadata(path) {
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(false),
-        found => found.map(|_| true),
-    }
-}
-
-/// Whether a record entry exists at this boot's path, rejecting an unsafe
-/// ownership directory as `Damaged` instead of `Unavailable`.
-fn record_exists(home: &Path, boot_id: &str) -> Result<bool, RecordError> {
-    let directory = ownership_dir(home);
-    match fs::symlink_metadata(&directory) {
-        Ok(found) if found.is_dir() && found.uid() == nix::unistd::geteuid().as_raw() => {}
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(false),
-        Ok(_) => {
-            return Err(RecordError::Damaged(
-                "unsafe ownership directory".to_owned(),
-            ));
-        }
-        Err(error) => {
-            return Err(classify_path_error(&error, "unsafe ownership directory"));
-        }
-    }
-    match fs::symlink_metadata(record_path(home, boot_id)) {
-        Ok(_) => Ok(true),
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(false),
-        Err(error) => Err(classify_path_error(&error, "unsafe ownership directory")),
-    }
-}
-
 fn schema_version(conn: &Connection) -> rusqlite::Result<i64> {
     conn.query_row("PRAGMA user_version", [], |row| row.get(0))
-}
-
-fn verify_directory(directory: &Path, require_private_mode: bool) -> Result<(), RecordError> {
-    let found = fs::symlink_metadata(directory)
-        .map_err(|error| classify_path_error(&error, "unsafe ownership directory"))?;
-    let mode_ok = !require_private_mode || found.mode() & 0o777 == 0o700;
-    if found.is_dir() && found.uid() == nix::unistd::geteuid().as_raw() && mode_ok {
-        return Ok(());
-    }
-    Err(RecordError::Damaged(
-        "unsafe ownership directory".to_owned(),
-    ))
-}
-
-/// Delete what earlier boots left. Nothing they name can still run. Several
-/// TUIs may do this at once.
-pub fn remove_earlier_boots(home: &Path, boot_id: &str) -> std::io::Result<()> {
-    let euid = nix::unistd::geteuid().as_raw();
-    for directory in [ownership_dir(home), witness::witness_dir(home)] {
-        let found = match fs::symlink_metadata(&directory) {
-            Ok(found) => found,
-            Err(error) if error.kind() == std::io::ErrorKind::NotFound => continue,
-            Err(error) => return Err(error),
-        };
-        if !found.is_dir() || found.uid() != euid {
-            return Err(std::io::Error::new(
-                std::io::ErrorKind::PermissionDenied,
-                "unsafe ownership directory",
-            ));
-        }
-        let entries = match fs::read_dir(&directory) {
-            Ok(entries) => entries,
-            Err(error) if error.kind() == std::io::ErrorKind::NotFound => continue,
-            Err(error) => return Err(error),
-        };
-        for entry in entries {
-            let entry = entry?;
-            let name = entry.file_name();
-            let name = name.to_string_lossy();
-            if name.trim_start_matches('.').starts_with(boot_id) || witness::is_lock(&name) {
-                continue;
-            }
-            let file_type = match entry.file_type() {
-                Ok(file_type) => file_type,
-                Err(error) if error.kind() == std::io::ErrorKind::NotFound => continue,
-                Err(error) => return Err(error),
-            };
-            let removed = if file_type.is_dir() {
-                fs::remove_dir_all(entry.path())
-            } else {
-                fs::remove_file(entry.path())
-            };
-            match removed {
-                Err(error) if error.kind() != std::io::ErrorKind::NotFound => return Err(error),
-                _ => {}
-            }
-        }
-    }
-    Ok(())
-}
-
-/// Whether this computer keeps anything about ownership, or did.
-#[must_use]
-pub fn is_present(home: &Path) -> bool {
-    fs::symlink_metadata(ownership_dir(home)).is_ok()
-        || fs::symlink_metadata(witness::witness_dir(home)).is_ok()
-}
-
-/// Delete everything, for a Brain that keeps no record. Interrupted, it leaves
-/// a computer that never had one. Only without a running TUI.
-pub fn remove_all(home: &Path, boot_id: &str) -> std::io::Result<()> {
-    let witnesses = witness::witness_dir(home);
-    if exists(&witnesses)? {
-        witness::Writer::lock(home)
-            .map_err(std::io::Error::other)?
-            .write(boot_id, None)?;
-    }
-    for directory in [ownership_dir(home), witnesses] {
-        match fs::remove_dir_all(directory) {
-            Err(error) if error.kind() != std::io::ErrorKind::NotFound => return Err(error),
-            _ => {}
-        }
-    }
-    Ok(())
 }

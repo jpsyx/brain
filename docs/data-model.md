@@ -3432,7 +3432,7 @@ and status readers:
 - **`Owner`**: `{ launch: LaunchRow, tui: TuiRow }` pairing a launch with the
   TUI that started it.
 
-## Live ownership record (`ownership/schema.rs`, `ownership/witness.rs`, `ownership/store/`)
+## Live ownership record (`ownership/schema/`, `ownership/witness.rs`, `ownership/store/`)
 
 Machine-local SQLite store tracking which TUI and launch own each live native
 conversation across all workspaces on this computer (schema `PRAGMA user_version = 1`):
@@ -3465,9 +3465,12 @@ conversation across all workspaces on this computer (schema `PRAGMA user_version
 - **Permissions and safety:** `~/.cache/brain/ownership` and
   `~/.config/brain/ownership` are mode `0700` owned by the effective user; the
   database, witness note, and witness lock are mode `0600`, regular files with
-  `nlink == 1` owned by the effective user. Every open refuses symlinks,
-  hardlinks, foreign ownership, looser permissions, corrupt files, or a
-  mismatched `user_version` (`RecordError::Damaged` or `RecordError::Lost`);
+  `nlink == 1` owned by the effective user. When an unlocked witness read races
+  an atomic `Writer::write` rename and observes `nlink == 0` on the replaced
+  inode, it retries up to four times before failing closed as `RecordError::Lost`,
+  while hardlinks (`nlink > 1`) fail closed immediately. Every open refuses
+  symlinks, hardlinks, foreign ownership, looser permissions, corrupt files, or
+  a mismatched `user_version` (`RecordError::Damaged` or `RecordError::Lost`);
   schema or column decoding errors on reads also return `RecordError::Damaged`.
   Write connections keep SQLite's default rollback journal (`journal_mode = delete`)
   with `synchronous = OFF`, `foreign_keys = ON`, and a 5-second busy timeout;

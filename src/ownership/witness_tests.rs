@@ -4,7 +4,9 @@ use std::fs::Permissions;
 use std::os::unix::fs::{PermissionsExt as _, symlink};
 
 use super::schema::{Record, RecordError, ownership_dir, record_path, remove_all};
-use super::witness::{Writer, witness_dir, witness_path};
+use super::witness::{
+    Witness, Writer, read as read_witness, read_after_open, witness_dir, witness_path,
+};
 
 const BOOT: &str = "00000000-0000-0000-0000-00000000b007";
 
@@ -278,4 +280,105 @@ fn removing_everything_leaves_a_computer_that_never_had_a_record() {
         .unwrap();
     std::fs::remove_dir_all(ownership_dir(home.path())).unwrap();
     drop(Record::open(home.path(), BOOT).unwrap());
+}
+
+#[test]
+fn concurrent_reads_survive_atomic_witness_replacements() {
+    let home = tempfile::tempdir().unwrap();
+    let writer = Writer::lock(home.path()).unwrap();
+    writer.write(BOOT, None).unwrap();
+
+    let done = std::sync::atomic::AtomicBool::new(false);
+    let barrier = std::sync::Barrier::new(5);
+    std::thread::scope(|scope| {
+        let readers: Vec<_> = (0..4)
+            .map(|_| {
+                scope.spawn(|| {
+                    barrier.wait();
+                    let mut reads = 0usize;
+                    while !done.load(std::sync::atomic::Ordering::Acquire) || reads < 10 {
+                        let observed = read_witness(home.path(), BOOT).unwrap_or_else(|error| {
+                            panic!(
+                                "concurrent witness::read failed during atomic replace: {error:?}"
+                            )
+                        });
+                        assert!(matches!(observed, Witness::Unfinished | Witness::Names(_)));
+                        reads += 1;
+                    }
+                })
+            })
+            .collect();
+
+        barrier.wait();
+        for index in 0..400 {
+            let value = (index % 2 == 1).then(|| format!("record-{index}:12345"));
+            writer.write(BOOT, value.as_deref()).unwrap();
+        }
+        done.store(true, std::sync::atomic::Ordering::Release);
+
+        for reader in readers {
+            reader.join().unwrap();
+        }
+    });
+}
+
+#[test]
+fn nlink_zero_retries_for_replace_and_delete_while_hardlink_and_retry_limit_fail_closed() {
+    // 1. Atomic replace (Unfinished -> Names) right after open yields nlink == 0, then succeeds on retry.
+    let replace_home = tempfile::tempdir().unwrap();
+    let writer = Writer::lock(replace_home.path()).unwrap();
+    writer.write(BOOT, None).unwrap();
+    let mut attempts = 0usize;
+    let observed = read_after_open(replace_home.path(), BOOT, || {
+        attempts += 1;
+        if attempts == 1 {
+            writer.write(BOOT, Some("rec-1:99")).unwrap();
+        }
+    })
+    .unwrap();
+    assert_eq!(observed, Witness::Names("rec-1:99".to_owned()));
+    assert_eq!(attempts, 2);
+
+    // 2. Genuine deletion right after open yields nlink == 0, retries to Missing, and callers fail closed.
+    let delete_home = tempfile::tempdir().unwrap();
+    drop(Record::open(delete_home.path(), BOOT).unwrap());
+    let mut attempts = 0usize;
+    let observed = read_after_open(delete_home.path(), BOOT, || {
+        attempts += 1;
+        if attempts == 1 {
+            std::fs::remove_file(witness_path(delete_home.path(), BOOT)).unwrap();
+        }
+    })
+    .unwrap();
+    assert_eq!(observed, Witness::Missing);
+    assert_eq!(attempts, 1);
+    assert!(is_lost(&Record::open(delete_home.path(), BOOT)));
+    assert!(is_lost(&Record::open_read_only(delete_home.path(), BOOT)));
+
+    // 3. Repeated replacements past the bounded retry limit fail closed as Lost.
+    let exhausted_home = tempfile::tempdir().unwrap();
+    let writer = Writer::lock(exhausted_home.path()).unwrap();
+    writer.write(BOOT, None).unwrap();
+    let mut attempts = 0usize;
+    let observed = read_after_open(exhausted_home.path(), BOOT, || {
+        attempts += 1;
+        writer
+            .write(BOOT, Some(&format!("rec-{attempts}:99")))
+            .unwrap();
+    });
+    assert!(is_lost(&observed));
+    assert_eq!(attempts, 4);
+
+    // 4. Hardlinked note (nlink > 1) fails closed immediately without retrying.
+    let hardlink_home = tempfile::tempdir().unwrap();
+    let writer = Writer::lock(hardlink_home.path()).unwrap();
+    writer.write(BOOT, Some("rec-1:99")).unwrap();
+    let note = witness_path(hardlink_home.path(), BOOT);
+    std::fs::hard_link(&note, note.with_extension("hardlink")).unwrap();
+    let mut attempts = 0usize;
+    let observed = read_after_open(hardlink_home.path(), BOOT, || {
+        attempts += 1;
+    });
+    assert!(is_lost(&observed));
+    assert_eq!(attempts, 1);
 }

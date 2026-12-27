@@ -12,6 +12,8 @@ mod decision_tests;
 #[cfg(test)]
 mod process_tests;
 #[cfg(test)]
+mod schema_tests;
+#[cfg(test)]
 mod store_tests;
 #[cfg(test)]
 mod test_agent;
