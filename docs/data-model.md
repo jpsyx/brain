@@ -3404,3 +3404,30 @@ A completed automatic pull with conflicts retains `reconcile` instead of clearin
 its recovery evidence. Clean workspaces require no transport. Failed preparation
 retains the installed executable, machine version stamp, and remaining receive
 state; the installer performs its read-only target preflight afterward.
+
+## Live ownership types (`ownership/model.rs`)
+
+Plain data structures shared by the ownership record, pure ownership decisions,
+and status readers:
+
+- **`TuiId`**: UUIDv4 newtype identifying one run of the persistent shell
+  (`new`, `parse`, `Display`, and `short`, which returns the 8-character prefix
+  shown in status output). **Restart brain** allocates a new `TuiId`.
+- **`NativeConversation`**: `{ frontend: AgentKind, native_id: String }`.
+  `ownership::decision::claimable` filters out blank strings and
+  `pending-receiver-` placeholders before a conversation can be claimed.
+- **`SessionRole`**: launch purpose stored as fixed lowercase text: `main`,
+  `additional`, `skill`, `email`, or `sms`.
+- **`LaunchState`**: launch lifecycle stage stored as fixed lowercase text:
+  `claimed`, `spawning`, `running`, `stopping`, or `reserved`.
+- **`AgentProcess`**: `{ pid: u32, started: Option<String> }` for a process
+  whose process group has the same ID as `pid`.
+- **`TuiRow`**: one `tuis` row (`tui_id`, `workspace_id`, `workspace_name`,
+  `brain_version`, `process: AgentProcess`, `live_lock`, `started_at`, and
+  `superseded`, which is read from the record when the same process registered
+  a newer TUI and ignored when writing).
+- **`LaunchRow`**: one `launches` row (`launch_nonce`, `tui_id`,
+  `workspace_id`, `instance_id`, `tab_title`, `role`, `frontend`, `native_id`,
+  `state`, `agent: Option<AgentProcess>`, and `revision`).
+- **`Owner`**: `{ launch: LaunchRow, tui: TuiRow }` pairing a launch with the
+  TUI that started it.

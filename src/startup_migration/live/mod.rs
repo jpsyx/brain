@@ -144,6 +144,41 @@ impl LiveGuard {
             .with_context(|| format!("flushing live record {}", path.display()))?;
         Ok(Self { _file: file, path })
     }
+
+    /// This lock's file name, which the ownership record stores.
+    #[must_use]
+    pub fn lock_name(&self) -> &str {
+        self.path
+            .file_name()
+            .and_then(std::ffi::OsStr::to_str)
+            .unwrap_or_default()
+    }
+}
+
+/// Whether the live lock `name` is held. `None` when that cannot be checked.
+/// The kernel drops the lock when its TUI ends, however it ends.
+#[must_use]
+pub fn lock_held(home: &Path, name: &str) -> Option<bool> {
+    if name.is_empty() || name == "." || name == ".." || name.contains('/') {
+        return None;
+    }
+    let opened = OpenOptions::new()
+        .read(true)
+        .custom_flags(nix::libc::O_NOFOLLOW | nix::libc::O_NONBLOCK)
+        .open(live_dir(home).join(name));
+    let file = match opened {
+        Ok(file) => file,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Some(false),
+        Err(_) => return None,
+    };
+    if !file.metadata().ok().is_some_and(|meta| meta.is_file()) {
+        return None;
+    }
+    match fs2::FileExt::try_lock_shared(&file) {
+        Ok(()) => Some(false),
+        Err(error) if error.kind() == fs2::lock_contended_error().kind() => Some(true),
+        Err(_) => None,
+    }
 }
 
 impl Drop for LiveGuard {

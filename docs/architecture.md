@@ -2708,6 +2708,40 @@ and App tick consumer are active for every semantic response kind.
 See
 [data-model.md](data-model.md) and [integrations.md](integrations.md).
 
+### `ownership/`
+
+Machine-wide live conversation ownership: one owner per native conversation on
+the computer, independent of the shared server's message-routing authority.
+Every ownership decision is a **pure function** in `decision.rs`; OS process
+probes, kernel locks, SQLite storage, and the guard stay thin shells around
+those decisions, and anything uncertain protects the conversation.
+
+Units of `src/ownership/` (M3; `model.rs`, `decision.rs`, and `process.rs` are
+implemented, with the remaining units planned in
+`docs/superpowers/specs/2026-12-26-multi-tui-m3-live-ownership-design.md`):
+
+| Unit | Job |
+| --- | --- |
+| `model.rs` | Plain types (`TuiId`, `NativeConversation`, `SessionRole`, `LaunchState`, `AgentProcess`, `TuiRow`, `LaunchRow`, `Owner`) with no runtime dependencies. |
+| `decision.rs` | Pure functions: `tui_life`, `agent_life`, `claim_decision`, `release_decision`, and `claimable`. |
+| `process.rs` | `ProcessProbe` trait, `SystemProbe` (start time, process group membership, and `boot_id`), and the only code in this module that runs `/bin/ps`. Nothing here sends a signal: `kill(..., None)` and `killpg(..., None)` only query existence, because a process ID can change hands between checking and signaling. |
+| `guard/`, `witness.rs`, `schema.rs`, `store/`, `recovery.rs`, `handle.rs`, `lease.rs`, `service.rs`, `release.rs`, `report.rs` | Planned thin OS, SQLite, recovery, TUI handle, manual release, and status shells around the pure decisions. |
+
+`startup_migration::live` exposes `LiveGuard::lock_name` and `lock_held` so
+ownership can inspect whether a TUI's kernel-flocked live lock is still held
+without modifying or removing it.
+
+What each piece of process evidence proves:
+
+| Evidence | What it proves |
+| --- | --- |
+| No process has the ID, and its group is empty | The agent and everything in its group ended. |
+| The ID now has another start time | The same. The kernel does not reuse an ID while its group exists. |
+| The ID has the same start time | Nothing. macOS reports whole seconds and Linux hundredths, and an ID can come back sooner. |
+| A probe that failed | Nothing. |
+| A check that was right a moment ago | Nothing about the moment of a signal. The ID can change hands in between. |
+| A kernel lock that only the agent's guard takes is held | The guard lives, so the group it leads is the agent's group. |
+
 ### `test_leases.rs`
 
 The `test-leases` Cargo feature: `lease_ms(shipped, test)` picks the receiver

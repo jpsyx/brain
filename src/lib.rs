@@ -26,6 +26,7 @@ pub mod main_view;
 pub mod manual_session;
 pub mod migration;
 pub mod open_target;
+pub mod ownership;
 pub mod paths;
 pub mod personalization;
 pub mod picker;

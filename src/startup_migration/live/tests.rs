@@ -100,3 +100,29 @@ fn legacy_tui_lock_and_server_record_report_epoch_zero_and_deduplicate_with_live
             .all(|instance| instance.compat_epoch == RUNTIME_COMPAT_EPOCH)
     );
 }
+
+#[test]
+fn a_live_lock_reads_as_held_until_its_tui_ends() {
+    let home = tempfile::tempdir().unwrap();
+    let guard = LiveGuard::register_tui(home.path(), WorkspaceId::new(), "brain").unwrap();
+    let name = guard.lock_name().to_owned();
+    assert_eq!(lock_held(home.path(), &name), Some(true));
+    // A killed TUI leaves its file behind without the lock.
+    let left_behind = live_dir(home.path()).join("tui-1-left.lock");
+    fs::write(&left_behind, "{}").unwrap();
+    assert_eq!(lock_held(home.path(), "tui-1-left.lock"), Some(false));
+    drop(guard);
+    assert_eq!(lock_held(home.path(), &name), Some(false));
+}
+
+#[test]
+fn a_live_lock_that_cannot_be_checked_is_not_called_free() {
+    let home = tempfile::tempdir().unwrap();
+    let live = prepare_live_dir(home.path()).unwrap();
+    std::os::unix::fs::symlink("/etc/hosts", live.join("tui-1-link.lock")).unwrap();
+    fs::create_dir(live.join("tui-1-dir.lock")).unwrap();
+    assert_eq!(lock_held(home.path(), "tui-1-link.lock"), None);
+    assert_eq!(lock_held(home.path(), "tui-1-dir.lock"), None);
+    assert_eq!(lock_held(home.path(), ".."), None);
+    assert_eq!(lock_held(home.path(), "../escape.lock"), None);
+}

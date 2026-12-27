@@ -148,3 +148,17 @@ ownership to clear. It is held by `BrainPanelState` and has no running tab yet.
 - **Progress:** Subsequent eligible tool-execution pulses (`PostToolUse` / `tool.execute.after`) correlated to the current accepted receiver turn.
 - **Completion:** Verified terminal Stop publication correlated to the current accepted session/turn and exact response artifact.
 - **Delivery:** Exactly-once final answer emission through the durable outbox after atomic completion commit.
+
+## Live ownership vocabulary (M3)
+
+| Plain English | What it means | Code / storage |
+| --- | --- | --- |
+| **TUI ID** (`tui_id`) | The random identifier assigned to one run of the persistent shell. It gets a new random `tui_id` each time, including after **Restart brain**. | `ownership::model::TuiId` |
+| **launch** | One attempt to start one agent. Its identity is the existing launch nonce. | `ownership::model::LaunchRow` |
+| **native conversation** | A frontend plus the session ID that frontend uses, such as `codex` and a UUID. | `ownership::model::NativeConversation` |
+| **ownership record** | The machine-local SQLite file that lists TUIs, launches, and claims. | `src/ownership/` |
+| **claim** | The row that says one launch owns one native conversation. | `ownership::decision::ClaimDecision` |
+| **leftover agent** | An agent whose TUI is proven gone. | `ownership::decision::TuiLife::Gone` |
+| **protected** | A claim that cannot be cleared yet, because nothing proves its agent stopped. | `ownership::decision::Unproven` |
+| **guard** | A small Brain process that leads an agent's process group. It is how Brain recognizes an agent and stops it. | `src/ownership/` |
+| **lost record** | This boot had an ownership record, and the file at its path is not that one. | `src/ownership/` |
