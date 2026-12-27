@@ -1,7 +1,9 @@
 //! Where the ownership record lives, and how it is opened safely.
 
-use std::fs::{self, OpenOptions, Permissions};
-use std::os::unix::fs::{MetadataExt as _, OpenOptionsExt as _, PermissionsExt as _};
+use std::fs::{self, DirBuilder, OpenOptions, Permissions};
+use std::os::unix::fs::{
+    DirBuilderExt as _, MetadataExt as _, OpenOptionsExt as _, PermissionsExt as _,
+};
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
@@ -163,7 +165,7 @@ impl Record {
         // Another TUI may have finished in the meantime.
         match witness::read(home, boot_id)? {
             Witness::Names(identity) => Self::open_known(home, boot_id, &identity),
-            Witness::Missing if exists(&record_path(home, boot_id))? => Err(RecordError::Lost),
+            Witness::Missing if record_exists(home, boot_id)? => Err(RecordError::Lost),
             Witness::Missing | Witness::Unfinished => Self::create(home, boot_id, &writer),
         }
     }
@@ -180,14 +182,14 @@ impl Record {
     fn create(home: &Path, boot_id: &str, writer: &witness::Writer) -> Result<Self, RecordError> {
         writer.write(boot_id, None)?;
         let directory = ownership_dir(home);
-        fs::create_dir_all(&directory)?;
+        create_private_dir(&directory, "unsafe ownership directory")?;
         verify_directory(&directory, false)?;
         fs::set_permissions(&directory, Permissions::from_mode(0o700))?;
         let path = record_path(home, boot_id);
         for unfinished in [path.clone(), path.with_extension("db-journal")] {
             match fs::remove_file(unfinished) {
                 Err(error) if error.kind() != std::io::ErrorKind::NotFound => {
-                    return Err(error.into());
+                    return Err(classify_path_error(&error, "unsafe ownership file"));
                 }
                 _ => {}
             }
@@ -196,7 +198,8 @@ impl Record {
             .write(true)
             .create_new(true)
             .mode(0o600)
-            .open(&path)?;
+            .open(&path)
+            .map_err(|error| classify_path_error(&error, "unsafe ownership file"))?;
         let record_id = uuid::Uuid::new_v4().to_string();
         let conn = connect(&path, OpenFlags::SQLITE_OPEN_READ_WRITE)?;
         conn.execute_batch(&format!("BEGIN IMMEDIATE;{CREATE}COMMIT;"))?;
@@ -222,7 +225,7 @@ impl Record {
     pub fn open_read_only(home: &Path, boot_id: &str) -> Result<Option<Self>, RecordError> {
         let path = record_path(home, boot_id);
         let mut witness = witness::read(home, boot_id)?;
-        if witness == Witness::Missing && exists(&path)? {
+        if witness == Witness::Missing && record_exists(home, boot_id)? {
             // The note is written before the record, so it is there by now.
             witness = witness::read(home, boot_id)?;
             if witness == Witness::Missing {
@@ -239,8 +242,19 @@ impl Record {
     fn open_with(path: &Path, mode: OpenFlags, identity: &str) -> Result<Self, RecordError> {
         let (record_id, number) = identity.rsplit_once(':').ok_or(RecordError::Lost)?;
         let found = match fs::symlink_metadata(path) {
-            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+            Err(error)
+                if matches!(
+                    error.kind(),
+                    std::io::ErrorKind::NotFound | std::io::ErrorKind::NotADirectory
+                ) || error.raw_os_error() == Some(nix::libc::ELOOP) =>
+            {
                 return Err(RecordError::Lost);
+            }
+            Err(error) if error.kind() == std::io::ErrorKind::PermissionDenied => {
+                if let Some(parent) = path.parent() {
+                    verify_directory(parent, true)?;
+                }
+                return Err(RecordError::Damaged("unsafe ownership file".to_owned()));
             }
             found => found?,
         };
@@ -257,7 +271,14 @@ impl Record {
         if let Some(parent) = path.parent() {
             verify_directory(parent, true)?;
         }
-        let conn = connect(path, mode)?;
+        let file = RecordFile::new(path, identity.to_owned(), &found);
+        let conn = match connect(path, mode) {
+            Ok(conn) => conn,
+            Err(error) => {
+                file.require_current()?;
+                return Err(error.into());
+            }
+        };
         let schema = schema_version(&conn)?;
         if schema != OWNERSHIP_SCHEMA_VERSION {
             return Err(RecordError::Damaged(format!("ownership schema {schema}")));
@@ -269,7 +290,6 @@ impl Record {
         if own.as_deref() != Some(record_id) {
             return Err(RecordError::Lost);
         }
-        let file = RecordFile::new(path, identity.to_owned(), &found);
         // It may have been replaced between the look at the file and its opening.
         file.require_current()?;
         Ok(Self { conn, file })
@@ -303,11 +323,63 @@ fn connect(path: &Path, mode: OpenFlags) -> rusqlite::Result<Connection> {
     Ok(conn)
 }
 
+pub(super) fn create_private_dir(directory: &Path, detail: &str) -> Result<(), RecordError> {
+    if let Some(parent) = directory.parent() {
+        fs::create_dir_all(parent).map_err(|error| classify_path_error(&error, detail))?;
+    }
+    match DirBuilder::new().mode(0o700).create(directory) {
+        Ok(()) => Ok(()),
+        Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => Ok(()),
+        Err(error) => Err(classify_path_error(&error, detail)),
+    }
+}
+
+pub(super) fn classify_path_error(error: &std::io::Error, detail: &str) -> RecordError {
+    let is_unsafe = matches!(
+        error.kind(),
+        std::io::ErrorKind::AlreadyExists
+            | std::io::ErrorKind::IsADirectory
+            | std::io::ErrorKind::NotADirectory
+            | std::io::ErrorKind::PermissionDenied
+    ) || matches!(
+        error.raw_os_error(),
+        Some(nix::libc::ELOOP | nix::libc::ENXIO)
+    );
+    if is_unsafe {
+        RecordError::Damaged(format!("{detail}: {error}"))
+    } else {
+        RecordError::Unavailable(error.to_string())
+    }
+}
+
 /// Whether anything is at `path`, a dangling link included.
 fn exists(path: &Path) -> std::io::Result<bool> {
     match fs::symlink_metadata(path) {
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(false),
         found => found.map(|_| true),
+    }
+}
+
+/// Whether a record entry exists at this boot's path, rejecting an unsafe
+/// ownership directory as `Damaged` instead of `Unavailable`.
+fn record_exists(home: &Path, boot_id: &str) -> Result<bool, RecordError> {
+    let directory = ownership_dir(home);
+    match fs::symlink_metadata(&directory) {
+        Ok(found) if found.is_dir() && found.uid() == nix::unistd::geteuid().as_raw() => {}
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(false),
+        Ok(_) => {
+            return Err(RecordError::Damaged(
+                "unsafe ownership directory".to_owned(),
+            ));
+        }
+        Err(error) => {
+            return Err(classify_path_error(&error, "unsafe ownership directory"));
+        }
+    }
+    match fs::symlink_metadata(record_path(home, boot_id)) {
+        Ok(_) => Ok(true),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(false),
+        Err(error) => Err(classify_path_error(&error, "unsafe ownership directory")),
     }
 }
 
@@ -323,7 +395,8 @@ fn damaged_if_schema_error(error: rusqlite::Error) -> RecordError {
 }
 
 fn verify_directory(directory: &Path, require_private_mode: bool) -> Result<(), RecordError> {
-    let found = fs::symlink_metadata(directory)?;
+    let found = fs::symlink_metadata(directory)
+        .map_err(|error| classify_path_error(&error, "unsafe ownership directory"))?;
     let mode_ok = !require_private_mode || found.mode() & 0o777 == 0o700;
     if found.is_dir() && found.uid() == nix::unistd::geteuid().as_raw() && mode_ok {
         return Ok(());
@@ -380,7 +453,9 @@ pub fn is_present(home: &Path) -> bool {
 pub fn remove_all(home: &Path, boot_id: &str) -> std::io::Result<()> {
     let witnesses = witness::witness_dir(home);
     if exists(&witnesses)? {
-        witness::Writer::lock(home)?.write(boot_id, None)?;
+        witness::Writer::lock(home)
+            .map_err(std::io::Error::other)?
+            .write(boot_id, None)?;
     }
     for directory in [ownership_dir(home), witnesses] {
         match fs::remove_dir_all(directory) {

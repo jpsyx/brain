@@ -1,4 +1,4 @@
-use std::os::unix::fs::PermissionsExt as _;
+use std::os::unix::fs::{PermissionsExt as _, symlink};
 use std::path::Path;
 
 use super::model::{
@@ -6,7 +6,7 @@ use super::model::{
 };
 use super::schema::{Record, RecordError, ownership_dir, record_path, remove_earlier_boots};
 use super::store::{ClaimOutcome, Expected};
-use super::witness::witness_path;
+use super::witness::{Writer, witness_path};
 use crate::agent::AgentKind;
 
 const BOOT: &str = "00000000-0000-0000-0000-00000000b007";
@@ -68,6 +68,7 @@ fn the_record_is_private_and_reopens_unchanged() {
     assert_eq!(mode(&path), 0o600);
     assert_eq!(mode(path.parent().unwrap()), 0o700);
     assert_eq!(mode(&note), 0o600);
+    assert_eq!(mode(&note.parent().unwrap().join("lock")), 0o600);
     assert_eq!(mode(note.parent().unwrap()), 0o700);
     assert_eq!(open(home.path()).contents().unwrap().tuis.len(), 1);
 }
@@ -99,18 +100,19 @@ fn unsafe_and_newer_records_are_damaged() {
         Err(RecordError::Damaged(_))
     ));
 
-    // A missing meta table or loose directory permissions are also damaged, not busy.
+    // A missing meta table or loose/unsearchable directory permissions are also damaged, not busy.
     let loose_dir_home = tempfile::tempdir().unwrap();
     drop(open(loose_dir_home.path()));
-    std::fs::set_permissions(
-        ownership_dir(loose_dir_home.path()),
-        std::fs::Permissions::from_mode(0o755),
-    )
-    .unwrap();
+    let loose_dir = ownership_dir(loose_dir_home.path());
+    std::fs::set_permissions(&loose_dir, std::fs::Permissions::from_mode(0o755)).unwrap();
     assert!(matches!(
         Record::open(loose_dir_home.path(), BOOT),
         Err(RecordError::Damaged(_))
     ));
+    std::fs::set_permissions(&loose_dir, std::fs::Permissions::from_mode(0o000)).unwrap();
+    let unsearchable = Record::open(loose_dir_home.path(), BOOT);
+    std::fs::set_permissions(&loose_dir, std::fs::Permissions::from_mode(0o700)).unwrap();
+    assert!(matches!(unsearchable, Err(RecordError::Damaged(_))));
 
     let broken_schema_home = tempfile::tempdir().unwrap();
     drop(open(broken_schema_home.path()));
@@ -120,6 +122,57 @@ fn unsafe_and_newer_records_are_damaged() {
         .unwrap();
     assert!(matches!(
         Record::open(broken_schema_home.path(), BOOT),
+        Err(RecordError::Damaged(_))
+    ));
+}
+
+#[test]
+fn non_directory_ownership_dir_is_damaged() {
+    // When no witness note exists, a regular file at ownership_dir is Damaged, not Unavailable.
+    let file_dir_home = tempfile::tempdir().unwrap();
+    let dir = ownership_dir(file_dir_home.path());
+    std::fs::create_dir_all(dir.parent().unwrap()).unwrap();
+    std::fs::write(&dir, b"not a directory").unwrap();
+    assert!(matches!(
+        Record::open_read_only(file_dir_home.path(), BOOT),
+        Err(RecordError::Damaged(_))
+    ));
+    assert!(matches!(
+        Record::open(file_dir_home.path(), BOOT),
+        Err(RecordError::Damaged(_))
+    ));
+
+    // A symlink at ownership_dir (whether dangling or pointing at a real dir) is also Damaged.
+    for target_exists in [false, true] {
+        let symlink_dir_home = tempfile::tempdir().unwrap();
+        let dir = ownership_dir(symlink_dir_home.path());
+        std::fs::create_dir_all(dir.parent().unwrap()).unwrap();
+        let target = dir.with_extension("real");
+        if target_exists {
+            std::fs::create_dir_all(&target).unwrap();
+        }
+        symlink(&target, &dir).unwrap();
+        assert!(matches!(
+            Record::open_read_only(symlink_dir_home.path(), BOOT),
+            Err(RecordError::Damaged(_))
+        ));
+        assert!(matches!(
+            Record::open(symlink_dir_home.path(), BOOT),
+            Err(RecordError::Damaged(_))
+        ));
+    }
+
+    // Even when recovering from an Unfinished witness note, a regular file at ownership_dir is Damaged.
+    let unfinished_home = tempfile::tempdir().unwrap();
+    Writer::lock(unfinished_home.path())
+        .unwrap()
+        .write(BOOT, None)
+        .unwrap();
+    let dir = ownership_dir(unfinished_home.path());
+    std::fs::create_dir_all(dir.parent().unwrap()).unwrap();
+    std::fs::write(&dir, b"not a directory").unwrap();
+    assert!(matches!(
+        Record::open(unfinished_home.path(), BOOT),
         Err(RecordError::Damaged(_))
     ));
 }

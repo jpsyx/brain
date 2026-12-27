@@ -1,9 +1,10 @@
 //! Which file is this boot's record: first use, normal use, and a lost one.
 
-use std::os::unix::fs::symlink;
+use std::fs::Permissions;
+use std::os::unix::fs::{PermissionsExt as _, symlink};
 
 use super::schema::{Record, RecordError, ownership_dir, record_path, remove_all};
-use super::witness::{Writer, witness_path};
+use super::witness::{Writer, witness_dir, witness_path};
 
 const BOOT: &str = "00000000-0000-0000-0000-00000000b007";
 
@@ -28,6 +29,11 @@ fn is_lost_after(change: impl FnOnce(&std::path::Path, &std::path::Path)) {
 fn a_used_record_is_never_replaced() {
     is_lost_after(|record, _| std::fs::remove_file(record).unwrap());
     is_lost_after(|record, _| std::fs::remove_dir_all(record.parent().unwrap()).unwrap());
+    is_lost_after(|record, _| {
+        let directory = record.parent().unwrap();
+        std::fs::remove_dir_all(directory).unwrap();
+        std::fs::write(directory, b"not a directory").unwrap();
+    });
     // A copy is another file, and what was written after it is missing in it.
     is_lost_after(|record, _| {
         let copy = record.with_extension("copy");
@@ -70,6 +76,123 @@ fn a_record_without_its_note_or_with_a_broken_one_is_lost() {
         std::fs::remove_file(note).unwrap();
         symlink(&target, note).unwrap();
     });
+    is_lost_after(|_, note| {
+        std::fs::set_permissions(note, Permissions::from_mode(0o644)).unwrap();
+    });
+    is_lost_after(|_, note| {
+        std::fs::hard_link(note, note.with_extension("hardlink")).unwrap();
+    });
+    is_lost_after(|_, note| {
+        std::fs::set_permissions(note.parent().unwrap(), Permissions::from_mode(0o755)).unwrap();
+    });
+}
+
+#[test]
+fn unsafe_witness_directory_and_lock_are_damaged() {
+    // A pre-existing world-readable lock file is refused as Damaged, not accepted or busy.
+    let loose_lock_home = tempfile::tempdir().unwrap();
+    let dir = witness_dir(loose_lock_home.path());
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::set_permissions(&dir, Permissions::from_mode(0o700)).unwrap();
+    let lock = dir.join("lock");
+    std::fs::write(&lock, b"").unwrap();
+    std::fs::set_permissions(&lock, Permissions::from_mode(0o644)).unwrap();
+    assert!(matches!(
+        Writer::lock(loose_lock_home.path()),
+        Err(RecordError::Damaged(_))
+    ));
+    assert!(matches!(
+        Record::open(loose_lock_home.path(), BOOT),
+        Err(RecordError::Damaged(_))
+    ));
+
+    // A symlinked lock file (dangling or pointing at a real file) is Damaged, not Unavailable.
+    for target_exists in [false, true] {
+        let symlink_lock_home = tempfile::tempdir().unwrap();
+        let dir = witness_dir(symlink_lock_home.path());
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::set_permissions(&dir, Permissions::from_mode(0o700)).unwrap();
+        let target = dir.join("target");
+        if target_exists {
+            std::fs::write(&target, b"").unwrap();
+            std::fs::set_permissions(&target, Permissions::from_mode(0o600)).unwrap();
+        }
+        symlink(&target, dir.join("lock")).unwrap();
+        assert!(matches!(
+            Writer::lock(symlink_lock_home.path()),
+            Err(RecordError::Damaged(_))
+        ));
+        assert!(matches!(
+            Record::open(symlink_lock_home.path(), BOOT),
+            Err(RecordError::Damaged(_))
+        ));
+    }
+
+    // A hardlinked or directory lock path is Damaged, not Unavailable.
+    let hardlink_lock_home = tempfile::tempdir().unwrap();
+    let dir = witness_dir(hardlink_lock_home.path());
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::set_permissions(&dir, Permissions::from_mode(0o700)).unwrap();
+    let lock = dir.join("lock");
+    std::fs::write(&lock, b"").unwrap();
+    std::fs::set_permissions(&lock, Permissions::from_mode(0o600)).unwrap();
+    std::fs::hard_link(&lock, dir.join("lock.link")).unwrap();
+    assert!(matches!(
+        Writer::lock(hardlink_lock_home.path()),
+        Err(RecordError::Damaged(_))
+    ));
+    assert!(matches!(
+        Record::open(hardlink_lock_home.path(), BOOT),
+        Err(RecordError::Damaged(_))
+    ));
+
+    let dir_lock_home = tempfile::tempdir().unwrap();
+    let dir = witness_dir(dir_lock_home.path());
+    std::fs::create_dir_all(dir.join("lock")).unwrap();
+    std::fs::set_permissions(&dir, Permissions::from_mode(0o700)).unwrap();
+    assert!(matches!(
+        Writer::lock(dir_lock_home.path()),
+        Err(RecordError::Damaged(_))
+    ));
+    assert!(matches!(
+        Record::open(dir_lock_home.path(), BOOT),
+        Err(RecordError::Damaged(_))
+    ));
+
+    // A pre-existing loose, regular-file, or symlinked witness directory is Damaged in Writer::lock.
+    let loose_dir_home = tempfile::tempdir().unwrap();
+    let dir = witness_dir(loose_dir_home.path());
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::set_permissions(&dir, Permissions::from_mode(0o755)).unwrap();
+    assert!(matches!(
+        Writer::lock(loose_dir_home.path()),
+        Err(RecordError::Damaged(_))
+    ));
+
+    let file_dir_home = tempfile::tempdir().unwrap();
+    let dir = witness_dir(file_dir_home.path());
+    std::fs::create_dir_all(dir.parent().unwrap()).unwrap();
+    std::fs::write(&dir, b"not a directory").unwrap();
+    assert!(matches!(
+        Writer::lock(file_dir_home.path()),
+        Err(RecordError::Damaged(_))
+    ));
+
+    for target_exists in [false, true] {
+        let symlink_dir_home = tempfile::tempdir().unwrap();
+        let dir = witness_dir(symlink_dir_home.path());
+        std::fs::create_dir_all(dir.parent().unwrap()).unwrap();
+        let target = dir.with_extension("real");
+        if target_exists {
+            std::fs::create_dir_all(&target).unwrap();
+            std::fs::set_permissions(&target, Permissions::from_mode(0o700)).unwrap();
+        }
+        symlink(&target, &dir).unwrap();
+        assert!(matches!(
+            Writer::lock(symlink_dir_home.path()),
+            Err(RecordError::Damaged(_))
+        ));
+    }
 }
 
 #[test]

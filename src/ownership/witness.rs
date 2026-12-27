@@ -4,16 +4,16 @@
 //! lost its record would look like one that never had any, and a new record
 //! would hand out conversations that a running agent still writes.
 
-use std::fs::{self, File, OpenOptions, Permissions};
+use std::fs::{self, File, OpenOptions};
 use std::io::{self, Read as _};
-use std::os::unix::fs::{MetadataExt as _, OpenOptionsExt as _, PermissionsExt as _};
+use std::os::unix::fs::{MetadataExt as _, OpenOptionsExt as _};
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
 use fs2::FileExt as _;
 use serde::{Deserialize, Serialize};
 
-use super::schema::RecordError;
+use super::schema::{RecordError, classify_path_error, create_private_dir};
 
 const LOCK_LIMIT: Duration = Duration::from_secs(5);
 const LOCK: &str = "lock";
@@ -51,26 +51,30 @@ pub(super) fn witness_path(home: &Path, boot_id: &str) -> PathBuf {
 pub(super) fn read(home: &Path, boot_id: &str) -> Result<Witness, RecordError> {
     let euid = nix::unistd::geteuid().as_raw();
     match fs::symlink_metadata(witness_dir(home)) {
-        Ok(found) if found.is_dir() && found.uid() == euid => {}
+        Ok(found) if found.is_dir() && found.uid() == euid && found.mode() & 0o777 == 0o700 => {}
         Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(Witness::Missing),
         Ok(_) | Err(_) => return Err(RecordError::Lost),
     }
 
     let path = witness_path(home, boot_id);
-    let found = match fs::symlink_metadata(&path) {
-        Ok(found) => found,
+    let mut file = match OpenOptions::new()
+        .read(true)
+        .custom_flags(nix::libc::O_NOFOLLOW | nix::libc::O_NONBLOCK)
+        .open(&path)
+    {
+        Ok(file) => file,
         Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(Witness::Missing),
         Err(_) => return Err(RecordError::Lost),
     };
-    if !found.is_file() || found.nlink() != 1 || found.uid() != euid {
+    let found = file.metadata().map_err(|_| RecordError::Lost)?;
+    if !found.is_file()
+        || found.nlink() != 1
+        || found.uid() != euid
+        || found.mode() & 0o777 != 0o600
+    {
         return Err(RecordError::Lost);
     }
 
-    let mut file = OpenOptions::new()
-        .read(true)
-        .custom_flags(nix::libc::O_NOFOLLOW)
-        .open(&path)
-        .map_err(|_| RecordError::Lost)?;
     let mut bytes = Vec::new();
     if file.read_to_end(&mut bytes).is_err() {
         return Err(RecordError::Lost);
@@ -91,36 +95,41 @@ pub(super) struct Writer {
 }
 
 impl Writer {
-    pub(super) fn lock(home: &Path) -> io::Result<Self> {
+    pub(super) fn lock(home: &Path) -> Result<Self, RecordError> {
         let euid = nix::unistd::geteuid().as_raw();
         let directory = witness_dir(home);
-        fs::create_dir_all(&directory)?;
-        let dir_meta = fs::symlink_metadata(&directory)?;
-        if !dir_meta.is_dir() || dir_meta.uid() != euid {
-            return Err(io::Error::new(
-                io::ErrorKind::PermissionDenied,
-                "unsafe ownership witness directory",
+        create_private_dir(&directory, "unsafe ownership witness directory")?;
+        let dir_meta = fs::symlink_metadata(&directory)
+            .map_err(|error| classify_path_error(&error, "unsafe ownership witness directory"))?;
+        if !dir_meta.is_dir() || dir_meta.uid() != euid || dir_meta.mode() & 0o777 != 0o700 {
+            return Err(RecordError::Damaged(
+                "unsafe ownership witness directory".to_owned(),
             ));
         }
-        fs::set_permissions(&directory, Permissions::from_mode(0o700))?;
         let lock = OpenOptions::new()
             .write(true)
             .create(true)
             .truncate(false)
             .mode(0o600)
-            .custom_flags(nix::libc::O_NOFOLLOW)
-            .open(directory.join(LOCK))?;
-        let lock_meta = lock.metadata()?;
-        if !lock_meta.is_file() || lock_meta.nlink() != 1 || lock_meta.uid() != euid {
-            return Err(io::Error::new(
-                io::ErrorKind::PermissionDenied,
-                "unsafe ownership witness lock",
+            .custom_flags(nix::libc::O_NOFOLLOW | nix::libc::O_NONBLOCK)
+            .open(directory.join(LOCK))
+            .map_err(|error| classify_path_error(&error, "unsafe ownership witness lock"))?;
+        let lock_meta = lock
+            .metadata()
+            .map_err(|error| classify_path_error(&error, "unsafe ownership witness lock"))?;
+        if !lock_meta.is_file()
+            || lock_meta.nlink() != 1
+            || lock_meta.uid() != euid
+            || lock_meta.mode() & 0o777 != 0o600
+        {
+            return Err(RecordError::Damaged(
+                "unsafe ownership witness lock".to_owned(),
             ));
         }
         let deadline = Instant::now() + LOCK_LIMIT;
         while let Err(error) = lock.try_lock_exclusive() {
             if error.kind() != fs2::lock_contended_error().kind() || Instant::now() > deadline {
-                return Err(error);
+                return Err(RecordError::Unavailable(error.to_string()));
             }
             std::thread::sleep(Duration::from_millis(5));
         }
