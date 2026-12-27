@@ -298,6 +298,12 @@ now. Reopen the previous conversation, then switch again."
 If the ownership record could not be reached, the agent is stopped too, with:
 "Brain could not protect this conversation, so it was stopped."
 
+**What each frontend does by itself.** Claude 2.1.358 warns and switches. pi
+1.12.0 switches without a word. Codex 0.180.0 refuses to open a conversation that
+another process is writing. Nothing changes hands then, and Brain has nothing to
+do. Codex also reports a switch only with the next prompt, so Brain refuses it at
+that moment. Brain's rule does not depend on any of this.
+
 **A start event that never arrives.** The stop hook compares the session ID of
 the finished turn with the launch's claims. If this launch does not hold it, the
 hook claims it when it is free, and writes the same refusal file when it is not.
@@ -502,7 +508,7 @@ with isolated homes, simulated email, SMS and models, never real providers.
 | O02 | One | A TUI with no tabs, opened through an alias, shows its receiver as idle |
 | O03 | All, email and SMS | Active and idle receiver differ in both status commands |
 | O04 | All | The same conversation in two workspaces: one opens, the other is refused |
-| O05 | All | A tab that switches into an owned conversation is stopped, says where it is open, and reopens the previous one. The first tab gets every later turn. |
+| O05 | All | A tab that switches into an owned conversation is stopped, says where it is open, and reopens the previous one. The first tab gets every later turn. Codex refuses by itself while the other agent runs, so its case then switches into a conversation that a closed Main still holds. |
 | O06 | All | A new conversation in one tab updates that tab only, and survives a restart |
 | O07 | All | The TUI is killed and its agent survives: the next start stops exactly that agent and resumes |
 | O08 | One | Killed in the middle of a start: protected, release refuses, a new boot ID clears it |
