@@ -377,6 +377,7 @@ fn a_guard_refusal_exits_125_when_stderr_pipe_is_closed() {
     drop(read_end);
     let status = Command::new(env!("CARGO_BIN_EXE_brain"))
         .arg(COMMAND)
+        .stdin(Stdio::null())
         .stdout(Stdio::null())
         .stderr(Stdio::from(write_end))
         .status()

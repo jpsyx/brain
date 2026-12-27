@@ -5,7 +5,8 @@ use std::os::unix::fs::{PermissionsExt as _, symlink};
 
 use super::schema::{Record, RecordError, ownership_dir, record_path, remove_all};
 use super::witness::{
-    Witness, Writer, read as read_witness, read_after_open, witness_dir, witness_path,
+    READ_RETRY_LIMIT, Witness, Writer, read as read_witness, read_after_open, witness_dir,
+    witness_path,
 };
 
 const BOOT: &str = "00000000-0000-0000-0000-00000000b007";
@@ -367,7 +368,7 @@ fn nlink_zero_retries_for_replace_and_delete_while_hardlink_and_retry_limit_fail
             .unwrap();
     });
     assert!(is_lost(&observed));
-    assert_eq!(attempts, 4);
+    assert_eq!(attempts, READ_RETRY_LIMIT);
 
     // 4. Hardlinked note (nlink > 1) fails closed immediately without retrying.
     let hardlink_home = tempfile::tempdir().unwrap();

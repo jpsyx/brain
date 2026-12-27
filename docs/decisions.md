@@ -8058,3 +8058,32 @@ signaling by process ID or start time:
   controller still signals its own unreaped child group directly. Once the TUI's
   live lock drops, the guard hangs up its own group and runs the staged
   `SIGHUP -> SIGTERM -> SIGKILL` shutdown only when requested via `<nonce>.stop`.
+
+## Why claiming never waits on another TUI and frees leftovers only after a second look (M3)
+
+Claiming (`src/ownership/handle.rs`) and recovery (`src/ownership/recovery.rs`)
+keep one owner per conversation without blocking across live windows or clearing
+unproven launches:
+
+- **A leftover agent is stopped only through its guard and only after its TUI's
+  end is proven (G2).** `Judge::settle` refuses to act (`Settled::InUse`) unless
+  `tui_life` is `TuiLife::Gone` (live lock released plus dead, reused, or
+  superseded TUI process), and only writes `<nonce>.stop` when the launch's
+  guard holds `<nonce>.lock` (`AgentLife::Running`). Nothing in `recovery.rs` or
+  `handle.rs` sends a signal directly, and any unguarded or unproven agent
+  remains `Settled::Protected`.
+- **A conversation is freed only after a second look.** Requesting a stop or
+  seeing `<nonce>.lock` become free proves nothing by itself (a guard can be
+  `SIGKILL`ed while its agent or descendants survive). `Judge::stop` re-runs
+  `Judge::agent` until both the guard lock is free and process-group evidence
+  proves `AgentLife::Stopped` before `Record::clear` deletes the row at its
+  exact `revision`. In `Ownership::claim`, `ClaimDecision::StopThenDecideAgain`
+  then loops back to re-read `owner_of` and decide again rather than claiming in
+  place, so a surviving child, a lost record, or a concurrent winner cannot be
+  overwritten.
+- **A second launch never waits for another TUI.** If another live or `Unknown`
+  TUI owns the conversation (`ClaimDecision::RefuseOpen`), `Ownership::claim`
+  refuses immediately instead of polling or queuing behind that window. All
+  probes and guard waits run outside SQLite transactions and off the UI thread,
+  with a bounded retry cap (`MAX_DECISIONS`) only when the record changed
+  between reading and `BEGIN IMMEDIATE`.

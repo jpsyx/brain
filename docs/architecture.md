@@ -2721,8 +2721,8 @@ probes, kernel locks, SQLite storage, and the guard stay thin shells around
 those decisions, and anything uncertain protects the conversation.
 
 Units of `src/ownership/` (M3; `model.rs`, `decision.rs`, `process.rs`,
-`guard/`, `witness.rs`, `schema/`, and `store/` are implemented, with the
-remaining units planned in
+`guard/`, `witness.rs`, `schema/`, `store/`, `recovery.rs`, `handle.rs`, and
+`lease.rs` are implemented, with the remaining units planned in
 `docs/superpowers/specs/2026-12-26-multi-tui-m3-live-ownership-design.md`):
 
 | Unit | Job |
@@ -2731,10 +2731,29 @@ remaining units planned in
 | `decision.rs` | Pure functions: `tui_life`, `agent_life`, `claim_decision`, `release_decision`, and `claimable`. |
 | `process.rs` | `ProcessProbe` trait, `SystemProbe` (start time, process group membership, and `boot_id`), and the only code in this module that runs `/bin/ps`. Nothing here sends a signal: `kill(..., None)` and `killpg(..., None)` only query existence, because a process ID can change hands between checking and signaling. |
 | `guard/` | The per-launch agent guard (`brain __agent-guard`), split into `mod.rs` (`COMMAND`, `AgentGuard`, `AgentGuard::arguments`), `files.rs` (`Guards::{new,lock,stop,create,is_held,request_stop,remove}`), and `run.rs` (`run_if_asked`). It uses two owner-only files under `~/.cache/brain/ownership/<boot-id>.guards/` (mode `0700`, never recreating a missing ownership directory and rejecting symlinks or hardlinks): `<nonce>.lock` (`0600`, exclusively flocked by the guard for its full life) and `<nonce>.stop` (`0600`, written by another Brain process to request shutdown). At launch the guard verifies it leads its process group (`getpgrp() == getpid()`), locks `<nonce>.lock`, verifies the TUI's live lock is held (writing refusal text best-effort so a closed PTY master or stderr pipe still exits `125` without starting the agent), spawns the agent, blocks group termination/terminal signals on itself, and spawns a watcher thread on the TUI's live lock. While the TUI lives the guard does nothing (ignoring any `.stop` file) and passes on the agent's exit code. Once the TUI's live lock drops, the watcher latches TUI death, drops its handle to the dead lock file, sends `SIGHUP` to its own process group (`kill(0, ...)`), waits for `<nonce>.stop`, and then runs the normal quit stages (`SIGHUP` 400 ms -> `SIGTERM` 600 ms -> `SIGKILL` 1 s) against its own group; after the direct agent exits, a dead TUI is latched once so the guard stops polling the dead live-lock file (preventing lock-file reaping or re-locking from making a dead TUI look live or contending with live-lock scans) and keeps holding `<nonce>.lock` until its process group is empty (`is_alone`). `command::server::killall` excludes `brain __agent-guard` processes because their trailing arguments carry the agent's command text. |
-| `witness.rs` | The out-of-cache per-boot witness note (`~/.config/brain/ownership/<boot-id>.json`) and its writer lock, distinguishing first use and interrupted creation from a lost record. Depends only on `schema::error` and `schema::fs`. |
+| `witness.rs` | The out-of-cache per-boot witness note (`~/.config/brain/ownership/<boot-id>.json`) and its writer lock, distinguishing first use and interrupted creation from a lost record, with bounded retry (`READ_RETRY_LIMIT`) across atomic rename replacements. Depends only on `schema::error` and `schema::fs`. |
 | `schema/` | Per-boot SQLite record location (`~/.cache/brain/ownership/<boot-id>.db`), split into `error.rs` (`RecordError` and rusqlite/IO classification), `fs.rs` (paths and private-directory/path-error helpers shared with `witness.rs`), `record.rs` (DDL, `Record::{open,open_read_only}`, `RecordFile::require_current`), `cleanup.rs` (`remove_earlier_boots`, `is_present`, `remove_all`), and thin re-exports in `mod.rs`. |
 | `store/` | Short SQLite transactions (`tuis`, `launches`, `claims`, `read`) with no probes or waits inside a transaction, guarded before and after by `RecordFile::require_current`. |
-| `recovery.rs`, `handle.rs`, `lease.rs`, `service.rs`, `release.rs`, `report.rs` | Planned thin recovery, TUI handle, manual release, and status shells around the pure decisions. |
+| `recovery.rs` | `Judge` (evaluates `tui_life` and `agent_life` with live locks, guard locks, and `ProcessProbe` off the UI thread and outside SQLite transactions), `Reach` (`ClearStopped`, `StopIdentified`), `Settled`, and `sweep` (checks `RecordFile::require_current` before each launch and idle-TUI cleanup, settles matching launches, removes guard files only after a revision-matched `Record::clear`, and drops idle dead TUIs). `Judge::stop` writes `<nonce>.stop` and waits up to 4 s for fresh `AgentLife::Stopped` proof; it never sends a signal. |
+| `handle.rs` | `Home` (record home, boot ID, `ProcessProbe`, live-lock check, optional guard binary), `Ownership` (`register`, `claim`, `home`, `tui_id`, `record_file`, `with_record` checking `require_current` before and after every transaction), `LaunchIdentity`, and `ClaimRefusal` (`Open`, `Protected`, `Record`). |
+| `lease.rs` | `LaunchLease` for one claimed launch: `mark_spawning` (creates `<nonce>.lock` and advances to `Spawning` before a process can exist, returning `Option<AgentGuard>`), `spawn_failed`, `mark_running` (records PID immediately and captures start time asynchronously on a worker thread), `mark_stopping`, `confirm_exit` (moves `Main` to `Reserved` and releases other roles, removing guard files), and `release`. Dropping a lease before `mark_spawning` releases its claim; dropping afterwards keeps the claim until confirmed exit or post-TUI recovery. |
+| `service.rs`, `release.rs`, `report.rs` | Planned thin upkeep, manual release, and status shells around the pure decisions. |
+
+**Claim path (`Ownership::claim`):** runs off the UI thread with no transaction
+open while probing or waiting. It filters placeholders via `claimable`, then
+loops up to `MAX_DECISIONS` (8) times: read `owner_of` inside `with_record`,
+evaluate `tui_life` (and `agent_life` only when `TuiLife::Gone`) via `Judge`,
+run `claim_decision`, and commit `Record::claim` in `BEGIN IMMEDIATE` (retrying
+if `ClaimOutcome::Changed` because the row moved on).
+
+| `ClaimDecision` | Action in `Ownership::claim` |
+| --- | --- |
+| `Grant` | Commit `Record::claim(..., Expected::Free)` and return a `LaunchLease`. |
+| `Transfer` | Atomically replace this TUI's own `Reserved` Main row at its exact revision (`Expected::Replace`), remove any stale guard files for the replaced launch, and return a `LaunchLease`. |
+| `ClearThenGrant` | Atomically delete the dead TUI's proven-stopped launch at its exact revision (`Expected::Replace`), insert the new launch and claim in the same transaction, remove the old launch's guard files, and return a `LaunchLease`. |
+| `StopThenDecideAgain` | Re-verify `RecordFile::require_current`, call `Judge::settle(..., Reach::StopIdentified)` to ask the guard to stop and wait for `AgentLife::Stopped` plus revision-checked `Record::clear`, then either refuse as `ClaimRefusal::Protected` (if `Protected` or `StillRunning`) or loop to re-read `owner_of` and decide again (`Cleared`, `Changed`, or `InUse`). |
+| `RefuseOpen` | Refuse immediately with `ClaimRefusal::Open { workspace, title }` without waiting for the other TUI. |
+| `RefuseProtected(why)` | Refuse immediately with `ClaimRefusal::Protected { owner, why }`. |
 
 `startup_migration::live` exposes `LiveGuard::lock_name` and `lock_held` so
 ownership can inspect whether a TUI's kernel-flocked live lock is still held

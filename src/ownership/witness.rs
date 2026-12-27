@@ -18,7 +18,7 @@ use super::schema::fs::{classify_path_error, create_private_dir, verify_director
 
 const LOCK_LIMIT: Duration = Duration::from_secs(5);
 const LOCK: &str = "lock";
-const READ_RETRY_LIMIT: usize = 4;
+pub(super) const READ_RETRY_LIMIT: usize = 64;
 
 /// What the note of one boot says.
 #[derive(Debug, Clone, PartialEq, Eq)]
