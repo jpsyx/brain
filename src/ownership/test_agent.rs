@@ -1,11 +1,16 @@
 //! A process for tests that looks like an agent: it leads its own group.
 
+use std::cell::Cell;
 use std::io::BufRead as _;
 use std::os::unix::process::CommandExt as _;
 use std::process::{Child, Command, Stdio};
 
 use nix::sys::signal::{Signal, killpg};
 use nix::unistd::Pid;
+
+thread_local! {
+    static SIGNALS_SENT: Cell<usize> = const { Cell::new(0) };
+}
 
 /// The group never outlives the test.
 pub(crate) struct Agent(pub(crate) Child, bool);
@@ -34,8 +39,13 @@ impl Agent {
             .unwrap();
     }
 
+    pub(crate) fn signals_sent_on_this_thread() -> usize {
+        SIGNALS_SENT.with(Cell::get)
+    }
+
     pub(crate) fn end(&mut self) {
         self.end_with(|group| {
+            SIGNALS_SENT.with(|count| count.set(count.get() + 1));
             let _ = killpg(group, Signal::SIGKILL);
         });
     }

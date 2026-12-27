@@ -1,6 +1,7 @@
 //! TUIs and agents for tests: real processes, real SQLite, real locks.
 
 use std::path::Path;
+use std::process::{Command, Stdio};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::thread::JoinHandle;
@@ -8,7 +9,7 @@ use std::time::Duration;
 
 use fs2::FileExt as _;
 
-use super::decision::Observed;
+use super::decision::{GroupEvidence, Observed};
 use super::guard::Guards;
 use super::handle::{Home, LaunchIdentity, Ownership};
 use super::lease::LaunchLease;
@@ -80,11 +81,19 @@ pub(crate) fn identity(nonce: &str, id: &str, role: SessionRole) -> LaunchIdenti
     }
 }
 
-/// An ID whose process has ended.
+/// An ID whose process has ended, without signaling any process or group.
 pub(crate) fn ended_pid() -> u32 {
-    let mut child = Agent::start("exit 0");
-    child.0.wait().unwrap();
-    child.pid()
+    let mut child = Command::new("/bin/sh")
+        .args(["-c", "exit 0"])
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .spawn()
+        .unwrap();
+    let pid = child.id();
+    let status = child.wait().unwrap();
+    assert!(status.success(), "ended_pid helper exited with {status}");
+    pid
 }
 
 /// Record `agent` as the process of the launch `nonce`.
@@ -152,4 +161,17 @@ impl Drop for Guarded {
         self.finished.store(true, Ordering::SeqCst);
         let _ = self.guard.take().map(JoinHandle::join);
     }
+}
+
+#[test]
+fn ended_pid_returns_a_reaped_pid_without_signaling_any_process_group() {
+    let signals_before = Agent::signals_sent_on_this_thread();
+    let pid = ended_pid();
+    assert_eq!(
+        Agent::signals_sent_on_this_thread(),
+        signals_before,
+        "ended_pid must not signal an already-reaped process group"
+    );
+    assert_eq!(SystemProbe.started(pid), Observed::Missing);
+    assert_eq!(SystemProbe.group(pid), GroupEvidence::Empty);
 }
