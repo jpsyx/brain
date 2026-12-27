@@ -8,7 +8,7 @@ use nix::sys::signal::{Signal, killpg};
 use nix::unistd::Pid;
 
 /// The group never outlives the test.
-pub(crate) struct Agent(pub(crate) Child);
+pub(crate) struct Agent(pub(crate) Child, bool);
 
 impl Agent {
     pub(crate) fn start(script: &str) -> Self {
@@ -19,7 +19,7 @@ impl Agent {
             .stdout(Stdio::piped())
             .stderr(Stdio::null())
             .spawn();
-        Self(command.unwrap())
+        Self(command.unwrap(), false)
     }
 
     pub(crate) fn pid(&self) -> u32 {
@@ -35,12 +35,19 @@ impl Agent {
     }
 
     pub(crate) fn end(&mut self) {
+        self.end_with(|group| {
+            let _ = killpg(group, Signal::SIGKILL);
+        });
+    }
+
+    pub(crate) fn end_with(&mut self, signal_group: impl FnOnce(Pid)) {
+        if self.1 {
+            return;
+        }
+        self.1 = true;
         // The test is its parent: until `wait`, the ID cannot be reused. What
         // it left behind keeps the group's ID taken as well.
-        let _ = killpg(
-            Pid::from_raw(i32::try_from(self.pid()).unwrap()),
-            Signal::SIGKILL,
-        );
+        signal_group(Pid::from_raw(i32::try_from(self.pid()).unwrap()));
         let _ = self.0.wait();
     }
 }

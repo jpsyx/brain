@@ -68,10 +68,18 @@ fn ps(arguments: &[&str]) -> Option<(bool, String)> {
     Some((status.success(), text.ok()?.ok()?.trim().to_owned()))
 }
 
+#[cfg(any(target_os = "macos", test))]
+pub(super) fn parse_ps_start_time(output: Option<(bool, String)>) -> Option<String> {
+    let (true, text) = output? else {
+        return None;
+    };
+    let trimmed = text.trim();
+    (!trimmed.is_empty()).then(|| trimmed.to_owned())
+}
+
 #[cfg(target_os = "macos")]
 fn start_time(pid: u32) -> Option<String> {
-    let (_, text) = ps(&["-o", "lstart=", "-p", &pid.to_string()])?;
-    (!text.is_empty()).then_some(text)
+    parse_ps_start_time(ps(&["-o", "lstart=", "-p", &pid.to_string()]))
 }
 
 #[cfg(not(target_os = "macos"))]

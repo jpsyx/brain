@@ -1,6 +1,22 @@
 use super::decision::{GroupEvidence, Observed};
-use super::process::{ProcessProbe as _, SystemProbe, boot_id};
+use super::process::{ProcessProbe as _, SystemProbe, boot_id, parse_ps_start_time};
 use super::test_agent::Agent;
+
+#[test]
+fn failed_ps_output_never_produces_a_start_time() {
+    assert_eq!(
+        parse_ps_start_time(Some((false, "Sun Dec 27 07:00:00 2026".to_owned()))),
+        None
+    );
+    assert_eq!(parse_ps_start_time(Some((false, String::new()))), None);
+    assert_eq!(parse_ps_start_time(Some((true, String::new()))), None);
+    assert_eq!(parse_ps_start_time(Some((true, "   \n".to_owned()))), None);
+    assert_eq!(parse_ps_start_time(None), None);
+    assert_eq!(
+        parse_ps_start_time(Some((true, "Sun Dec 27 07:00:00 2026".to_owned()))),
+        Some("Sun Dec 27 07:00:00 2026".to_owned())
+    );
+}
 
 #[test]
 fn a_start_time_is_stable_and_belongs_to_one_process() {
@@ -47,4 +63,42 @@ fn a_boot_id_is_stable_and_safe_in_a_file_name() {
     let id = boot_id().unwrap();
     assert_eq!(id, boot_id().unwrap());
     assert!(id.chars().all(|c| c.is_ascii_hexdigit() || c == '-'));
+}
+
+#[test]
+fn ending_an_agent_is_idempotent_and_never_signals_a_reaped_group() {
+    let mut agent = Agent::start("exec sleep 600");
+    let pid = agent.pid();
+    agent.end();
+    assert_eq!(SystemProbe.group(pid), GroupEvidence::Empty);
+
+    let mut signaled_after_end = false;
+    agent.end_with(|_| {
+        signaled_after_end = true;
+    });
+    assert!(!signaled_after_end);
+
+    let mut second = Agent::start("exec sleep 600");
+    let mut signals = 0;
+    second.end_with(|group| {
+        signals += 1;
+        let _ = nix::sys::signal::killpg(group, nix::sys::signal::Signal::SIGKILL);
+    });
+    second.end_with(|_| {
+        signals += 1;
+    });
+    assert_eq!(signals, 1);
+    assert_eq!(SystemProbe.group(second.pid()), GroupEvidence::Empty);
+}
+
+#[test]
+fn dropping_an_unended_agent_ends_its_group() {
+    let agent = Agent::start("exec sleep 600");
+    let pid = agent.pid();
+    assert!(matches!(
+        SystemProbe.group(pid),
+        GroupEvidence::Present { .. }
+    ));
+    drop(agent);
+    assert_eq!(SystemProbe.group(pid), GroupEvidence::Empty);
 }
