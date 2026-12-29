@@ -92,7 +92,7 @@ impl RefusedStop {
 }
 
 impl BrainPanelState {
-    pub(in crate::tui) fn begin_refused_stop(&mut self, record: AdmissionRecord) {
+    pub(in crate::tui) fn begin_refused_stop(&mut self, record: AdmissionRecord) -> bool {
         let receiver = self
             .session_tabs
             .receiver_run_observations()
@@ -103,7 +103,7 @@ impl BrainPanelState {
             BrainTab::Session(id) => self.session_tabs.suspend(id).map(Suspended::Session),
         };
         let Some(suspended) = suspended else {
-            return;
+            return false;
         };
         let _ = self.admissions.mark_closing(record.handle);
         let controller = Arc::new(Mutex::new(Some(suspended)));
@@ -115,6 +115,7 @@ impl BrainPanelState {
             shutdown_complete: false,
             receiver,
         });
+        true
     }
 
     pub(in crate::tui) fn is_refused_stopping(&self, tab: BrainTab) -> bool {

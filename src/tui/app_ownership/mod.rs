@@ -2,6 +2,8 @@
 
 mod refusal;
 mod stop;
+#[cfg(test)]
+pub(in crate::tui) mod test_support;
 mod worker;
 pub(in crate::tui) use worker::in_background;
 

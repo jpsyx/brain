@@ -3,6 +3,7 @@ use std::os::unix::fs::PermissionsExt as _;
 use super::ownership::recovery::tick_until;
 use super::*;
 mod parity;
+mod publication;
 mod worker;
 use crate::ownership::model::SessionRole;
 use crate::tui::state::{AdmissionPhase, StoppedNote};

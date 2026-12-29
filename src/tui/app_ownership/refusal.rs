@@ -112,6 +112,10 @@ pub(super) struct Refusals {
 }
 
 impl Refusals {
+    pub(super) fn accepted(&mut self, launch: &WatchedLaunch) {
+        self.stopped.insert(launch.nonce.clone());
+    }
+
     pub(super) fn poll(
         &mut self,
         ownership: Option<&Ownership>,
@@ -153,7 +157,6 @@ impl Refusals {
                     .any(|(current, found)| current == handle && found == launch)
                 && launch.still_refused(&report)
             {
-                self.stopped.insert(launch.nonce.clone());
                 stops.push(CheckedStop {
                     handle: *handle,
                     launch: launch.clone(),

@@ -55,7 +55,9 @@ impl App {
         if let Some(target) = target {
             self.brain.cancel_pending_target(&target);
         }
-        self.brain.begin_refused_stop(record);
+        if self.brain.begin_refused_stop(record) {
+            self.services.ownership_work().accept_refused_stop(checked);
+        }
         self.sync_panel_geometry();
     }
 

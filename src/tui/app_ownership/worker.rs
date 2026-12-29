@@ -55,6 +55,10 @@ impl OwnershipWork {
         self.refusals.poll(self.ownership.as_ref(), launches)
     }
 
+    pub(super) fn accept_refused_stop(&mut self, checked: &super::refusal::CheckedStop) {
+        self.refusals.accepted(&checked.launch);
+    }
+
     /// Whether this TUI can still claim. One look at the file system, which sees a
     /// lost record at once. Maintenance finds a damaged one.
     pub(crate) fn record_is_usable(&self) -> bool {

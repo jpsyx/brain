@@ -3419,7 +3419,7 @@ retain their existing cleanup, durable terminalization, and FIFO protections.
 
 ### A refused conversation switch
 
-When a running tab switches into a conversation that another TUI owns, Brain checks the machine ownership record on a worker and stops only the refusing launch. The owning TUI keeps its conversation. A late report cannot stop a replacement launch or a new admission generation.
+When a running tab switches into a conversation that another TUI owns, Brain checks the machine ownership record on a worker and stops only the refusing launch. The owning TUI keeps its conversation. A late report cannot stop a replacement launch or a new admission generation. If the report changes before its stop is accepted, Brain checks the current refusal again on a later tick.
 
 | Tab | After confirmed shutdown | Next action |
 | --- | --- | --- |
