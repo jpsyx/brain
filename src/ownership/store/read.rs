@@ -73,20 +73,21 @@ impl Record {
     pub fn contents(&self) -> Result<Contents, RecordError> {
         self.checked(|conn| {
             let transaction = conn.unchecked_transaction()?;
-            let tuis = {
-                let mut statement = transaction.prepare(TUI)?;
-                let rows = statement.query_map([], |row| tui(row, text_id(row, 0)?, 1))?;
-                rows.collect::<rusqlite::Result<_>>()?
-            };
-            let owners = owners(
-                &transaction,
-                &format!("{OWNER} ORDER BY launches.rowid"),
-                [],
-            )?;
+            let contents = contents(&transaction)?;
             transaction.commit()?;
-            Ok(Contents { tuis, owners })
+            Ok(contents)
         })
     }
+}
+
+pub(super) fn contents(conn: &Connection) -> Result<Contents, RecordError> {
+    let tuis = {
+        let mut statement = conn.prepare(TUI)?;
+        let rows = statement.query_map([], |row| tui(row, text_id(row, 0)?, 1))?;
+        rows.collect::<rusqlite::Result<_>>()?
+    };
+    let owners = owners(conn, &format!("{OWNER} ORDER BY launches.rowid"), [])?;
+    Ok(Contents { tuis, owners })
 }
 
 pub(super) fn launch(conn: &Connection, nonce: &str) -> Result<Option<Owner>, RecordError> {

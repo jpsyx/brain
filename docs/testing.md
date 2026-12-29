@@ -2468,3 +2468,18 @@ Pending-rename regressions cancel an exact resumed conversation after its machin
 claim and verify no spawn or unsettled owner remains. Successful resumed launches
 for Claude, Codex, and pi publish the latest saved title through the normal TUI poll
 and spawn path; active rename and close coverage remains shared by all frontends.
+
+Task 7 whole-review regressions validate registration against malformed TUI rows,
+unrecognized claim content, orphaned ownership rows,
+missing claim tables or columns, and damaged claim keys without changing the
+original file. Fresh Main and Email/SMS tests cover all three frontends, including
+unknown native IDs. Prepared Main tests refuse unavailable storage and substituted
+conversation identity. Controller grant-lock cases remove, corrupt, redirect, or
+retarget exact claim evidence after `Spawning`; they assert no spawn or shutdown,
+grant revocation, preserved foreign custody, and exact cleanup after restoration.
+The `ownership::claim_storage_tests` cases check primary-key and index damage at
+registration, unknown-ID claiming, and both forms of final spawn validation.
+These cases use isolated short homes under `/tmp`; no provider is launched.
+The only excluded broad TUI case remains the accepted-base
+`localized_attachment_prompts_are_bounded_after_final_paths_for_every_frontend_and_history`
+command-size failure documented in the Task 7 plan.

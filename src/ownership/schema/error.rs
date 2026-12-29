@@ -47,6 +47,7 @@ impl From<rusqlite::Error> for RecordError {
                 | rusqlite::Error::InvalidColumnType(..)
                 | rusqlite::Error::IntegralValueOutOfRange(..)
                 | rusqlite::Error::Utf8Error(..)
+                | rusqlite::Error::SqlInputError { .. }
         ) {
             return Self::Damaged(error.to_string());
         }

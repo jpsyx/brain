@@ -1,6 +1,6 @@
 //! The `tuis` table.
 
-use rusqlite::params;
+use rusqlite::{Transaction, TransactionBehavior, params};
 
 use crate::ownership::model::{TuiId, TuiRow};
 use crate::ownership::schema::{Record, RecordError};
@@ -9,7 +9,18 @@ impl Record {
     /// Add this TUI. Adding it again changes nothing.
     pub fn insert_tui(&self, tui: &TuiRow) -> Result<(), RecordError> {
         self.checked(|conn| {
-            conn.execute(
+            let transaction = Transaction::new_unchecked(conn, TransactionBehavior::Immediate)?;
+            super::read::contents(&transaction)?;
+            super::claims::validate_contents(&transaction)?;
+            if transaction
+                .prepare("PRAGMA foreign_key_check")?
+                .query([])?
+                .next()?
+                .is_some()
+            {
+                return Err(RecordError::Damaged("orphaned ownership row".to_owned()));
+            }
+            transaction.execute(
                 "INSERT INTO tuis (tui_id, workspace_id, workspace_name, brain_version, pid,
                                    process_started, live_lock, started_at)
                  VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8) ON CONFLICT DO NOTHING",
@@ -24,6 +35,7 @@ impl Record {
                     tui.started_at,
                 ],
             )?;
+            transaction.commit()?;
             Ok(())
         })
     }

@@ -1,6 +1,7 @@
 use super::*;
 use crate::ownership::model::{LaunchState, SessionRole};
 
+mod claim_storage;
 mod pending_rename;
 
 #[test]

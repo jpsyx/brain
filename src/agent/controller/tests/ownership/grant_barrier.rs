@@ -26,8 +26,10 @@ fn a_replaced_record_during_the_grant_wait_refuses_spawn() {
     });
 }
 
-fn grant_wait(change: impl FnOnce(&tempfile::TempDir, &Ownership)) {
-    let home = tempfile::tempdir().unwrap();
+pub(super) fn grant_wait(
+    change: impl FnOnce(&tempfile::TempDir, &Ownership),
+) -> (tempfile::TempDir, Ownership) {
+    let home = tempfile::tempdir_in("/tmp").unwrap();
     let (controller, recording, workspace, actor) = controller();
     let mine = owner(&home, "brain");
     let mut controller = controller.with_ownership(Some(mine.clone()));
@@ -71,4 +73,5 @@ fn grant_wait(change: impl FnOnce(&tempfile::TempDir, &Ownership)) {
     assert!(!recording.events().contains(&Event::Spawn));
     assert!(!recording.events().contains(&Event::Shutdown));
     assert!(!lifecycle.join("grant.json").exists());
+    (home, mine)
 }

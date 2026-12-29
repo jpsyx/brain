@@ -7,6 +7,33 @@ use crate::ownership::model::{BindingReceipt, LaunchRow, LaunchState, TuiId};
 use crate::ownership::schema::{Record, RecordError};
 
 impl Record {
+    /// The published row and its original conversation must agree in one
+    /// bounded read snapshot immediately before transport spawn.
+    pub(in crate::ownership) fn recheck_spawning(
+        &self,
+        published: &LaunchRow,
+        claimed: &LaunchRow,
+    ) -> Result<bool, RecordError> {
+        self.checked(|conn| {
+            let transaction = conn.unchecked_transaction()?;
+            let claims_match = super::claims::matches_launch(&transaction, claimed)?;
+            let found = super::read::launch(&transaction, &claimed.launch_nonce)?;
+            let unchanged = found.is_some_and(|owner| {
+                owner.launch == *published
+                    && owner.launch.state == LaunchState::Spawning
+                    && owner.launch.agent.is_none()
+                    && owner.launch.tui_id == claimed.tui_id
+                    && owner.launch.workspace_id == claimed.workspace_id
+                    && owner.launch.instance_id == claimed.instance_id
+                    && owner.launch.role == claimed.role
+                    && owner.launch.frontend == claimed.frontend
+                    && owner.launch.native_id == claimed.native_id
+            });
+            transaction.commit()?;
+            Ok(claims_match && unchanged)
+        })
+    }
+
     /// Move our own launch to `state`. `false` when it is no longer ours.
     ///
     /// Only the owner calls this, so it needs no revision. Everyone else passes

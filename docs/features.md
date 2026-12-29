@@ -3362,6 +3362,10 @@ workspace and tab title so it can be closed there. Private tab titles and full
 release addresses are shown in the error UI but omitted from diagnostic logs.
 A lost or damaged original record refuses TUI startup and further agent launches
 until the computer restarts; Brain never creates a replacement for that boot.
+This includes unreadable ownership rows and missing or malformed claim storage.
+Fresh Codex and receiver runs require usable claim storage even before their native
+conversation ID is known. If a prepared launch loses its exact claim before spawn,
+Brain revokes its grant and starts no agent.
 
 Closing Main reserves its conversation until this TUI quits. Reopening resumes
 that exact conversation when its frontend evidence exists; starting fresh gives

@@ -85,6 +85,9 @@ pub(super) fn leave(ownership: &Ownership) -> Option<String> {
 }
 
 #[cfg(test)]
+mod validation_tests;
+
+#[cfg(test)]
 mod tests {
     use super::*;
 

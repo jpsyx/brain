@@ -2838,6 +2838,15 @@ This preserves the pending lease's exact snapshot if preparation is canceled.
 Neutral unit fixtures deliberately use `None`. No M3 hook installation, periodic
 maintenance, or migration is enabled by this step.
 
+Registration decodes existing TUI, launch, and claim rows before inserting its TUI,
+inside the same immediate transaction. Missing claim columns or invalid lookup
+keys refuse registration before the server lease stage. Every launch validates
+the claims table's columns, composite primary key, and launch index before any
+claim transaction mutates rows, including launches without a known native ID.
+The final spawn barrier uses one read snapshot and bounded indexed lookups to
+check the published row, original launch identity, and exact conversation claim.
+It performs no record-wide scan or process activity in that transaction.
+
 What each piece of process evidence proves:
 
 | Evidence | What it proves |

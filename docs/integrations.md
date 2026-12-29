@@ -2921,6 +2921,15 @@ binding. Neutral fixtures may still omit ownership. Task 7 builds remain test-on
 until Task 9 installs the matching hooks and migration; the hook scripts,
 compatibility epoch, and protocol are unchanged here.
 
+TUI registration validates stored ownership rows and claim storage in the same
+immediate transaction that inserts the TUI, before acquiring the server lease.
+Unknown-ID preparations validate claim storage too. After grant publication, the
+controller independently verifies the original conversation's claim and the
+published launch in one bounded read snapshot. Missing, malformed, redirected,
+or substituted claim evidence refuses transport spawn and revokes the new grant.
+The existing exact cleanup queue retains custody while storage is damaged and
+can finish when the same original record becomes usable again.
+
 Additional renames leave a pending preparation's machine row untouched. The
 TUI's accepted-launch path reloads the saved name, then synchronizes it only after
 `spawn_prepared` succeeds. Active tabs synchronize their machine title immediately.

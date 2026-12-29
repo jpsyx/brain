@@ -51,11 +51,9 @@ impl LaunchLease {
     /// Revalidate the captured launch after grant publication and its waits.
     pub(crate) fn recheck_before_spawn(&self) -> Result<(), RecordError> {
         self.write(|record| {
-            let found = record.launch(&self.nonce)?;
-            Ok(self
-                .spawning
-                .as_ref()
-                .is_some_and(|expected| found.is_some_and(|owner| owner.launch == *expected)))
+            self.spawning.as_ref().map_or(Ok(false), |published| {
+                record.recheck_spawning(published, &self.claimed)
+            })
         })
     }
 

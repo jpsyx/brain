@@ -3482,6 +3482,13 @@ conversation across all workspaces on this computer (schema `PRAGMA user_version
   Write connections keep SQLite's default rollback journal (`journal_mode = delete`)
   with `synchronous = OFF`, `foreign_keys = ON`, and a 5-second busy timeout;
   `Record::contents` reads `tuis` and `owners` in a single deferred read transaction.
+  TUI insertion validates decoded TUI, launch, and claim content in its own immediate
+  transaction before writing. Claim storage validation checks all required columns,
+  the `(frontend, native_id)` primary key, and the `claims_by_launch` index columns.
+  Every launch runs the bounded storage check even when its native ID is unknown.
+  Immediately before spawn, a read transaction compares the published launch and
+  original preparation identity with the exact claimed conversation; known IDs
+  require exactly one matching claim and unknown IDs require none yet.
 - **Tables:**
   - `meta`: `record_id TEXT NOT NULL` (this file's random identity component).
   - `tuis`: `tui_id` (PK), `workspace_id`, `workspace_name`, `brain_version`,

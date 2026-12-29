@@ -8217,6 +8217,16 @@ contain neither tab titles nor full release addresses.
 
 ## M3 TUI registration and launch naming (2026-12-29)
 
+Task 7 validates existing ownership content and claim storage inside the same
+immediate transaction that registers a TUI. Validation outside that transaction
+would allow a schema or content change between checking and inserting. Launches
+without native IDs still require the claim table's columns and keys, because
+unknown identity does not make damaged storage safe. The final barrier validates
+the original conversation claim independently of the published launch row in one
+bounded read snapshot; copying or substituting a native ID in that row cannot
+authorize a different conversation. Grant rollback and exact cleanup custody keep
+their Task 6 semantics. These checks change no schema or protocol.
+
 Task 7 acquires machine ownership after the existing singleton/live-lock boundary
 and before the server lease. It carries the same handle through immutable app
 context snapshots and both controller construction paths so recovery cannot

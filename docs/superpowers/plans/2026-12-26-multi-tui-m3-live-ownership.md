@@ -5714,6 +5714,17 @@ regression and the accepted-spawn title regression were independently observed R
 before their respective fixes. Claude, Codex, and pi share the accepted-spawn and
 active-rename checks. No ownership CAS, original-file, or Task 6 cleanup rule changes.
 
+**Task 7 whole-review corrections (December 29, 0.124.24).** T7-W1 registration
+now validates existing rows and claim storage in the same immediate transaction
+before insertion or server lease acquisition. T7-W2 validates claim storage for
+every launch, including fresh Codex and all fresh receiver paths, then compares
+the original conversation and published launch against exact claim evidence at
+the final barrier. Schema-key checks preserve bounded indexed lookups. RED/GREEN
+regressions cover malformed and missing storage, missing or redirected claims,
+original-ID substitution, grant revocation, and retained exact cleanup custody.
+No ownership schema, dependency, neutral-controller, or Task 6 cleanup contract
+changes; this remains a test-only Task 7 build.
+
 **Task 7 verification exception.** The unfiltered TUI gate reproduces the existing
 `receiver_durable_attachment_prompt::localized_attachment_prompts_are_bounded_after_final_paths_for_every_frontend_and_history`
 failure (Codex Fresh, shell command exceeds the 96 KiB argument safety limit).

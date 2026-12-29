@@ -1,6 +1,6 @@
 //! The `claims` table: one conversation, one launch.
 
-use rusqlite::{OptionalExtension as _, Transaction, TransactionBehavior, params};
+use rusqlite::{Connection, OptionalExtension as _, Transaction, TransactionBehavior, params};
 
 use super::now;
 use crate::ownership::model::{LaunchRow, NativeConversation, Owner};
@@ -32,6 +32,7 @@ impl Record {
     ) -> Result<ClaimOutcome, RecordError> {
         self.checked_mut(|conn| {
             let transaction = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
+            require_storage(&transaction)?;
             if let Expected::Replace(owner) = expected
                 && !delete_launch(
                     &transaction,
@@ -133,6 +134,83 @@ pub(super) fn insert_claim(
         )
         .optional()?;
     Ok(holder.as_deref() == Some(nonce))
+}
+
+pub(super) fn validate_contents(conn: &Connection) -> Result<(), RecordError> {
+    require_storage(conn)?;
+    let mut statement =
+        conn.prepare("SELECT frontend, native_id, launch_nonce, claimed_at FROM claims")?;
+    let mut rows = statement.query([])?;
+    while let Some(row) = rows.next()? {
+        let (frontend, _, _, _): (String, String, String, i64) =
+            (row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?);
+        if crate::agent::AgentKind::parse_exact(&frontend).is_none() {
+            return Err(RecordError::Damaged("unknown claim frontend".to_owned()));
+        }
+    }
+    Ok(())
+}
+
+/// Check every required column and the lookup index, including before an
+/// unknown-ID launch that will not insert a claim yet.
+fn require_storage(conn: &Connection) -> Result<(), RecordError> {
+    let mut statement = conn.prepare(
+        "SELECT frontend, native_id, launch_nonce, claimed_at
+         FROM claims INDEXED BY claims_by_launch LIMIT 0",
+    )?;
+    statement.query([])?.next()?;
+    for (query, expected) in [
+        (
+            "SELECT name FROM pragma_table_info('claims') WHERE pk > 0 ORDER BY pk",
+            &["frontend", "native_id"][..],
+        ),
+        (
+            "SELECT name FROM pragma_index_info('claims_by_launch') ORDER BY seqno",
+            &["launch_nonce"][..],
+        ),
+    ] {
+        let mut statement = conn.prepare(query)?;
+        let found = statement
+            .query_map([], |row| row.get::<_, String>(0))?
+            .collect::<rusqlite::Result<Vec<_>>>()?;
+        if found != expected {
+            return Err(RecordError::Damaged(
+                "ownership claim keys changed".to_owned(),
+            ));
+        }
+    }
+    Ok(())
+}
+
+pub(super) fn matches_launch(conn: &Connection, launch: &LaunchRow) -> Result<bool, RecordError> {
+    require_storage(conn)?;
+    let mut statement = conn.prepare(
+        "SELECT frontend, native_id, launch_nonce, claimed_at
+         FROM claims INDEXED BY claims_by_launch WHERE launch_nonce = ?1 LIMIT 2",
+    )?;
+    let mut rows = statement.query([&launch.launch_nonce])?;
+    let Some(row) = rows.next()? else {
+        return Ok(launch.native_id.is_none());
+    };
+    let frontend: String = row.get(0)?;
+    let native_id: String = row.get(1)?;
+    let nonce: String = row.get(2)?;
+    let _: i64 = row.get(3)?;
+    if frontend != launch.frontend.as_str()
+        || launch.native_id.as_deref() != Some(native_id.as_str())
+        || nonce != launch.launch_nonce
+        || rows.next()?.is_some()
+    {
+        return Ok(false);
+    }
+    let holder: Option<String> = conn
+        .query_row(
+            "SELECT launch_nonce FROM claims WHERE frontend = ?1 AND native_id = ?2",
+            (frontend, native_id),
+            |row| row.get(0),
+        )
+        .optional()?;
+    Ok(holder.as_deref() == Some(launch.launch_nonce.as_str()))
 }
 
 /// The revision guards both tables: claims are deleted only with their launch.
