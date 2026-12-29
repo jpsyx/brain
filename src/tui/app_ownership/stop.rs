@@ -102,6 +102,9 @@ impl App {
         match (entry.kind.clone(), tab) {
             (AdmissionKind::Manual(manual_id), BrainTab::Session(id)) => {
                 if let Err(error) = self.reopen_stopped_manual(id, &manual_id) {
+                    self.fail_stopped_reopen(&crate::tui::state::PendingLaunchTarget::Additional(
+                        manual_id.as_str().to_owned(),
+                    ));
                     self.report_manual_launch_error(&error);
                 }
             }
@@ -110,6 +113,38 @@ impl App {
             }
         }
         true
+    }
+
+    pub(in crate::tui) fn fail_stopped_reopen(
+        &mut self,
+        target: &crate::tui::state::PendingLaunchTarget,
+    ) {
+        use crate::tui::state::FailedSessionTarget;
+        let (kind, failed, fallback) = match target {
+            crate::tui::state::PendingLaunchTarget::Main => {
+                (AdmissionKind::Main, FailedSessionTarget::Main, "Main")
+            }
+            crate::tui::state::PendingLaunchTarget::Additional(id) => {
+                let Some(id) = crate::manual_session::ManualSessionId::parse(id) else {
+                    return;
+                };
+                (
+                    AdmissionKind::Manual(id.clone()),
+                    FailedSessionTarget::Additional(id),
+                    "Session",
+                )
+            }
+            crate::tui::state::PendingLaunchTarget::Skill(_) => return,
+        };
+        let title = self
+            .brain
+            .admissions()
+            .find_by_kind(&kind)
+            .map_or_else(|| fallback.to_owned(), |entry| entry.title.clone());
+        self.brain
+            .failed_sessions_mut()
+            .record(failed, title, "Session could not start");
+        self.rollback_failed_launch_admission(target);
     }
 
     /// The palette has no tab in hand: the selected one, or else the first.

@@ -257,3 +257,92 @@ fn a_refused_receiver_run_ends_like_any_other_exit() {
         }
     }
 }
+
+fn malformed_reopen_config(app: &mut App) {
+    let mut config = app.context.config().clone();
+    config.access_mode = crate::access::AccessMode::WorkspaceOnly;
+    app.context = app.context.replacing_config(config);
+    std::fs::write(
+        app.context.workspace().root().join(".config/config.json"),
+        r#"{"access_mode":"workspace_only","allowed_skills":"todo"}"#,
+    )
+    .unwrap();
+}
+
+fn repair_reopen_config(app: &App) {
+    std::fs::write(
+        app.context.workspace().root().join(".config/config.json"),
+        r#"{"access_mode":"workspace_only","allowed_skills":[]}"#,
+    )
+    .unwrap();
+}
+
+#[test]
+fn stopped_additional_sync_failure_registers_retry_and_preserves_conversation() {
+    let mut refused = beside_an_owner(AgentKind::Claude);
+    let app = &mut refused.app;
+    app.brain
+        .replace_manual_transport(TransportRecording::default().transport());
+    app.start_manual_session(name("Taxes"));
+    let tab = BrainTab::Session(active_additional(app));
+    let saved = app
+        .services
+        .manual_sessions(&interactive_scope(app))
+        .unwrap();
+    let session = saved[0].agent_session.as_str().to_owned();
+    let _transcript = ClaudeTranscript::create(app.context.workspace().root(), &session);
+    refuse(app, tab);
+    tick_until(app, |app| note(app, tab).is_some());
+    malformed_reopen_config(app);
+    press(app, KeyCode::Enter);
+    assert!(app.brain.admissions().find_by_tab(tab).is_none());
+    assert_eq!(app.brain.failed_sessions().entries().len(), 1);
+    assert_eq!(
+        app.services
+            .manual_sessions(&interactive_scope(app))
+            .unwrap(),
+        saved
+    );
+    repair_reopen_config(app);
+    let recording = TransportRecording::default();
+    app.brain.replace_manual_transport(recording.transport());
+    app.retry_failed_session_command();
+    assert!(recording.launch_specs()[0].command.contains(&session));
+    assert!(app.brain.failed_sessions().entries().is_empty());
+}
+
+#[test]
+fn stopped_main_sync_failure_registers_retry_and_preserves_conversation() {
+    let mut refused = beside_an_owner(AgentKind::Claude);
+    let app = &mut refused.app;
+    app.brain
+        .replace_brain_transport(TransportRecording::default().transport());
+    assert!(app.open_or_focus_brain(None));
+    let session = app
+        .services
+        .locked_session_for_instance(app.brain.instance(), &interactive_scope(app))
+        .unwrap();
+    let saved = app
+        .services
+        .manual_sessions(&interactive_scope(app))
+        .unwrap();
+    let _transcript = ClaudeTranscript::create(app.context.workspace().root(), &session);
+    refuse(app, BrainTab::Main);
+    tick_until(app, |app| note(app, BrainTab::Main).is_some());
+    malformed_reopen_config(app);
+    press(app, KeyCode::Enter);
+    assert!(app.brain.admissions().find_by_tab(BrainTab::Main).is_none());
+    assert_eq!(app.brain.failed_sessions().entries().len(), 1);
+    assert_eq!(
+        app.services
+            .manual_sessions(&interactive_scope(app))
+            .unwrap(),
+        saved
+    );
+    repair_reopen_config(app);
+    let recording = TransportRecording::default();
+    app.brain.replace_brain_transport(recording.transport());
+    app.retry_failed_session_command();
+    assert!(recording.launch_specs()[0].command.contains(&session));
+    assert!(app.brain.failed_sessions().entries().is_empty());
+}

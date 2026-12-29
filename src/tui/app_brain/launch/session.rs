@@ -12,6 +12,8 @@ impl App {
     /// generation.
     pub(crate) fn open_or_focus_brain(&mut self, prompt: Option<&str>) -> bool {
         let payload = prompt.map(str::trim).filter(|text| !text.is_empty());
+        let reopening_stopped =
+            self.brain.active_phase(BrainTab::Main) == Some(AdmissionPhase::Stopped);
         if self.brain.is_main_closing() {
             self.status.set_flash(FlashKind::Info(
                 crate::tui::app_manual_session::history::MAIN_STILL_CLOSING.to_owned(),
@@ -55,6 +57,9 @@ impl App {
             }
             Ok(None) => {}
             Err(error) => {
+                if reopening_stopped {
+                    self.fail_stopped_reopen(&PendingLaunchTarget::Main);
+                }
                 self.report_manual_launch_error(&error.into());
                 return false;
             }
@@ -79,6 +84,9 @@ impl App {
                 true
             }
             Err(error) => {
+                if reopening_stopped {
+                    self.fail_stopped_reopen(&PendingLaunchTarget::Main);
+                }
                 let discarded = self.brain.discard_main_requests();
                 if discarded > 0 {
                     crate::logging::log(format!(
