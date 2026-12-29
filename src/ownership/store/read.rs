@@ -95,12 +95,17 @@ impl Record {
 pub(super) fn validated_contents(conn: &Connection) -> Result<Contents, RecordError> {
     let result = contents(conn)?;
     super::claims::validate_contents(conn)?;
-    if conn
-        .prepare("PRAGMA foreign_key_check")?
-        .query([])?
-        .next()?
-        .is_some()
-    {
+    // Damaged tables may have lost the declarations checked by SQLite.
+    let orphaned: bool = conn.query_row(
+        "SELECT EXISTS (SELECT 1 FROM pragma_foreign_key_check)
+             OR EXISTS (SELECT 1 FROM launches WHERE NOT EXISTS
+                        (SELECT 1 FROM tuis WHERE tuis.tui_id = launches.tui_id))
+             OR EXISTS (SELECT 1 FROM claims WHERE NOT EXISTS
+                        (SELECT 1 FROM launches WHERE launches.launch_nonce = claims.launch_nonce))",
+        [],
+        |row| row.get(0),
+    )?;
+    if orphaned {
         return Err(RecordError::Damaged("orphaned ownership row".to_owned()));
     }
     Ok(result)

@@ -131,6 +131,30 @@ fn a_read_only_hook_can_be_replaced_by_rename() {
     assert!(nothing_is_left(&fixture));
 }
 
+#[test]
+fn a_read_only_stamp_directory_blocks_handoff_before_recovery() {
+    blocked_downgrade(|fixture| {
+        while_read_only(&fixture.xdg_config.join("brain/migrations"), || {
+            fixture.acknowledged_down(LAST_WITHOUT_OWNERSHIP)
+        })
+    });
+}
+
+#[test]
+fn a_directory_at_the_stamp_blocks_an_explicit_upgrade_before_any_hook_change() {
+    let fixture = machine_on_the_last_release();
+    let path = fixture.xdg_config.join("brain/migrations/version");
+    fs::remove_file(&path).unwrap();
+    fs::create_dir(&path).unwrap();
+
+    let output = explicit_up(&fixture);
+
+    assert!(!output.status.success());
+    assert!(path.is_dir());
+    assert!(nothing_is_left(&fixture));
+    assert!(hooks_match(&fixture, FROZEN));
+}
+
 #[cfg(target_os = "macos")]
 mod macos {
     use nix::sys::stat::{FileFlag, lstat};
@@ -154,6 +178,60 @@ mod macos {
         chflags(path, original | flag).unwrap();
         let _restore = RestoreFlags(path, original);
         run()
+    }
+
+    #[test]
+    fn an_immutable_stamp_blocks_downgrade_before_recovery() {
+        blocked_downgrade(|fixture| {
+            let path = fixture.xdg_config.join("brain/migrations/version");
+            while_flagged(&path, FileFlag::UF_IMMUTABLE, || {
+                fixture.acknowledged_down(LAST_WITHOUT_OWNERSHIP)
+            })
+        });
+    }
+
+    #[test]
+    fn an_immutable_stamp_blocks_an_explicit_upgrade_before_record_creation() {
+        let fixture = machine_on_the_last_release();
+        let path = fixture.xdg_config.join("brain/migrations/version");
+        let output = while_flagged(&path, FileFlag::UF_IMMUTABLE, || explicit_up(&fixture));
+
+        assert_upgrade_refused(&fixture, &output);
+    }
+
+    #[test]
+    fn an_immutable_stamp_is_best_effort_on_ordinary_startup() {
+        let fixture = machine_on_the_last_release();
+        let path = fixture.xdg_config.join("brain/migrations/version");
+        succeeded(&while_flagged(&path, FileFlag::UF_IMMUTABLE, || {
+            fixture.run(&["workspace", "list"])
+        }));
+
+        assert_eq!(stamp(&fixture), LAST_WITHOUT_OWNERSHIP);
+        assert!(hooks_match(&fixture, "scripts"));
+        assert_eq!(record_files(&fixture).len(), 1);
+        succeeded(&fixture.run(&["workspace", "list"]));
+        assert_eq!(stamp(&fixture), env!("CARGO_PKG_VERSION"));
+    }
+
+    #[test]
+    fn an_exact_immutable_stamp_allows_an_idempotent_explicit_handoff() {
+        let fixture = machine_with_a_record();
+        let path = fixture.xdg_config.join("brain/migrations/version");
+        fs::remove_file(fixture.work.join(".brain/hooks").join(HOOKS[0])).unwrap();
+
+        succeeded(&while_flagged(&path, FileFlag::UF_IMMUTABLE, || {
+            explicit_up(&fixture)
+        }));
+
+        assert_eq!(stamp(&fixture), env!("CARGO_PKG_VERSION"));
+        assert!(hooks_match(&fixture, "scripts"));
+    }
+
+    mod removal {
+        use super::*;
+
+        include!("removal.rs");
     }
 
     #[test]
@@ -249,4 +327,13 @@ fn crossing_opencode_checks_a_later_skill_link_before_ownership_recovery() {
     assert!(!output.status.success());
     assert!(hooks_match(&fixture, "scripts"));
     assert_eq!(record_files(&fixture).len(), 1);
+}
+
+#[test]
+fn a_read_only_witness_parent_blocks_ownership_removal_before_recovery() {
+    blocked_downgrade(|fixture| {
+        while_read_only(&fixture.home.join(".config/brain"), || {
+            fixture.acknowledged_down(LAST_WITHOUT_OWNERSHIP)
+        })
+    });
 }

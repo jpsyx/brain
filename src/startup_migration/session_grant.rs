@@ -55,9 +55,6 @@ pub(super) fn up(home: &Path) -> Result<()> {
         return Ok(());
     };
     let needs_registry_upgrade = registry_needs_v5_upgrade(&store)?;
-    if !needs_registry_upgrade && roots.iter().all(|root| workspace_hooks_already_current(root)) {
-        return Ok(());
-    }
     verify_ready_roots(&roots, home)?;
     // D52 durable old-refused barrier FIRST: once schema v5 is committed,
     // any interrupted prefix before all hooks finish is fenced from M1 clients.
@@ -118,32 +115,6 @@ fn registry_needs_v5_upgrade(store: &RegistryStore) -> Result<bool> {
     let doc: Value =
         serde_json::from_slice(&bytes).with_context(|| format!("parse registry {}", path.display()))?;
     Ok(crate::workspace::registry::upgrade_registry_to_current(&doc).is_some())
-}
-
-pub(super) fn workspace_hooks_already_current(root: &Path) -> bool {
-    const CURRENT_SCRIPTS: [(&str, &[u8]); 4] = [
-        (
-            "agent_session_start_hook.py",
-            include_bytes!("../../scripts/agent_session_start_hook.py"),
-        ),
-        (
-            "agent_session_stop_hook.py",
-            include_bytes!("../../scripts/agent_session_stop_hook.py"),
-        ),
-        (
-            "receiver_observation_bridge.py",
-            include_bytes!("../../scripts/receiver_observation_bridge.py"),
-        ),
-        (
-            "pi_brain_extension.ts",
-            include_bytes!("../../scripts/pi_brain_extension.ts"),
-        ),
-    ];
-    let hooks = root.join(".brain/hooks");
-    CURRENT_SCRIPTS.iter().all(|(name, expected)| {
-        read_confined_regular_bytes(&hooks.join(name), 256 * 1024)
-            .is_ok_and(|bytes| bytes == *expected)
-    })
 }
 
 /// Downgrade all affected registered workspaces under `home` back to exact M1

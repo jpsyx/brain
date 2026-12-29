@@ -11,7 +11,7 @@ use std::path::Path;
 use anyhow::{Context as _, Result, bail, ensure};
 
 use super::prompt_free::transition;
-use super::{live, session_grant};
+use super::{destination, live, session_grant};
 use crate::ownership::handle::Home;
 use crate::ownership::process::boot_id;
 use crate::ownership::schema::{self, Record, RecordError, RecordFile};
@@ -57,9 +57,7 @@ pub(super) fn up(home: &Path) -> Result<()> {
         ));
     }
     for root in &roots {
-        if !session_grant::workspace_hooks_already_current(root) {
-            transition::apply_up(root)?;
-        }
+        transition::apply_up(root)?;
     }
     Ok(())
 }
@@ -123,15 +121,44 @@ pub(super) fn down(home: &Path) -> Result<()> {
     Ok(())
 }
 
+fn verify_removal(computer: &Home) -> Result<()> {
+    let notes = schema::witness_dir(&computer.path);
+    destination::verify_removal_tree(&schema::ownership_dir(&computer.path))
+        .context("cannot remove the ownership record directory")?;
+    destination::verify_removal_tree(&notes)
+        .context("cannot remove the ownership witness directory")?;
+    if notes.try_exists()? {
+        destination::verify_replacement(&schema::witness_path(&computer.path, &computer.boot_id))
+            .context("cannot mark ownership removal in progress")?;
+    }
+    Ok(())
+}
+
 fn settle_leftovers(computer: &Home) -> Result<schema::Removal<'_>> {
-    let prepare = || schema::Removal::prepare(&computer.path, &computer.boot_id);
-    let Some(record) = Record::open_read_only(&computer.path, &computer.boot_id)? else {
-        return Ok(prepare()?);
+    let held = schema::Removal::lock_existing(&computer.path, &computer.boot_id)?;
+    let record = Record::open_read_only(&computer.path, &computer.boot_id)?;
+    if let Some(record) = &record {
+        record.validated_contents()?;
+    }
+    verify_removal(computer)?;
+    let prepare = || -> Result<_> {
+        let removal = schema::Removal::prepare(&computer.path, &computer.boot_id)?;
+        verify_removal(computer)?;
+        Ok(removal)
     };
-    record.validated_contents()?;
+    let Some(record) = record else {
+        if let Some(removal) = held {
+            return Ok(removal);
+        }
+        let removal = prepare()?;
+        ensure!(
+            Record::open_read_only(&computer.path, &computer.boot_id)?.is_none(),
+            "The ownership record changed during downgrade. Try again."
+        );
+        return Ok(removal);
+    };
     let file = record.file.clone();
     drop(record);
-    let held = schema::Removal::lock_existing(&computer.path, &computer.boot_id)?;
     file.require_current()?;
 
     // The guard alone may signal an agent. Recovery waits for proof that

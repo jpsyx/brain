@@ -134,7 +134,9 @@ pub(super) fn verify_restorable(home: &Path) -> Result<Vec<PathBuf>> {
             }
         }
         if let Some(name) = missing_skill_links(root)?.first() {
-            transition::verify_parent_for_write(&root.join(".opencode/skills").join(name))?;
+            crate::startup_migration::destination::verify_parent_for_write(
+                &root.join(".opencode/skills").join(name),
+            )?;
         }
     }
     Ok(roots)

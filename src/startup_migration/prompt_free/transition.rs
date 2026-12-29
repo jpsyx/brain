@@ -7,9 +7,7 @@
 
 mod atomic;
 
-pub(in crate::startup_migration) use atomic::{
-    atomic_write, verify_parent_for_write, verify_write,
-};
+pub(in crate::startup_migration) use atomic::{atomic_write, verify_write};
 
 use std::fs::{self, OpenOptions};
 use std::io::Read as _;

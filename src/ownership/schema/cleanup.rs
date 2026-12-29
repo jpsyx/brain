@@ -74,6 +74,9 @@ impl<'a> Removal<'a> {
         home: &'a Path,
         boot_id: &'a str,
     ) -> Result<Option<Self>, RecordError> {
+        if !exists(&witness::witness_dir(home))? {
+            return Ok(None);
+        }
         Ok(witness::Writer::lock_existing(home)?.map(|writer| Self {
             home,
             boot_id,

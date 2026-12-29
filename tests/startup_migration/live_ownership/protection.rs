@@ -260,3 +260,67 @@ fn an_unproven_tui_refusal_does_not_create_a_missing_witness_lock() {
     assert!(!lock.exists());
     assert!(hooks_match(&fixture, "scripts"));
 }
+
+fn assert_orphan_blocks_removal(fixture: &Fixture, record: &rusqlite::Connection) {
+    // The catalog alone no longer reports the missing relationship.
+    assert!(
+        !record
+            .prepare("PRAGMA foreign_key_check")
+            .unwrap()
+            .exists([])
+            .unwrap()
+    );
+    let file = &record_files(fixture)[0];
+    let note = directories(fixture)[1].join(file.with_extension("json").file_name().unwrap());
+    let original = std::fs::read(file).unwrap();
+    let witness = std::fs::read(&note).unwrap();
+
+    let output = fixture.acknowledged_down(LAST_WITHOUT_OWNERSHIP);
+
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(!output.status.success(), "{stderr}");
+    assert!(stderr.contains("damaged"), "{stderr}");
+    assert!(std::fs::read(file).unwrap() == original);
+    assert_eq!(std::fs::read(note).unwrap(), witness);
+    assert!(hooks_match(fixture, "scripts"));
+    assert_eq!(stamp(fixture), env!("CARGO_PKG_VERSION"));
+}
+
+#[test]
+fn an_orphan_launch_blocks_removal_without_a_declared_tui_foreign_key() {
+    let fixture = machine_with_a_record();
+    let record = abandoned_launch(&fixture);
+    record
+        .execute_batch(
+            "PRAGMA foreign_keys = OFF;
+             CREATE TABLE detached AS SELECT * FROM launches;
+             DROP TABLE launches;
+             ALTER TABLE detached RENAME TO launches;
+             CREATE UNIQUE INDEX launch_key ON launches(launch_nonce);
+             DELETE FROM tuis;
+             UPDATE launches SET native_id = 'saved-session';
+             INSERT INTO claims VALUES ('codex','saved-session','abcdef12-rest',1);",
+        )
+        .unwrap();
+    assert_orphan_blocks_removal(&fixture, &record);
+}
+
+#[test]
+fn an_orphan_claim_blocks_removal_without_a_declared_launch_foreign_key() {
+    let fixture = machine_with_a_record();
+    let record = abandoned_launch(&fixture);
+    record
+        .execute_batch(
+            "UPDATE launches SET state = 'claimed';
+             DROP TABLE claims;
+             CREATE TABLE claims (
+                 frontend TEXT NOT NULL, native_id TEXT NOT NULL,
+                 launch_nonce TEXT NOT NULL, claimed_at INTEGER NOT NULL,
+                 PRIMARY KEY (frontend, native_id)
+             );
+             CREATE INDEX claims_by_launch ON claims(launch_nonce);
+             INSERT INTO claims VALUES ('codex','saved-session','missing-launch',1);",
+        )
+        .unwrap();
+    assert_orphan_blocks_removal(&fixture, &record);
+}

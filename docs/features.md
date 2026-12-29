@@ -3360,6 +3360,10 @@ restart and waits to migrate until they close. The next command finishes the
 update. Before downgrading, close all TUIs and servers and let a pending
 upgrade finish by running any ordinary Brain command. Brain checks the
 required hook destinations in every workspace before making replacements.
+Startup repairs executable permissions and missing Claude and Codex hook
+settings even when the scripts themselves are current. A downgrade checks
+that Brain can remove its ownership files and update the version stamp
+before asking leftover agents to stop.
 If Brain cannot prove a leftover agent stopped, it keeps the current hooks and tells you which
 conversation is protected. A lost or damaged record requires a computer
 restart before downgrading.

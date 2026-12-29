@@ -172,12 +172,17 @@ pub fn run_explicit(from: &str, to: &str) -> Result<()> {
     crate::logging::log(format!(
         "startup migration: explicit run from {from} to {to} (binary {binary})"
     ));
+    let path = state_path_for(&home);
+    let write_stamp = state::explicit_write_needed(&path, to)?;
     run(&home, from, to, from == to).inspect_err(|error| {
         crate::logging::log(format!(
             "startup migration: explicit run from {from} to {to} failed: {error:#}"
         ));
     })?;
-    write_state(&state_path_for(&home), to).inspect_err(|error| {
+    if !write_stamp {
+        return Ok(());
+    }
+    write_state(&path, to).inspect_err(|error| {
         crate::logging::log(format!(
             "startup migration: writing the version stamp after the explicit run failed: {error:#}"
         ));

@@ -5,9 +5,9 @@ use std::io::Write as _;
 use std::os::unix::fs::{MetadataExt as _, OpenOptionsExt as _, PermissionsExt as _};
 use std::path::Path;
 
-use anyhow::{Context as _, Result, ensure};
+use crate::startup_migration::destination;
+use anyhow::Result;
 use brain_sync::durable::SyncDurably as _;
-use nix::unistd::{AccessFlags, access};
 
 const fn target_mode(executable: bool) -> u32 {
     if executable { 0o755 } else { 0o644 }
@@ -29,43 +29,7 @@ pub(in crate::startup_migration) fn verify_write(
     if already_installed(path, bytes, executable) {
         return Ok(());
     }
-    #[cfg(target_os = "macos")]
-    verify_rename(path)
-        .with_context(|| format!("cannot install managed file {}", path.display()))?;
-    verify_parent_for_write(path)
-}
-
-#[cfg(target_os = "macos")]
-fn verify_rename(path: &Path) -> Result<()> {
-    // Darwin's extended access checks (sys/unistd.h) include flags and ACLs.
-    // Rename removes the old target and the temporary sibling's directory entry.
-    const DELETE_OK: AccessFlags = AccessFlags::from_bits_retain(1 << 12);
-    const RMFILE_OK: AccessFlags = AccessFlags::from_bits_retain(1 << 14);
-
-    if path.try_exists()? {
-        access(path, DELETE_OK)?;
-    }
-    if let Some(parent) = path.parent()
-        && parent.try_exists()?
-    {
-        access(parent, RMFILE_OK)?;
-    }
-    Ok(())
-}
-
-/// Replacement creates a sibling and renames it. Check the nearest existing
-/// directory without creating anything, including when the parent is missing.
-pub(in crate::startup_migration) fn verify_parent_for_write(path: &Path) -> Result<()> {
-    for parent in path.ancestors().skip(1) {
-        match fs::symlink_metadata(parent) {
-            Ok(meta) => ensure!(meta.is_dir(), "invalid hook directory {}", parent.display()),
-            Err(error) if error.kind() == std::io::ErrorKind::NotFound => continue,
-            Err(error) => return Err(error.into()),
-        }
-        return access(parent, AccessFlags::W_OK | AccessFlags::X_OK)
-            .with_context(|| format!("cannot install managed file {}", path.display()));
-    }
-    anyhow::bail!("missing parent directory for {}", path.display())
+    destination::verify_replacement(path)
 }
 
 pub(in crate::startup_migration) fn atomic_write(

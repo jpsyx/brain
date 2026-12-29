@@ -3488,6 +3488,9 @@ conversation across all workspaces on this computer (schema `PRAGMA user_version
   TUI insertion validates decoded TUI, launch, and claim content in its own immediate
   transaction before writing. Claim storage validation checks all required columns,
   the `(frontend, native_id)` primary key, and the `claims_by_launch` index columns.
+  Registration and downgrade also check that every claim has a launch and
+  every launch has a TUI in the same snapshot. Those checks still work when
+  a damaged database lacks a foreign-key declaration.
   Every launch runs the bounded storage check even when its native ID is unknown.
   Immediately before spawn, a read transaction compares the published launch and
   original preparation identity with the exact claimed conversation; known IDs

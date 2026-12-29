@@ -3,6 +3,7 @@
 pub(crate) mod brain_skills;
 mod capture_directory;
 pub mod compat;
+mod destination;
 pub mod invocation;
 mod job_socket_cutover;
 mod lifecycle;

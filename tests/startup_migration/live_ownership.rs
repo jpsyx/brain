@@ -86,6 +86,18 @@ fn machine_on_the_last_release() -> Fixture {
     fixture
 }
 
+fn explicit_up(fixture: &Fixture) -> Output {
+    fixture.run(&[
+        "__migrate",
+        "--from-version",
+        LAST_WITHOUT_OWNERSHIP,
+        "--to-version",
+        env!("CARGO_PKG_VERSION"),
+        "--installer-refresh-protocol",
+        "1",
+    ])
+}
+
 fn machine_with_a_record() -> Fixture {
     let fixture = Fixture::new();
     succeeded(&fixture.run(&["workspace", "list"]));
@@ -293,4 +305,10 @@ mod writes {
     use super::*;
 
     include!("live_ownership/writes.rs");
+}
+
+mod reconciliation {
+    use super::*;
+
+    include!("live_ownership/reconciliation.rs");
 }

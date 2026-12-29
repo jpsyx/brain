@@ -47,7 +47,7 @@ pub fn witness_dir(home: &Path) -> PathBuf {
     home.join(".config/brain/ownership")
 }
 
-pub(super) fn witness_path(home: &Path, boot_id: &str) -> PathBuf {
+pub(crate) fn witness_path(home: &Path, boot_id: &str) -> PathBuf {
     witness_dir(home).join(format!("{boot_id}.json"))
 }
 

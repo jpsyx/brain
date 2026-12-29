@@ -8301,8 +8301,9 @@ An older Brain can reopen a conversation without consulting the ownership
 record. A downgrade first asks each identified leftover agent's own guard
 to stop it and clears only proven-stopped launches. A protected launch, a
 live or unproven TUI, or a lost or damaged record blocks the restore.
-Registration and downgrade share claim and foreign-key checks so an orphaned
-claim cannot disappear behind a join. There is no force option. A second
+SQLite only checks foreign keys the schema still declares. Registration
+and downgrade also look for missing parents directly, so a damaged schema
+cannot hide a launch or claim from recovery. There is no force option. A second
 writer could corrupt a conversation, and a computer restart proves that no
 process from the earlier boot survives.
 
@@ -8313,7 +8314,12 @@ interrupted creation or removal. Treating a positional array such as
 
 The witness lock spans the hook restore. Brain checks an existing lock
 before recovery and avoids creating a missing lock for a protected launch.
-The record is removed only after every hook has been restored. Marking the note unfinished before deleting
-the record makes an interrupted removal safe to retry. The note directory
+An immutable database could otherwise leave an unfinished note over a
+complete record. Brain checks the note replacement and every entry in both
+ownership trees before recovery. It also checks the mandatory installer
+stamp before any migration. Ordinary startup can repeat reconciliation if
+its stamp cannot be written. After restoring every hook, Brain marks the
+note unfinished before deleting the record so an interrupted removal can
+be retried. The note directory
 is removed last. An older agent left by a crash before the upgrade has no
 ownership evidence and is outside this guarantee.

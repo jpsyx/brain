@@ -29,6 +29,30 @@ pub(in crate::startup_migration) fn read_state(path: &Path) -> Result<Option<Ver
     }
 }
 
+/// Explicit handoffs require a durable stamp. Determine the actual change
+/// under the invocation lock, before a migration can alter workspace state.
+pub(super) fn explicit_write_needed(path: &Path, version: Version) -> Result<bool> {
+    use std::os::unix::fs::MetadataExt as _;
+
+    match std::fs::symlink_metadata(path) {
+        Ok(meta) => {
+            anyhow::ensure!(meta.is_file(), "invalid migration state {}", path.display());
+            let expected = format!("{version}\n");
+            if meta.mode() & 0o777 == 0o600
+                && super::super::session_grant::read_confined_regular_bytes(path, expected.len())
+                    .is_ok_and(|bytes| bytes == expected.as_bytes())
+            {
+                return Ok(false);
+            }
+        }
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+        Err(error) => return Err(error).context("inspect migration state"),
+    }
+    super::super::destination::verify_replacement(path)
+        .with_context(|| format!("cannot update migration state {}", path.display()))?;
+    Ok(true)
+}
+
 pub(in crate::startup_migration) fn write_state(path: &Path, version: Version) -> Result<()> {
     let parent = path.parent().unwrap_or_else(|| Path::new("."));
     std::fs::create_dir_all(parent)

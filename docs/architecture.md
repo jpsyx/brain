@@ -572,8 +572,10 @@ defers across older live TUIs or servers and the direct installer handoff
 refuses an incompatible process. The registry stays at schema 5, so the runner
 checks every ready root and managed hook before even the older lifecycle
 writers run. `prompt_free/transition/atomic.rs` compares target bytes and modes
-and checks write and search access to the nearest existing parent of each
-required replacement. This includes Claude and Codex settings on upgrade.
+for each script and the rendered Claude and Codex settings. Every ready
+workspace gets this check even when all four scripts already match.
+`destination.rs` checks write and search access to the nearest existing
+parent of each required replacement.
 On macOS it also checks whether the existing target can be removed and its
 directory allows the temporary sibling to be renamed. Matching bytes and
 mode skip those write checks, even for an immutable file.
@@ -588,9 +590,18 @@ exclusive invocation lock. Brain checks legacy process evidence and probes
 live locks through read-only descriptors. Inaccessible lock evidence blocks
 the transition. Brain verifies all target roots before recovery. A downgrade
 past 0.124.0 also checks the older OpenCode restore at this point.
-Brain validates ownership rows, claim storage and any existing witness lock
-before recovery. A missing lock is created only after recovery succeeds.
-The witness lock spans the final identity check and hook restore.
+Under the invocation lock, explicit handoffs check that the version stamp
+can be replaced before any migration runs. An exact private stamp needs no
+write. Ordinary startup still logs a failed stamp and repeats reconciliation
+on the next invocation.
+
+Brain takes an existing witness lock before reading the record. It validates
+claims and the full chain from each claim to its launch and TUI, even if the
+database lost a foreign-key declaration. Before recovery, `destination.rs`
+checks the witness replacement and removal of both ownership trees,
+including earlier boots and guard files. A missing lock is created only
+after recovery succeeds. Brain rechecks the destinations and record after
+acquiring it. The witness lock spans the final identity check and hook restore.
 Only the launch guard may signal a leftover agent. After recovery the original
 record must still be current and contain no TUI or launch. The migration
 restores the frozen 0.124.0 hooks, marks removal resumable, then removes the
@@ -3891,3 +3902,6 @@ pi and delegated receiver bridges accept the same grant version.
 - **Change log (2026-12-29, 0.125.1)** Migration 23 checks required
   replacements across roots, preserves uncertain ownership evidence and
   respects pending migrations on direct rollback. Epoch 5 still starts at 0.125.0.
+- **Change log (2026-12-29, 0.125.3)** Migration 23 checks actual ownership
+  relationships, ownership removal and mandatory stamp writes before rollback.
+  Reconciliation repairs missing settings and modes even with current scripts.
