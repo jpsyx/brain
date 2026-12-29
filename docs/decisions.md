@@ -8334,7 +8334,18 @@ The witness lock spans the hook restore. Brain checks an existing lock
 before recovery and avoids creating a missing lock for a protected launch.
 An immutable database could otherwise leave an unfinished note over a
 complete record. Brain checks the note replacement and every entry in both
-ownership trees before recovery. It also checks the mandatory installer
+ownership trees before recovery.
+
+The directory scan cannot see a stop request that recovery has yet to
+create. Brain therefore checks each request it would need before clearing
+the first launch. A guard checks file metadata without reading the empty
+file. Only the launches identified during this check may receive requests,
+and each still needs fresh proof at settlement. SQLite can silently open a
+read-only connection even when asked for write access. Brain checks that
+connection before asking a guard to stop. SQLite can also reuse an existing
+journal, so a second link to that file would expose another file to writes.
+
+Brain also checks the mandatory installer
 stamp before any migration. Ordinary startup can repeat reconciliation if
 its stamp cannot be written. After restoring every hook, Brain marks the
 note unfinished before deleting the record so an interrupted removal can

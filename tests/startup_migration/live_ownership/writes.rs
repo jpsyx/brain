@@ -343,3 +343,23 @@ fn a_read_only_witness_parent_blocks_ownership_removal_before_recovery() {
         })
     });
 }
+
+#[test]
+fn an_existing_journal_must_not_write_through_a_second_link() {
+    blocked_downgrade(|fixture| {
+        let outside = fixture.home.join("other-file");
+        fs::write(&outside, b"").unwrap();
+        let journal = record_files(fixture)[0].with_extension("db-journal");
+        fs::hard_link(&outside, &journal).unwrap();
+
+        let output = fixture.acknowledged_down(LAST_WITHOUT_OWNERSHIP);
+
+        assert_eq!(
+            fs::metadata(outside).unwrap().len(),
+            0,
+            "journal write escaped"
+        );
+        fs::remove_file(journal).unwrap();
+        output
+    });
+}

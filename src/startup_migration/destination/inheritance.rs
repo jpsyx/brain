@@ -17,6 +17,7 @@ pub(super) enum FileUse {
     Published,
     Database,
     WitnessAndLock,
+    GuardStop,
 }
 
 #[derive(Clone, Copy)]
@@ -71,6 +72,8 @@ pub(super) fn verify(parent: &Path, missing: usize, usage: FileUse) -> Result<bo
     let metadata = [Right::ReadAttributes, Right::ReadSecurity];
     require(&entries, file, metadata)?;
     match usage {
+        // The guard checks the entry's metadata without reading its contents.
+        FileUse::GuardStop => {}
         FileUse::Published => {
             require(&entries, file, [Right::Read])?;
         }

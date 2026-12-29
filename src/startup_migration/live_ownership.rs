@@ -6,14 +6,19 @@
 //! record was lost and nobody knows what it protected. Then it puts the exact
 //! 0.124.0 hooks back and deletes the record last.
 
+#[cfg(test)]
+mod tests;
+
 use std::path::Path;
 
 use anyhow::{Context as _, Result, bail, ensure};
 
 use super::prompt_free::transition;
 use super::{destination, live, session_grant};
+use crate::ownership::decision::{AgentLife, TuiLife};
 use crate::ownership::handle::Home;
 use crate::ownership::process::boot_id;
+use crate::ownership::recovery::{Reach, sweep_snapshot};
 use crate::ownership::schema::{self, Record, RecordError, RecordFile};
 
 /// The managed files 0.124.0 installs that differ from this release's.
@@ -153,15 +158,6 @@ fn verify_removal(computer: &Home) -> Result<()> {
 fn settle_leftovers(computer: &Home) -> Result<schema::Removal<'_>> {
     let held = schema::Removal::lock_existing(&computer.path, &computer.boot_id)?;
     let record = Record::open_read_only(&computer.path, &computer.boot_id)?;
-    if let Some(record) = &record {
-        let contents = record.validated_contents()?;
-        // Recovery can delete a launch or an idle TUI. SQLite must then be
-        // able to remove its new rollback journal before we restore any hooks.
-        if cfg!(target_os = "macos") && !contents.tuis.is_empty() {
-            destination::verify_replacement(&record.file.path.with_extension("db-journal"))
-                .context("cannot remove the ownership recovery journal")?;
-        }
-    }
     verify_removal(computer)?;
     let prepare = || -> Result<_> {
         let removal = schema::Removal::prepare(&computer.path, &computer.boot_id)?;
@@ -179,13 +175,52 @@ fn settle_leftovers(computer: &Home) -> Result<schema::Removal<'_>> {
         );
         return Ok(removal);
     };
+    recover(computer, &record)?;
     let file = record.file.clone();
     drop(record);
-    file.require_current()?;
+    // A refusal must not recreate a missing lock. If it was missing, check
+    // before creating it and again under the lock that spans the restore.
+    let removal = if let Some(removal) = held {
+        removal
+    } else {
+        require_empty(computer, &file)?;
+        prepare()?
+    };
+    require_empty(computer, &file)?;
+    Ok(removal)
+}
+
+fn recover(computer: &Home, record: &Record) -> Result<()> {
+    let contents = record.validated_contents()?;
+    if contents.tuis.is_empty() {
+        return Ok(());
+    }
+    destination::verify_recovery_journal(&record.file.path.with_extension("db-journal"))
+        .context("cannot use and remove the ownership recovery journal")?;
+    let judge = computer.judge();
+    let mut owners = Vec::with_capacity(contents.owners.len());
+    for owner in contents.owners {
+        let reach = if judge.tui(&owner.tui) == TuiLife::Gone
+            && judge.agent(&owner) == AgentLife::Running
+        {
+            if let Some(path) = judge.guards.missing_request(&owner.launch.launch_nonce)? {
+                destination::verify_guard_request(&path)
+                    .context("cannot create and remove an agent guard stop request")?;
+            }
+            Reach::StopIdentified
+        } else {
+            Reach::ClearStopped
+        };
+        owners.push((owner, reach));
+    }
+    let mut writable = record
+        .reopen_for_recovery(&computer.path, &computer.boot_id)?
+        .context("The ownership record is read-only. Restore write access and try again.")?;
 
     // The guard alone may signal an agent. Recovery waits for proof that
     // every member of the process group stopped.
-    let stuck = computer.clear_all()?;
+    sweep_snapshot(&mut writable, &judge, owners, &contents.tuis)?;
+    let stuck = computer.stuck()?;
     if !stuck.is_empty() {
         // run_step logs the error chain. Full release addresses belong only
         // in the operator's terminal.
@@ -200,16 +235,7 @@ fn settle_leftovers(computer: &Home) -> Result<schema::Removal<'_>> {
         }
         bail!("Run each command. If it cannot clear one, restart this computer and try again.");
     }
-    // A refusal must not recreate a missing lock. If it was missing, check
-    // before creating it and again under the lock that spans the restore.
-    let removal = if let Some(removal) = held {
-        removal
-    } else {
-        require_empty(computer, &file)?;
-        prepare()?
-    };
-    require_empty(computer, &file)?;
-    Ok(removal)
+    Ok(())
 }
 
 fn require_empty(computer: &Home, file: &RecordFile) -> Result<()> {

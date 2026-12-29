@@ -3363,7 +3363,10 @@ required hook destinations in every workspace before making replacements.
 Startup repairs executable permissions and missing Claude and Codex hook
 settings even when the scripts themselves are current. A downgrade checks
 that Brain can remove its ownership files and update the version stamp
-before asking leftover agents to stop. On macOS these checks include
+before asking leftover agents to stop. If it needs to clear ownership rows,
+Brain also checks that it can write to the database and use its journal.
+An empty read-only database can still be removed. On macOS the checks include
+whether a guard can see a new stop request and Brain can remove it, and
 whether Brain can reopen newly installed files and traverse new directories.
 Brain leaves permissions intact. A command that starts no agent can still
 run if the first ownership record cannot be created. Once access returns,

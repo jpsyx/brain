@@ -271,3 +271,9 @@ mod rename {
 
     include!("rename.rs");
 }
+
+mod recovery {
+    use super::*;
+
+    include!("recovery.rs");
+}

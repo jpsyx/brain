@@ -2958,6 +2958,10 @@ reopen each output. A file's inherited `delete` grant lets it be renamed
 when the parent denies `delete_child`, provided flags allow this and any
 original target can be removed. Brain uses the system `/bin/ls` and
 `/usr/bin/dsmemberutil` read-only for this check. Failure to inspect a required destination blocks that write.
+For an identified guard of an ended TUI, downgrade checks creation,
+metadata visibility and removal of a new `.stop` file before recovery.
+An existing valid request needs no creation permission. Only the guard
+signals its agent, after Brain rechecks the original launch and record.
 Files already at the target bytes and mode can stay immutable. The installer checks
 the required private version stamp before running migrations and skips
 an exact match. An ordinary command can still run if its stamp write fails. Downgrading past

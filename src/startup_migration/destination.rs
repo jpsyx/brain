@@ -4,6 +4,7 @@
 mod inheritance;
 
 use std::fs;
+use std::os::unix::fs::MetadataExt as _;
 use std::path::Path;
 
 use anyhow::{Context as _, Result, ensure};
@@ -16,11 +17,39 @@ const DELETE_OK: AccessFlags = AccessFlags::from_bits_retain(1 << 12);
 pub(super) fn verify_replacement(path: &Path) -> Result<()> {
     #[cfg(target_os = "macos")]
     {
-        verify_rename(path, inheritance::FileUse::Published)
+        verify_create_and_remove(path, inheritance::FileUse::Published)
             .with_context(|| format!("cannot install managed file {}", path.display()))
     }
     #[cfg(not(target_os = "macos"))]
     verify_parent_for_write(path)
+}
+
+/// Recovery creates an empty file exclusively and removes it after settlement.
+pub(super) fn verify_guard_request(path: &Path) -> Result<()> {
+    #[cfg(target_os = "macos")]
+    {
+        verify_create_and_remove(path, inheritance::FileUse::GuardStop)
+    }
+    #[cfg(not(target_os = "macos"))]
+    verify_parent_for_write(path)
+}
+
+pub(super) fn verify_recovery_journal(path: &Path) -> Result<()> {
+    // SQLite may reuse a journal before deleting it and creating the next one.
+    match fs::symlink_metadata(path) {
+        Ok(found) => {
+            ensure!(
+                found.is_file()
+                    && found.nlink() == 1
+                    && found.uid() == nix::unistd::geteuid().as_raw(),
+                "unsafe ownership recovery journal"
+            );
+            access(path, AccessFlags::R_OK | AccessFlags::W_OK)?;
+        }
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+        Err(error) => return Err(error.into()),
+    }
+    verify_replacement(path)
 }
 
 #[cfg(target_os = "macos")]
@@ -30,13 +59,13 @@ pub(super) fn verify_creation(note: &Path, lock: &Path, record: &Path) -> Result
     } else {
         inheritance::FileUse::WitnessAndLock
     };
-    verify_rename(note, usage)?;
+    verify_create_and_remove(note, usage)?;
     // The database and its rollback journal are siblings with the same ACL.
-    verify_rename(record, inheritance::FileUse::Database)
+    verify_create_and_remove(record, inheritance::FileUse::Database)
 }
 
 #[cfg(target_os = "macos")]
-fn verify_rename(path: &Path, usage: inheritance::FileUse) -> Result<()> {
+fn verify_create_and_remove(path: &Path, usage: inheritance::FileUse) -> Result<()> {
     use nix::sys::stat::{FileFlag, lstat};
 
     const ADD_FILE: AccessFlags = AccessFlags::from_bits_retain(1 << 10);

@@ -168,13 +168,29 @@ pub fn sweep(
     include: impl Fn(&Owner) -> bool,
 ) -> Result<Vec<(Owner, Settled)>, RecordError> {
     let contents = record.contents()?;
+    let owners = contents
+        .owners
+        .into_iter()
+        .filter(include)
+        .map(|owner| (owner, reach));
+    sweep_snapshot(record, judge, owners, &contents.tuis)
+}
+
+/// A downgrade can preflight different stop permissions for each owner.
+/// Settlement still checks current evidence and the original launch before I/O.
+pub(crate) fn sweep_snapshot(
+    record: &mut Record,
+    judge: &Judge<'_>,
+    owners: impl IntoIterator<Item = (Owner, Reach)>,
+    tuis: &[TuiRow],
+) -> Result<Vec<(Owner, Settled)>, RecordError> {
     let mut results = Vec::new();
-    for owner in contents.owners.into_iter().filter(include) {
+    for (owner, reach) in owners {
         record.file.require_current()?;
         let settled = judge.settle(&owner, reach, record)?;
         results.push((owner, settled));
     }
-    for tui in &contents.tuis {
+    for tui in tuis {
         record.file.require_current()?;
         if judge.tui(tui) == TuiLife::Gone {
             record.remove_idle_tui(tui.tui_id)?;

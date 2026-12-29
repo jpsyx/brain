@@ -5,7 +5,7 @@ use std::os::unix::fs::{MetadataExt as _, OpenOptionsExt as _, PermissionsExt as
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
-use rusqlite::{Connection, OpenFlags, OptionalExtension as _};
+use rusqlite::{Connection, DatabaseName, OpenFlags, OptionalExtension as _};
 
 use super::error::RecordError;
 use super::fs::{
@@ -149,6 +149,25 @@ impl Record {
         let record = Self::open_with(&path, OpenFlags::SQLITE_OPEN_READ_WRITE, identity)?;
         record.prepare_to_write()?;
         Ok(record)
+    }
+
+    /// A downgrade may only recover the record it inspected. Return `None`
+    /// if SQLite silently fell back to read-only despite SQLITE_OPEN_READ_WRITE.
+    pub(crate) fn reopen_for_recovery(
+        &self,
+        home: &Path,
+        boot_id: &str,
+    ) -> Result<Option<Self>, RecordError> {
+        self.file.require_current()?;
+        let Witness::Names(identity) = witness::read(home, boot_id)? else {
+            return Err(RecordError::Lost);
+        };
+        if identity != self.file.identity {
+            return Err(RecordError::Lost);
+        }
+        let writable = Self::open_known(home, boot_id, &identity)?;
+        self.file.require_current()?;
+        Ok((!writable.conn.is_readonly(DatabaseName::Main)?).then_some(writable))
     }
 
     /// The note says "unfinished" until the record is complete, so whoever comes

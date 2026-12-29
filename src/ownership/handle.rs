@@ -70,7 +70,7 @@ impl Home {
         Guards::new(&self.path, &self.boot_id)
     }
 
-    pub(super) fn judge(&self) -> Judge<'_> {
+    pub(crate) fn judge(&self) -> Judge<'_> {
         Judge {
             home: &self.path,
             probe: &*self.probe,

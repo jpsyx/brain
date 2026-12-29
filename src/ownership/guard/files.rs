@@ -62,12 +62,26 @@ impl Guards {
         }
     }
 
-    /// Ask the guard to stop its agent. It does so only once its TUI is gone.
-    pub fn request_stop(&self, nonce: &str) -> io::Result<()> {
+    fn checked_stop(&self, nonce: &str) -> io::Result<PathBuf> {
         check_nonce(nonce)?;
         verify_parent_directory(&self.directory)?;
         verify_directory(&self.directory)?;
-        let path = self.stop(nonce);
+        Ok(self.stop(nonce))
+    }
+
+    /// The path recovery would create, unless a valid request already exists.
+    pub(crate) fn missing_request(&self, nonce: &str) -> io::Result<Option<PathBuf>> {
+        let path = self.checked_stop(nonce)?;
+        match verify_regular_file(&path) {
+            Ok(()) => Ok(None),
+            Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(Some(path)),
+            Err(error) => Err(error),
+        }
+    }
+
+    /// Ask the guard to stop its agent. It does so only once its TUI is gone.
+    pub fn request_stop(&self, nonce: &str) -> io::Result<()> {
+        let path = self.checked_stop(nonce)?;
         match private(&path) {
             Ok(_) => Ok(()),
             Err(error) if error.kind() == io::ErrorKind::AlreadyExists => {
