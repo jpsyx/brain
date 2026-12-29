@@ -87,6 +87,34 @@ fn is_recorded(home: &tempfile::TempDir) -> bool {
     record.launch("old").unwrap().is_some()
 }
 
+fn assert_release_skips_agent_probe(lock_held: fn(&std::path::Path, &str) -> Option<bool>) {
+    let home = tempfile::tempdir().unwrap();
+    let facts = Facts::new(&[GroupEvidence::Empty]);
+    let mut computer = left_behind(&home, Some(SAME_SECOND), &facts);
+    computer.lock_held = lock_held;
+
+    assert_eq!(
+        release(&computer),
+        Released::InUse {
+            workspace: "brain".to_owned(),
+            title: "old tab".to_owned(),
+        }
+    );
+    assert_eq!(facts.asked.load(Ordering::SeqCst), 0);
+    assert!(is_recorded(&home));
+    assert!(!computer.guards().stop("old").exists());
+}
+
+#[test]
+fn release_does_not_probe_an_agent_whose_tui_is_live() {
+    assert_release_skips_agent_probe(|_, _| Some(true));
+}
+
+#[test]
+fn release_does_not_probe_an_agent_whose_tui_is_unproven() {
+    assert_release_skips_agent_probe(|_, _| None);
+}
+
 #[test]
 fn a_process_from_the_same_second_is_neither_stopped_nor_taken_for_a_stopped_agent() {
     for started in [Some(SAME_SECOND), None] {

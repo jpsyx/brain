@@ -8115,7 +8115,14 @@ without an override:
   different start time.
 - **Read-only inspection first and re-checked settlement.** `Home::release`
   opens the record read-only so live, protected, absent, or user-declined
-  targets never create or modify the database. When the first look was
+  targets never create or modify the database. Live or unproven TUIs are
+  refused before inspecting their agents, because their agents remain those
+  TUIs' responsibility. When the first look was
   `ReleaseDecision::Clear`, settlement uses `Reach::ClearStopped` so an agent
   can never be stopped without confirmation, and `Judge::settle` re-reads
   process evidence before deleting the row at its exact `revision`.
+- **Selections keep the complete owner identity.** `Home::stuck` constructs
+  each selection target from the recorded native ID or full launch nonce.
+  Display addresses still abbreviate an unnamed launch to eight nonce
+  characters, but a shared display prefix cannot make a selected launch
+  ambiguous, and a native ID beginning with `launch:` stays a native ID.

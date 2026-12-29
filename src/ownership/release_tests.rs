@@ -1,4 +1,4 @@
-use super::model::{AgentProcess, SessionRole};
+use super::model::{AgentProcess, NativeConversation, SessionRole};
 use super::release::{Reason, Released, Target};
 use super::schema::{Record, record_path};
 use super::test_support::{Agent, BOOT, Guarded, computer, ended, identity, ownership, run};
@@ -128,6 +128,65 @@ fn ambiguous_launch_prefix_refuses_to_guess() {
     assert_eq!(
         record.contents().unwrap().owners[0].launch.launch_nonce,
         "01234567bb"
+    );
+}
+
+#[test]
+fn stuck_launches_keep_exact_targets_when_display_prefixes_collide() {
+    let home = tempfile::tempdir().unwrap();
+    let dead = ended(home.path(), "brain");
+    for nonce in ["01234567aa", "01234567bb"] {
+        let mut launch = identity(nonce, "", SessionRole::Skill);
+        launch.native_id = None;
+        dead.claim(launch).unwrap().mark_spawning().unwrap();
+    }
+    let host = computer(home.path());
+    let stuck = host.stuck().unwrap();
+    assert_eq!(stuck.len(), 2);
+    for (session, nonce) in stuck.iter().zip(["01234567aa", "01234567bb"]) {
+        assert_eq!(
+            session.target,
+            Target::Launch {
+                frontend: AgentKind::Codex,
+                nonce: nonce.to_owned(),
+            }
+        );
+        assert_eq!(session.address, "codex launch:01234567");
+        assert_eq!(
+            host.release(&session.target, &mut |_| panic!("no process was recorded"))
+                .unwrap(),
+            Released::NeedsRestart
+        );
+    }
+}
+
+#[test]
+fn stuck_native_ids_are_not_reparsed_as_launch_addresses() {
+    let home = tempfile::tempdir().unwrap();
+    let dead = ended(home.path(), "brain");
+    dead.claim(identity(
+        "one",
+        "launch:01234567-native",
+        SessionRole::Skill,
+    ))
+    .unwrap()
+    .mark_spawning()
+    .unwrap();
+    let host = computer(home.path());
+    let stuck = host.stuck().unwrap();
+    assert_eq!(stuck.len(), 1);
+    assert_eq!(
+        stuck[0].target,
+        Target::Session(NativeConversation {
+            frontend: AgentKind::Codex,
+            native_id: "launch:01234567-native".to_owned(),
+        })
+    );
+    assert_eq!(stuck[0].address, "codex launch:01234567-native");
+    assert_eq!(
+        host.release(&stuck[0].target, &mut |_| panic!("no process was recorded"))
+            .unwrap(),
+        Released::NeedsRestart
     );
 }
 

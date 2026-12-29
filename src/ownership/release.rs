@@ -208,9 +208,19 @@ impl Home {
             }
             let reason = Reason::of(judge.agent(&owner))?;
             let address = address(&owner);
-            let (_, id) = address.split_once(' ')?;
+            let frontend = owner.launch.frontend;
+            let target = match owner.launch.native_id {
+                Some(native_id) => Target::Session(NativeConversation {
+                    frontend,
+                    native_id,
+                }),
+                None => Target::Launch {
+                    frontend,
+                    nonce: owner.launch.launch_nonce,
+                },
+            };
             Some(StuckSession {
-                target: Target::parse(owner.launch.frontend, id),
+                target,
                 workspace: owner.tui.workspace_name,
                 address,
                 reason,
@@ -236,7 +246,11 @@ impl Home {
         };
         drop(record);
         let judge = self.judge();
-        let reach = match release_decision(judge.tui(&owner.tui), judge.agent(&owner)) {
+        let tui = judge.tui(&owner.tui);
+        if tui != TuiLife::Gone {
+            return Ok(in_use(owner));
+        }
+        let reach = match release_decision(tui, judge.agent(&owner)) {
             ReleaseDecision::RefuseLive => return Ok(in_use(owner)),
             ReleaseDecision::RefuseProtected(why) => return Ok(protected(why, &judge, &owner)),
             ReleaseDecision::AskToStop if !confirm(&owner) => return Ok(Released::Declined),
