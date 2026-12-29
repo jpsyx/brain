@@ -2951,8 +2951,11 @@ before replacing a file. Local edits to the scripts block replacement.
 Both ordinary and installer upgrades reconcile each script's mode and
 the rendered `.claude/settings.json` and `.codex/hooks.json` independently.
 On macOS, flags and access controls that prevent a required rename or
-ownership cleanup block the transition before recovery. Files already
-at the target bytes and mode can stay immutable. The installer checks
+ownership cleanup block the transition before recovery. This includes
+rules inherited by a new temporary file or a missing directory. Brain
+uses the system `/bin/ls` and `/usr/bin/dsmemberutil` read-only for this
+check. Failure to inspect a required destination blocks that write.
+Files already at the target bytes and mode can stay immutable. The installer checks
 the required private version stamp before running migrations and skips
 an exact match. An ordinary command can still run if its stamp write fails. Downgrading past
 0.125.0 restores the exact 0.124.0 bytes from

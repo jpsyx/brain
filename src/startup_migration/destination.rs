@@ -1,5 +1,8 @@
 //! Filesystem checks shared by mandatory migration writes.
 
+#[cfg(target_os = "macos")]
+mod inheritance;
+
 use std::fs;
 use std::path::Path;
 
@@ -12,8 +15,11 @@ const DELETE_OK: AccessFlags = AccessFlags::from_bits_retain(1 << 12);
 
 pub(super) fn verify_replacement(path: &Path) -> Result<()> {
     #[cfg(target_os = "macos")]
-    verify_rename(path)
-        .with_context(|| format!("cannot install managed file {}", path.display()))?;
+    {
+        verify_rename(path)
+            .with_context(|| format!("cannot install managed file {}", path.display()))
+    }
+    #[cfg(not(target_os = "macos"))]
     verify_parent_for_write(path)
 }
 
@@ -21,21 +27,28 @@ pub(super) fn verify_replacement(path: &Path) -> Result<()> {
 fn verify_rename(path: &Path) -> Result<()> {
     // Rename removes the old target and the temporary sibling's directory entry.
     const RMFILE_OK: AccessFlags = AccessFlags::from_bits_retain(1 << 14);
+    const ADD_DIRECTORY: AccessFlags = AccessFlags::from_bits_retain(1 << 13);
 
     if path.try_exists()? {
         access(path, DELETE_OK)?;
     }
-    if let Some(parent) = path.parent()
-        && parent.try_exists()?
-    {
+    let parent = writable_parent(path)?;
+    let missing = path.strip_prefix(parent)?.components().skip(1).count();
+    if missing == 0 {
         access(parent, RMFILE_OK)?;
+    } else {
+        access(parent, ADD_DIRECTORY)?;
     }
-    Ok(())
+    inheritance::verify(parent, missing)
 }
 
 /// Replacement creates a sibling and renames it. Check the nearest existing
 /// directory without creating anything, including when the parent is missing.
 pub(super) fn verify_parent_for_write(path: &Path) -> Result<()> {
+    writable_parent(path).map(|_| ())
+}
+
+fn writable_parent(path: &Path) -> Result<&Path> {
     for parent in path.ancestors().skip(1) {
         match fs::symlink_metadata(parent) {
             Ok(meta) => ensure!(
@@ -46,8 +59,9 @@ pub(super) fn verify_parent_for_write(path: &Path) -> Result<()> {
             Err(error) if error.kind() == std::io::ErrorKind::NotFound => continue,
             Err(error) => return Err(error.into()),
         }
-        return access(parent, AccessFlags::W_OK | AccessFlags::X_OK)
-            .with_context(|| format!("cannot install managed file {}", path.display()));
+        access(parent, AccessFlags::W_OK | AccessFlags::X_OK)
+            .with_context(|| format!("cannot install managed file {}", path.display()))?;
+        return Ok(parent);
     }
     anyhow::bail!("missing parent directory for {}", path.display())
 }

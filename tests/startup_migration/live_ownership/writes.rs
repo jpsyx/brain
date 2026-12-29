@@ -228,6 +228,12 @@ mod macos {
         assert!(hooks_match(&fixture, "scripts"));
     }
 
+    mod inheritance {
+        use super::*;
+
+        include!("inheritance.rs");
+    }
+
     mod removal {
         use super::*;
 

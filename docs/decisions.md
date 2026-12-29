@@ -8293,9 +8293,14 @@ overwrite an edit before the ownership step could refuse it.
 
 On macOS a writable directory can contain an immutable hook, and an
 append-only directory can accept a temporary file but block its rename.
-Checking both removal permissions before record creation or recovery
-keeps a later workspace from leaving earlier ones on different hooks.
-An exact match requires no rename.
+A new file can also inherit a delete denial that applies to neither
+the existing file nor its parent. Even a test file could become impossible
+to remove. Brain reads the ACL without creating a file or editing
+permissions. It checks each required replacement and any SQLite journal
+that ownership creation or recovery can generate. That keeps a later
+workspace from leaving earlier ones on different hooks, and allows a
+failed first record creation to be retried. An exact match requires no
+rename.
 
 An older Brain can reopen a conversation without consulting the ownership
 record. A downgrade first asks each identified leftover agent's own guard

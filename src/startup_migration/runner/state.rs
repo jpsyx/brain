@@ -54,6 +54,10 @@ pub(super) fn explicit_write_needed(path: &Path, version: Version) -> Result<boo
 }
 
 pub(in crate::startup_migration) fn write_state(path: &Path, version: Version) -> Result<()> {
+    // Ordinary startup tolerates a failed stamp, but must not strand a
+    // temporary file whose inherited ACL would forbid cleanup.
+    #[cfg(target_os = "macos")]
+    super::super::destination::verify_replacement(path)?;
     let parent = path.parent().unwrap_or_else(|| Path::new("."));
     std::fs::create_dir_all(parent)
         .with_context(|| format!("create migration state directory {}", parent.display()))?;

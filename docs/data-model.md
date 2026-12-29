@@ -3569,7 +3569,10 @@ The epoch fences live processes even when the registry is already at schema 5.
 A deferred upgrade records 5 as the minimum settler epoch. Saved tabs,
 titles, order, receiver jobs, and answers stay in the workspace database in
 both directions. Reversing the migration removes only the separate machine
-ownership state after the old hooks have been restored.
+ownership state after the old hooks have been restored. On macOS, when
+an inherited permission would prevent removing the first witness's temporary
+file or database journal, startup leaves both ownership directories absent
+so a later command can retry.
 
 ### Launch ownership grant and binding receipts
 

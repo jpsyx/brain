@@ -576,11 +576,17 @@ for each script and the rendered Claude and Codex settings. Every ready
 workspace gets this check even when all four scripts already match.
 `destination.rs` checks write and search access to the nearest existing
 parent of each required replacement.
-On macOS it also checks whether the existing target can be removed and its
-directory allows the temporary sibling to be renamed. Matching bytes and
-mode skip those write checks, even for an immutable file.
+On macOS it checks removal of the existing target and the temporary
+sibling. `destination/inheritance.rs` reads the nearest existing directory's
+ACL with the system `/bin/ls` and checks relevant user and group entries
+with `/usr/bin/dsmemberutil`. It follows inheritance through each missing
+directory, including limits that stop a rule after one generation. It creates
+no probe file. Matching bytes and mode skip these write checks, even for
+an immutable file.
 The ownership step tries to create a private record only when it can prove
-both ownership directories are absent. It installs the current hooks and runs
+both ownership directories are absent. On macOS the first witness and
+SQLite journal must support removal before either directory is created.
+It installs the current hooks and runs
 again on later starts. A TUI still opens and validates this boot's exact
 record before acquiring a server lease. A command that launches no agent
 can continue after a record failure.
@@ -599,7 +605,8 @@ Brain takes an existing witness lock before reading the record. It validates
 claims and the full chain from each claim to its launch and TUI, even if the
 database lost a foreign-key declaration. Before recovery, `destination.rs`
 checks the witness replacement and removal of both ownership trees,
-including earlier boots and guard files. A missing lock is created only
+including earlier boots and guard files. On macOS a nonempty TUI table
+also requires a removable rollback journal for recovery. A missing lock is created only
 after recovery succeeds. Brain rechecks the destinations and record after
 acquiring it. The witness lock spans the final identity check and hook restore.
 Only the launch guard may signal a leftover agent. After recovery the original
@@ -3905,3 +3912,6 @@ pi and delegated receiver bridges accept the same grant version.
 - **Change log (2026-12-29, 0.125.3)** Migration 23 checks actual ownership
   relationships, ownership removal and mandatory stamp writes before rollback.
   Reconciliation repairs missing settings and modes even with current scripts.
+- **Change log (2026-12-29, 0.125.4)** Migration 23 checks inherited macOS
+  ACLs for temporary files, missing directories and ownership journals.
+  Ordinary stamp and initial ownership failures remain retryable.

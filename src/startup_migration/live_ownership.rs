@@ -63,7 +63,16 @@ pub(super) fn up(home: &Path) -> Result<()> {
 }
 
 fn create_record(home: &Path) -> Result<()> {
-    Record::open(home, &boot_id()?)?;
+    let boot = boot_id()?;
+    #[cfg(target_os = "macos")]
+    {
+        // A failed first write must leave creation retryable on the next start.
+        destination::verify_replacement(&schema::witness_path(home, &boot))?;
+        destination::verify_replacement(
+            &schema::record_path(home, &boot).with_extension("db-journal"),
+        )?;
+    }
+    Record::open(home, &boot)?;
     Ok(())
 }
 
@@ -138,7 +147,13 @@ fn settle_leftovers(computer: &Home) -> Result<schema::Removal<'_>> {
     let held = schema::Removal::lock_existing(&computer.path, &computer.boot_id)?;
     let record = Record::open_read_only(&computer.path, &computer.boot_id)?;
     if let Some(record) = &record {
-        record.validated_contents()?;
+        let contents = record.validated_contents()?;
+        // Recovery can delete a launch or an idle TUI. SQLite must then be
+        // able to remove its new rollback journal before we restore any hooks.
+        if cfg!(target_os = "macos") && !contents.tuis.is_empty() {
+            destination::verify_replacement(&record.file.path.with_extension("db-journal"))
+                .context("cannot remove the ownership recovery journal")?;
+        }
     }
     verify_removal(computer)?;
     let prepare = || -> Result<_> {

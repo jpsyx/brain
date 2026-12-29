@@ -3363,7 +3363,9 @@ required hook destinations in every workspace before making replacements.
 Startup repairs executable permissions and missing Claude and Codex hook
 settings even when the scripts themselves are current. A downgrade checks
 that Brain can remove its ownership files and update the version stamp
-before asking leftover agents to stop.
+before asking leftover agents to stop. On macOS these checks include
+permissions inherited by new directories and temporary files. Brain
+leaves those permissions intact.
 If Brain cannot prove a leftover agent stopped, it keeps the current hooks and tells you which
 conversation is protected. A lost or damaged record requires a computer
 restart before downgrading.
