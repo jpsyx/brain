@@ -25,6 +25,13 @@ use crate::{
 
 /// Transport implementation owned by a live agent panel.
 pub trait AgentTransport: Send {
+    /// Check reuse before entering a new spawn attempt. Stateful transports
+    /// must refuse while a previous group may still be running, without
+    /// stopping it. A confirmed drained group may be reaped here.
+    fn prepare_spawn(&mut self) -> Result<(), AgentError> {
+        Ok(())
+    }
+
     /// Start a child from a complete frontend launch spec. On error, retain
     /// any partially started group so `shutdown` can still confirm its exit.
     fn spawn(&mut self, spec: &LaunchSpec) -> Result<(), AgentError>;

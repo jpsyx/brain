@@ -1037,13 +1037,22 @@ its claim. Existing controllers without ownership retain their neutral launch
 path; production TUI attachment is a later M3 task.
 
 Owned controllers reject a second spawn while their current lease is held.
-A transport spawn error can follow a partial spawn, so the controller asks
+Before a new spawn attempt, `AgentTransport::prepare_spawn` checks transport
+reuse. PTY refusal preserves the existing child, bundle, and owner lock even
+without machine ownership; a drained PTY remains reusable.
+A transport spawn error can follow a partial spawn, so an owned controller asks
 `shutdown` for whole-group exit proof before releasing anything. Failed shutdown
 retains the lease, private bundle, and owner lock; bundle or transient record
-cleanup failures also remain retryable. Normal shutdown marks `Stopping`,
-confirms group exit and bundle cleanup, then releases the lease or reserves Main
-for this TUI. Lost/damaged records block new claims but do not hold an already
+cleanup failures also remain retryable. A failed launch keeps its release
+disposition through these retries, so it never becomes a reserved Main.
+Normal shutdown marks `Stopping`, confirms group exit and bundle cleanup, then
+releases the lease or reserves a successfully launched Main for this TUI.
+Lost/damaged records block new claims but do not hold an already
 stopped controller open. Reusing a stopped controller resets its shutdown latch.
+Without an ownership lease, spawn errors retain the existing frontend rollback
+and private-bundle cleanup path, leaving transport shutdown to the caller.
+Receiver callers therefore retain the first failed shutdown in their durable
+cleanup state instead of consuming a second shutdown in the same tick.
 
 `PtyPane` implements `AgentTransport`. The main panel stores an
 `Option<AgentController>` because its controller may be unavailable; every live

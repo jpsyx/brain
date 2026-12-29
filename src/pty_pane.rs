@@ -553,7 +553,7 @@ impl PtyPane {
 }
 
 impl AgentTransport for PtyPane {
-    fn spawn(&mut self, spec: &LaunchSpec) -> Result<(), AgentError> {
+    fn prepare_spawn(&mut self) -> Result<(), AgentError> {
         if self.is_alive() {
             return Err(AgentError::Transport(
                 "cannot replace a running PTY child".to_owned(),
@@ -570,6 +570,11 @@ impl AgentTransport for PtyPane {
             }
             self.reap_and_mark_drained();
         }
+        Ok(())
+    }
+
+    fn spawn(&mut self, spec: &LaunchSpec) -> Result<(), AgentError> {
+        self.prepare_spawn()?;
         self.start_shell_command(
             spec.guard.as_ref(),
             &spec.command,

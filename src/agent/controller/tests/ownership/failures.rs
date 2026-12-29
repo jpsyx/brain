@@ -51,6 +51,15 @@ impl AgentTransport for PartialSpawnTransport {
 
 #[test]
 fn a_partial_spawn_with_unconfirmed_exit_retains_its_claim_and_retries_cleanup() {
+    partial_spawn_retries(SessionRole::Additional);
+}
+
+#[test]
+fn a_failed_main_partial_spawn_is_released_only_after_group_exit() {
+    partial_spawn_retries(SessionRole::Main);
+}
+
+fn partial_spawn_retries(role: SessionRole) {
     for report_pid in [true, false] {
         let home = tempfile::tempdir().unwrap();
         let mine = owner(&home, "brain");
@@ -63,7 +72,7 @@ fn a_partial_spawn_with_unconfirmed_exit_retains_its_claim_and_retries_cleanup()
             report_pid,
         });
         let (mut controller, result) =
-            start(&mine, transport, SessionRole::Additional, resume("a"));
+            start(&mine, transport, role, resume("a"));
         assert!(result.is_err());
         assert!(
             controller.has_pending_cleanup(),
@@ -107,12 +116,21 @@ fn a_partial_spawn_with_unconfirmed_exit_retains_its_claim_and_retries_cleanup()
 
 #[test]
 fn a_failed_spawn_retains_bundle_cleanup_until_the_retry_succeeds() {
+    failed_spawn_cleanup_retries(SessionRole::Additional);
+}
+
+#[test]
+fn a_failed_main_bundle_cleanup_retry_releases_instead_of_reserving() {
+    failed_spawn_cleanup_retries(SessionRole::Main);
+}
+
+fn failed_spawn_cleanup_retries(role: SessionRole) {
     let home = tempfile::tempdir().unwrap();
     let (controller, _, workspace, actor) = controller();
     let mut controller = controller.with_ownership(Some(owner(&home, "brain")));
     controller.transport = child_transport(true);
     let request =
-        request(workspace, actor, resume("a")).with_session_role(SessionRole::Additional, "A");
+        request(workspace, actor, resume("a")).with_session_role(role, "A");
     let prepared = controller.prepare_launch(&request).unwrap();
     let lifecycle = prepared
         .spec

@@ -525,15 +525,25 @@ recorded after spawning is the guard's, which leads the whole agent group.
 The ordinary TUI attaches ownership in a later M3 task; controllers without it
 continue to use the existing launch path.
 
-Spawn errors do not prove that no process started. The controller retains
+Transport reuse is checked before the controller enters the spawn window.
+A PTY that still owns a live child or descendants refuses at this boundary,
+preserving its current bundle and group even when machine ownership is off.
+A drained transport remains reusable. Errors during the new spawn attempt do
+not prove that no process started. With an ownership lease, the controller retains
 uncertain children, ownership leases, and launch bundles until shutdown confirms
 group exit, and retries bundle or transient record cleanup. A live owned lease
 also prevents a second spawn from replacing its controller. PTY observer setup
 failures retain the unreaped leader and group identity, close terminal handles
 that have no reader, and retry observation before shutdown signals the group.
 An observer error after proven group drain and a reap attempt never leaves a
-signal target behind. Main is reserved only after confirmed shutdown; other
-roles release their claims.
+signal target behind. A successfully launched Main is reserved only after
+confirmed shutdown. Failed Main attempts retain a release disposition through
+deferred bundle cleanup and transient record-release failures, releasing only
+after group-exit proof; other roles also release their claims.
+Without ownership, a transport spawn error keeps the existing frontend rollback
+and private-bundle cleanup behavior and leaves shutdown to its caller. Ordinary
+and recovery receiver callers retain the exact registration and durable run when
+that shutdown fails, then terminalize after a later confirmed shutdown.
 
 Trusted `HookMetadata` lives on `LaunchRequest` and is merged into the explicit
 child environment by each functional adapter. The separate hook slot retained

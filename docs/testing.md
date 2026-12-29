@@ -1648,7 +1648,19 @@ Task 6 adds focused controller ownership tests under
 competing workspaces, unused preparation, Main reservation/reopen, missing roles,
 all three frontends' known-ID rules, uncertain/partial spawn custody, duplicate
 spawn refusal, bundle cleanup retry, transient record release retry, lost-record
-shutdown, and controller reuse. They use temporary homes and fixture children.
+shutdown, and controller reuse. Failed Main regressions cover deferred bundle
+cleanup, busy record release, and partial spawns with unconfirmed group exit;
+successful Main reservation remains covered separately. They use temporary
+homes and fixture children. `agent::controller::tests::replacement` exercises
+the normal unowned controller launch path with a real PTY, preserving the
+existing child, private bundle, and exclusive owner lock on reuse refusal.
+It also covers surviving descendants and reuse after a drained group.
+`preparation::binding_tests::ownership` verifies failed Main cleanup after a
+post-spawn executable recheck rejects the launch and shutdown must be retried.
+The existing `tui::app_brain::tests::receiver_retention::d64_ownership` cases
+also guard the neutral unowned path: ordinary and recovery spawn failures keep
+their exact registrations and durable cleanup after the caller's first failed
+shutdown, then terminalize once a later retry succeeds on both email and SMS.
 `pty_pane::observer_failure_tests` injects observer-attach failure around a real
 PTY child, verifies unreaped group custody and shutdown retry, and proves that a
 reap error after group drain retains no signal target. The focused agent, PTY,

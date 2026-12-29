@@ -29,6 +29,15 @@ impl AgentTransport for BusyRecordSpawn {
 
 #[test]
 fn a_failed_spawns_busy_release_remains_pending_until_shutdown_retries_it() {
+    failed_spawn_release_retries(SessionRole::Additional);
+}
+
+#[test]
+fn a_failed_main_record_release_retry_releases_instead_of_reserving() {
+    failed_spawn_release_retries(SessionRole::Main);
+}
+
+fn failed_spawn_release_retries(role: SessionRole) {
     let home = tempfile::tempdir().unwrap();
     let mine = owner(&home, "brain");
     let lock = Arc::new(Mutex::new(None));
@@ -36,7 +45,7 @@ fn a_failed_spawns_busy_release_remains_pending_until_shutdown_retries_it() {
         path: mine.record_file().path.clone(),
         lock: Arc::clone(&lock),
     });
-    let (mut controller, result) = start(&mine, transport, SessionRole::Additional, resume("a"));
+    let (mut controller, result) = start(&mine, transport, role, resume("a"));
     assert!(result.is_err());
     assert!(
         controller.has_pending_cleanup(),

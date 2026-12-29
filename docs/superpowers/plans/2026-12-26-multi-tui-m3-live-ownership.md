@@ -5181,15 +5181,23 @@ help-me-pick: implement L3 (hours=2 cause=known material=familiar stakes=high ve
 **Provides:** `AgentController::with_ownership(Option<Ownership>)`, `LaunchRequest::with_session_role(SessionRole, impl Into<String>)`, `FrontendRegistration::accepts_session_id()`, `AgentError::{ConversationOpen,ConversationProtected,OwnershipUnavailable}`. A controller without an `Ownership` behaves as today, which is what most unit tests use.
 
 **Task 6 implementation checkpoint (December 29).** Stage 1 uses version
-0.124.17, superseding this task's sample 0.124.9. The controller claims and
+0.124.18, superseding this task's sample 0.124.9. The controller claims and
 passes guard custody without activating ordinary TUI ownership yet. The spawn
 barrier is split into `controller/preparation/spawn.rs`, and ownership shutdown
-lives with claim helpers in `controller/ownership.rs`. A spawn error is treated
-as possibly partial: group exit must be confirmed, and bundle/record release
+lives with claim helpers in `controller/ownership.rs`. An owned spawn error is
+treated as possibly partial: group exit must be confirmed, and bundle/record release
 failures retain retry custody. Active leases block replacement launches, and
 reused controllers reset their shutdown latch. PTY observer failures are also
 covered: pre-reap errors retain the unreaped child/PGID and retry attachment;
 errors after group-empty proof and a reap attempt retain no signal target.
+The Task 6 spec repair separates transport reuse refusal from a partial new
+spawn: PTY readiness refusal preserves the previous child and bundle without
+ownership, while drained PTYs still reuse. Failed launches retain a release
+disposition through bundle and record cleanup retries, so failed Main attempts
+never become reserved; successfully launched Main reservation is unchanged.
+Unowned spawn errors preserve the existing rollback path and leave transport
+shutdown to the caller. The D64 ordinary/recovery receiver regressions pass for
+both email and SMS without changing receiver cleanup policy.
 These safety corrections supersede the sample's unconditional give-back on
 spawn error. The Task 5 receipt checkpoint remains for Tasks 8 and 10.
 

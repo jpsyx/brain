@@ -1,5 +1,7 @@
 include!("test_support.rs");
 
+mod replacement;
+
 #[test]
 fn configured_claude_controller_rejects_a_version_that_is_too_old() {
     let temporary = tempfile::tempdir().expect("temporary Claude command");

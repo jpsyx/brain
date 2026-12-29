@@ -12,7 +12,7 @@ use crate::startup_migration::live::live_dir;
 pub struct LaunchLease {
     ownership: Ownership,
     nonce: String,
-    role: SessionRole,
+    reserve_on_exit: bool,
     may_have_started: bool,
 }
 
@@ -21,7 +21,7 @@ impl LaunchLease {
         Self {
             ownership,
             nonce,
-            role,
+            reserve_on_exit: matches!(role, SessionRole::Main),
             may_have_started: false,
         }
     }
@@ -44,8 +44,14 @@ impl LaunchLease {
         Ok(guard)
     }
 
-    /// The transport refused to start it, so no agent exists.
+    /// Remember launch failure without releasing a possibly live group.
+    pub(crate) const fn mark_failed(&mut self) {
+        self.reserve_on_exit = false;
+    }
+
+    /// The launch failed and no process group remains.
     pub fn spawn_failed(&mut self) -> Result<(), RecordError> {
+        self.mark_failed();
         self.release()
     }
 
@@ -72,9 +78,9 @@ impl LaunchLease {
     }
 
     /// The controller confirmed that the whole process group exited. A closed
-    /// Main keeps its conversation for this TUI.
+    /// successfully launched Main keeps its conversation for this TUI.
     pub fn confirm_exit(&mut self) -> Result<(), RecordError> {
-        if self.role == SessionRole::Main {
+        if self.reserve_on_exit {
             let tui = self.ownership.tui_id();
             // Without a row there is nothing to keep.
             self.ownership
@@ -86,7 +92,7 @@ impl LaunchLease {
         self.release()
     }
 
-    /// Give the claim back. Only for a launch without an agent.
+    /// Give the claim back. Only for a launch without a live process group.
     pub fn release(&mut self) -> Result<(), RecordError> {
         let tui = self.ownership.tui_id();
         self.ownership

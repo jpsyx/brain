@@ -16,6 +16,8 @@ use crate::{
     workspace::{WorkspaceContext, WorkspaceId, WorkspaceManifest, WorkspaceName},
 };
 
+mod ownership;
+
 #[derive(Default, Clone)]
 struct RecordingTransport(Arc<Mutex<Vec<LaunchSpec>>>);
 

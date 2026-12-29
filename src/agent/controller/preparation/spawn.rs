@@ -66,6 +66,13 @@ impl Preparation {
                 "managed lifecycle inputs changed before spawn: {verify_err:?}"
             )));
         }
+        if let Err(error) = transport.prepare_spawn() {
+            let _ = frontend.rollback_launch(&prepared.prepared_request);
+            if let Some(bundle) = prepared.bundle.take() {
+                let _ = bundle.cleanup_before_spawn();
+            }
+            return Err(error);
+        }
         if let Some(bundle) = prepared.bundle.as_mut()
             && let Err(mark_err) = bundle.mark_spawning()
         {
@@ -103,6 +110,24 @@ impl Preparation {
             return Err(grant_err);
         }
         if let Err(spawn_error) = transport.spawn(&prepared.spec) {
+            if prepared.lease.is_none() {
+                // Unowned callers decide whether failed launches need durable
+                // cleanup. An inner shutdown would consume their first attempt.
+                let rollback = frontend.rollback_launch(&prepared.prepared_request);
+                if let Some(bundle) = prepared.bundle.take() {
+                    let _ = bundle.revoke_grant();
+                    let _ = bundle.cleanup_before_spawn();
+                }
+                return Err(match rollback {
+                    Ok(()) => spawn_error,
+                    Err(rollback_error) => AgentError::Frontend(format!(
+                        "{spawn_error}; launch rollback failed: {rollback_error}"
+                    )),
+                });
+            }
+            if let Some(lease) = prepared.lease.as_mut() {
+                lease.mark_failed();
+            }
             *active_lease = ownership::keep_running(prepared.lease.take(), transport.child_pid());
             if let Some(mut bundle) = prepared.bundle.take() {
                 let _ = bundle.revoke_grant();
@@ -139,6 +164,9 @@ impl Preparation {
             && let Err(recheck_err) =
                 checked.recheck_fast(prepared.budget.effective_end(), &prepared.cancel)
         {
+            if let Some(lease) = prepared.lease.as_mut() {
+                lease.mark_failed();
+            }
             if transport.shutdown().is_ok() {
                 ownership::give_back(&mut prepared.lease);
                 *active_lease = prepared.lease.take();

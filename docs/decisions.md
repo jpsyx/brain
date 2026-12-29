@@ -8153,11 +8153,26 @@ owns whether a fresh session accepts Brain's ID; controller logic never branches
 on provider names for that decision. Ordinary TUI attachment remains a later
 M3 step.
 
-A failed transport spawn is not proof of an empty group. The controller attempts
-shutdown, retains uncertain custody, and retries both bundle and record cleanup.
+A failed transport spawn is not proof of an empty group. An owned controller
+attempts shutdown, retains uncertain custody, and retries both bundle and record cleanup.
 An owned lease blocks replacement by another spawn, including when only its
 record release is pending. Resetting the shutdown latch on controller reuse
 prevents a later child from inheriting the previous child's completed shutdown.
+
+Transport reuse refusal is distinct from failure during a new spawn attempt.
+`AgentTransport::prepare_spawn` checks PTY child/group custody before that
+attempt, so refusing replacement cannot overwrite the previous live bundle or
+stop its child when machine ownership is disabled. Drained PTYs still reuse.
+A failed launch also marks its lease for release without releasing it early.
+That disposition survives deferred bundle cleanup and record-release retries;
+only a successfully launched Main may become reserved after group-exit proof.
+
+Unowned controllers preserve the existing spawn-error rollback and private-bundle
+cleanup path without adding an internal transport shutdown. Receiver callers own
+that shutdown decision: an extra attempt inside the controller could fail, then
+succeed in the caller during the same tick, bypassing the durable cleanup and
+terminalization required for an uncertain ordinary or recovery launch. D64 pins
+the caller's first failed shutdown and later retry on both email and SMS.
 
 PTY observer failures distinguish an unobserved, unreaped child from the macOS
 fast-exit reap path after proven group drain. The first keeps the child/PGID and
