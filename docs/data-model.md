@@ -3446,8 +3446,9 @@ conversation across all workspaces on this computer (schema `PRAGMA user_version
 
 - **Per-boot file:** `~/.cache/brain/ownership/<boot-id>.db`, keyed by the OS
   boot ID (`kern.bootsessionuuid` on macOS, `/proc/sys/kernel/random/boot_id` on
-  Linux). Each boot gets at most one record. `Record::open` is the only code
-  that creates it; `Record::open_read_only` writes and creates nothing.
+  Linux). Each boot gets at most one record. `Record::open` and startup's
+  `Record::resume_creation` use the same creation path under the writer lock.
+  `Record::open_read_only` writes and creates nothing.
   `remove_earlier_boots` deletes earlier boots' databases, notes, and guard
   directories (refusing symlinked, non-directory, or foreign-owned roots);
   `remove_all` clears both directories for a downgrade by marking the note
@@ -3570,9 +3571,13 @@ A deferred upgrade records 5 as the minimum settler epoch. Saved tabs,
 titles, order, receiver jobs, and answers stay in the workspace database in
 both directions. Reversing the migration removes only the separate machine
 ownership state after the old hooks have been restored. On macOS, when
-an inherited permission would prevent removing the first witness's temporary
-file or database journal, startup leaves both ownership directories absent
-so a later command can retry.
+inherited permissions prevent reopening the database, new witness lock or
+note, or removing the temporary note or journal, startup leaves both
+directories absent so a later command can retry. An older failed first
+open can leave an explicit null note. Startup retries that case only with
+no rollback journal and a missing database or an empty private regular
+file owned by the current user with one link. It rechecks under the lock.
+A named record is never replaced, even when its database is empty.
 
 ### Launch ownership grant and binding receipts
 

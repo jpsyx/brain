@@ -1,6 +1,7 @@
 //! Check the ACL that new paths would inherit without creating a probe.
 //! A probe denied deletion would itself become permanent debris.
 
+use std::cell::Cell;
 use std::path::Path;
 use std::process::Command;
 
@@ -11,7 +12,50 @@ use nix::unistd::{AccessFlags, access, geteuid};
 // directory whose contents we do not need to list.
 const READ_SECURITY: AccessFlags = AccessFlags::from_bits_retain(1 << 19);
 
-pub(super) fn verify(parent: &Path, missing: usize) -> Result<()> {
+#[derive(Clone, Copy)]
+pub(super) enum FileUse {
+    Published,
+    Database,
+    WitnessAndLock,
+}
+
+#[derive(Clone, Copy)]
+enum Child {
+    File(usize),
+    Directory(usize),
+}
+
+#[derive(Clone, Copy)]
+enum Right {
+    Read,
+    Write,
+    Search,
+    AddDirectory,
+    ReadAttributes,
+    ReadSecurity,
+    Delete,
+    DeleteChild,
+}
+
+impl Right {
+    // ls describes ACLs on the parent directory, even for file-only rules.
+    fn matches(self, name: &str) -> bool {
+        match self {
+            Self::Read => matches!(name, "list" | "read"),
+            Self::Write => matches!(name, "add_file" | "write"),
+            Self::Search => matches!(name, "search" | "execute"),
+            Self::AddDirectory => matches!(name, "add_subdirectory" | "append"),
+            Self::ReadAttributes => name == "readattr",
+            Self::ReadSecurity => name == "readsecurity",
+            Self::Delete => name == "delete",
+            Self::DeleteChild => name == "delete_child",
+        }
+    }
+}
+
+/// Whether the file itself grants deletion. Without this grant the parent
+/// must allow child removal, by its own ACL or the owner's mode bits.
+pub(super) fn verify(parent: &Path, missing: usize, usage: FileUse) -> Result<bool> {
     access(parent, READ_SECURITY)?;
     // -d reads only the directory, -n prints ACL principals as UUIDs and
     // -q keeps even a path containing newlines on the first line.
@@ -22,29 +66,61 @@ pub(super) fn verify(parent: &Path, missing: usize) -> Result<()> {
         "cannot inspect destination directory"
     );
     let entries = lines.map(Entry::parse).collect::<Result<Vec<_>>>()?;
-    let file_grant = require(&entries, "delete", missing + 1)?;
-    for depth in 1..=missing {
-        require(&entries, "search", depth)?;
-        if depth == missing {
-            require(&entries, "add_file", depth)?;
-            // An explicit delete grant on the file suffices even when the
-            // directory denies removal of children in general.
-            if !file_grant {
-                require(&entries, "delete_child", depth)?;
-            }
-        } else {
-            require(&entries, "add_subdirectory", depth)?;
+    let file = Child::File(missing + 1);
+    let file_grant = require(&entries, file, [Right::Delete])?;
+    let metadata = [Right::ReadAttributes, Right::ReadSecurity];
+    require(&entries, file, metadata)?;
+    match usage {
+        FileUse::Published => {
+            require(&entries, file, [Right::Read])?;
+        }
+        FileUse::Database => {
+            require(&entries, file, [Right::Read, Right::Write])?;
+        }
+        FileUse::WitnessAndLock => {
+            // The note and lock inherit the same rules but are opened separately.
+            require(&entries, file, [Right::Read])?;
+            require(&entries, file, [Right::Write])?;
         }
     }
-    Ok(())
+    for depth in 1..=missing {
+        let directory = Child::Directory(depth);
+        require(&entries, directory, metadata)?;
+        require(&entries, directory, [Right::Search])?;
+        if depth == missing {
+            require(&entries, directory, [Right::Write])?;
+            if !file_grant {
+                require(&entries, directory, [Right::DeleteChild])?;
+            }
+        } else {
+            require(&entries, directory, [Right::AddDirectory])?;
+        }
+    }
+    Ok(file_grant)
 }
 
-/// The first applicable entry decides this right. Return whether it explicitly
-/// granted access, so the caller can distinguish that from ordinary mode bits.
-fn require(entries: &[Entry<'_>], right: &str, depth: usize) -> Result<bool> {
+/// Evaluate one Darwin authorization request. A grant ends the search only
+/// when it covers the whole request. Until then, a denial of any requested
+/// bit wins. With no decision, the new owner's mode permits the operation.
+fn require<const N: usize>(
+    entries: &[Entry<'_>],
+    child: Child,
+    rights: [Right; N],
+) -> Result<bool> {
+    let mut granted = [false; N];
     for entry in entries {
-        if entry.affects(right, depth) && applies_to_user(entry.principal)? {
-            ensure!(!entry.denied, "inherited permissions deny {right}");
+        if !entry.inherited_by(child) {
+            continue;
+        }
+        for (index, right) in rights.iter().enumerate() {
+            if let Some(name) = entry.flags.split(',').find(|name| right.matches(name))
+                && entry.applies()?
+            {
+                ensure!(!entry.denied, "inherited permissions deny {name}");
+                granted[index] = true;
+            }
+        }
+        if granted.iter().all(|&bit| bit) {
             return Ok(true);
         }
     }
@@ -53,6 +129,7 @@ fn require(entries: &[Entry<'_>], right: &str, depth: usize) -> Result<bool> {
 
 struct Entry<'a> {
     principal: &'a str,
+    applies: Cell<Option<bool>>,
     denied: bool,
     flags: &'a str,
 }
@@ -67,23 +144,28 @@ impl<'a> Entry<'a> {
         ensure!(matches!(action, "allow" | "deny"), error);
         Ok(Self {
             principal,
+            applies: Cell::new(None),
             denied: action == "deny",
             flags,
         })
     }
 
-    fn affects(&self, right: &str, depth: usize) -> bool {
+    fn applies(&self) -> Result<bool> {
+        if let Some(value) = self.applies.get() {
+            return Ok(value);
+        }
+        let value = applies_to_user(self.principal)?;
+        self.applies.set(Some(value));
+        Ok(value)
+    }
+
+    fn inherited_by(&self, child: Child) -> bool {
         let has = |flag: &str| self.flags.split(',').any(|f| f == flag);
-        // Only the temporary file needs delete. Other rights apply to
-        // intermediate directories. A limited rule stops at the first child.
-        let inherit = if right == "delete" {
-            "file_inherit"
-        } else {
-            "directory_inherit"
+        let (flag, depth) = match child {
+            Child::File(depth) => ("file_inherit", depth),
+            Child::Directory(depth) => ("directory_inherit", depth),
         };
-        has(right)
-            && has(inherit)
-            && (depth == 1 || (has("directory_inherit") && !has("limit_inherit")))
+        has(flag) && (depth == 1 || (has("directory_inherit") && !has("limit_inherit")))
     }
 }
 

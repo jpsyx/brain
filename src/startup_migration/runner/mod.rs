@@ -79,9 +79,7 @@ pub(super) fn run_current_prepared(
     }
     // A patch upgrade can omit the already-crossed managed migration entries.
     // Reconcile both skills and session-grant bridges before stamping or dispatch.
-    if current >= SESSION_GRANT_VERSION {
-        session_grant::up(&home)?;
-    }
+    reconcile_hooks(&home, from, current)?;
     task_deletion_skills::up_with_attempt(&home, Some(attempt))?;
     if recorded != Some(current) {
         // Reconciliation is idempotent, so an unwritable stamp only means the
@@ -198,10 +196,19 @@ pub(super) fn run(home: &Path, from: Version, to: Version, reconcile: bool) -> R
     }
     run_with_refresh(home, from, to, reconcile, Some(&mut attempt), None)?;
     if from <= to {
-        if to >= SESSION_GRANT_VERSION {
-            session_grant::up(home)?;
-        }
+        reconcile_hooks(home, from, to)?;
         task_deletion_skills::up_with_attempt(home, Some(&mut attempt))?;
+    }
+    Ok(())
+}
+
+fn reconcile_hooks(home: &Path, from: Version, to: Version) -> Result<()> {
+    // A patch upgrade skips the ownership step. Reconcile its record as
+    // well as the same hooks on the first run after an interrupted creation.
+    if from >= super::LIVE_OWNERSHIP_VERSION && from < to {
+        super::live_ownership::up(home)?;
+    } else if to >= SESSION_GRANT_VERSION {
+        session_grant::up(home)?;
     }
     Ok(())
 }

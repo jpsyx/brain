@@ -8302,6 +8302,19 @@ workspace from leaving earlier ones on different hooks, and allows a
 failed first record creation to be retried. An exact match requires no
 rename.
 
+Creating a file can succeed even when its new ACL prevents the next open.
+The checks model individual operations, including reading the installed file
+and its metadata. The database needs a read-write open. Reading the witness
+and writing its new lock are separate operations. A directory can deny
+child removal while the new file itself grants deletion. That grant covers
+only the new entry. Immutable and append-only flags and an existing
+target's permissions still apply.
+
+A failed first open in an earlier release can leave a private empty file
+and an explicit unfinished note. Ordinary startup can recover that state
+after checking it again under the witness lock. It leaves nonempty files,
+additional links and existing journals alone.
+
 An older Brain can reopen a conversation without consulting the ownership
 record. A downgrade first asks each identified leftover agent's own guard
 to stop it and clears only proven-stopped launches. A protected launch, a

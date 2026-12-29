@@ -5,6 +5,8 @@ pub(super) mod error;
 pub(super) mod fs;
 mod record;
 
+#[cfg(target_os = "macos")]
+pub(crate) use super::witness::witness_lock_path;
 pub(crate) use super::witness::{witness_dir, witness_path};
 pub(crate) use cleanup::Removal;
 pub use cleanup::{is_present, remove_all, remove_earlier_boots};

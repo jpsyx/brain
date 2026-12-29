@@ -49,9 +49,7 @@ pub(super) fn up(home: &Path) -> Result<()> {
 
     // A TUI must open the exact record again before launching. An unavailable
     // record must not block commands that start no agents.
-    if matches!(schema::is_present(home), Ok(false))
-        && let Err(error) = create_record(home)
-    {
+    if let Err(error) = create_record(home) {
         crate::logging::log(format!(
             "startup migration: no ownership record yet: {error:#}"
         ));
@@ -64,15 +62,24 @@ pub(super) fn up(home: &Path) -> Result<()> {
 
 fn create_record(home: &Path) -> Result<()> {
     let boot = boot_id()?;
+    let retry = schema::is_present(home)?;
+    if retry && !Record::interrupted_creation(home, &boot)? {
+        return Ok(());
+    }
     #[cfg(target_os = "macos")]
     {
         // A failed first write must leave creation retryable on the next start.
-        destination::verify_replacement(&schema::witness_path(home, &boot))?;
-        destination::verify_replacement(
-            &schema::record_path(home, &boot).with_extension("db-journal"),
+        destination::verify_creation(
+            &schema::witness_path(home, &boot),
+            &schema::witness_lock_path(home),
+            &schema::record_path(home, &boot),
         )?;
     }
-    Record::open(home, &boot)?;
+    if retry {
+        Record::resume_creation(home, &boot)?;
+    } else {
+        Record::open(home, &boot)?;
+    }
     Ok(())
 }
 

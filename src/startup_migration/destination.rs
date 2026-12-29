@@ -16,7 +16,7 @@ const DELETE_OK: AccessFlags = AccessFlags::from_bits_retain(1 << 12);
 pub(super) fn verify_replacement(path: &Path) -> Result<()> {
     #[cfg(target_os = "macos")]
     {
-        verify_rename(path)
+        verify_rename(path, inheritance::FileUse::Published)
             .with_context(|| format!("cannot install managed file {}", path.display()))
     }
     #[cfg(not(target_os = "macos"))]
@@ -24,31 +24,69 @@ pub(super) fn verify_replacement(path: &Path) -> Result<()> {
 }
 
 #[cfg(target_os = "macos")]
-fn verify_rename(path: &Path) -> Result<()> {
-    // Rename removes the old target and the temporary sibling's directory entry.
+pub(super) fn verify_creation(note: &Path, lock: &Path, record: &Path) -> Result<()> {
+    let usage = if lock.try_exists()? {
+        inheritance::FileUse::Published
+    } else {
+        inheritance::FileUse::WitnessAndLock
+    };
+    verify_rename(note, usage)?;
+    // The database and its rollback journal are siblings with the same ACL.
+    verify_rename(record, inheritance::FileUse::Database)
+}
+
+#[cfg(target_os = "macos")]
+fn verify_rename(path: &Path, usage: inheritance::FileUse) -> Result<()> {
+    use nix::sys::stat::{FileFlag, lstat};
+
+    const ADD_FILE: AccessFlags = AccessFlags::from_bits_retain(1 << 10);
     const RMFILE_OK: AccessFlags = AccessFlags::from_bits_retain(1 << 14);
     const ADD_DIRECTORY: AccessFlags = AccessFlags::from_bits_retain(1 << 13);
 
+    // A new sibling's permissions cannot authorize removal of the old target.
     if path.try_exists()? {
         access(path, DELETE_OK)?;
     }
-    let parent = writable_parent(path)?;
+    let parent = existing_parent(path)?;
     let missing = path.strip_prefix(parent)?.components().skip(1).count();
-    if missing == 0 {
-        access(parent, RMFILE_OK)?;
+    access(parent, AccessFlags::X_OK)?;
+    // W_OK would require permission to add both files and subdirectories.
+    let create = if missing == 0 {
+        ADD_FILE
     } else {
-        access(parent, ADD_DIRECTORY)?;
+        ADD_DIRECTORY
+    };
+    access(parent, create)?;
+    let file_grant = inheritance::verify(parent, missing, usage)?;
+    if missing == 0
+        && let Err(error) = access(parent, RMFILE_OK)
+    {
+        // A file grant can supersede a parent ACL denial, never a file flag.
+        let protected = FileFlag::UF_IMMUTABLE
+            | FileFlag::SF_IMMUTABLE
+            | FileFlag::UF_APPEND
+            | FileFlag::SF_APPEND;
+        if !file_grant
+            || error != nix::errno::Errno::EACCES
+            || FileFlag::from_bits_retain(lstat(parent)?.st_flags).intersects(protected)
+        {
+            return Err(error.into());
+        }
     }
-    inheritance::verify(parent, missing)
+    Ok(())
 }
 
 /// Replacement creates a sibling and renames it. Check the nearest existing
 /// directory without creating anything, including when the parent is missing.
 pub(super) fn verify_parent_for_write(path: &Path) -> Result<()> {
-    writable_parent(path).map(|_| ())
+    access(
+        existing_parent(path)?,
+        AccessFlags::W_OK | AccessFlags::X_OK,
+    )
+    .with_context(|| format!("cannot install managed file {}", path.display()))
 }
 
-fn writable_parent(path: &Path) -> Result<&Path> {
+fn existing_parent(path: &Path) -> Result<&Path> {
     for parent in path.ancestors().skip(1) {
         match fs::symlink_metadata(parent) {
             Ok(meta) => ensure!(
@@ -59,8 +97,6 @@ fn writable_parent(path: &Path) -> Result<&Path> {
             Err(error) if error.kind() == std::io::ErrorKind::NotFound => continue,
             Err(error) => return Err(error.into()),
         }
-        access(parent, AccessFlags::W_OK | AccessFlags::X_OK)
-            .with_context(|| format!("cannot install managed file {}", path.display()))?;
         return Ok(parent);
     }
     anyhow::bail!("missing parent directory for {}", path.display())

@@ -109,6 +109,41 @@ impl Record {
         }
     }
 
+    /// Ordinary migrations may finish a failed first open, never clear a
+    /// database or journal with data. A zero length alone proves nothing.
+    pub(crate) fn interrupted_creation(home: &Path, boot_id: &str) -> Result<bool, RecordError> {
+        if witness::read(home, boot_id)? != Witness::Unfinished {
+            return Ok(false);
+        }
+        let directory = ownership_dir(home);
+        if !super::fs::exists(&directory)? {
+            return Ok(true);
+        }
+        verify_directory(&directory, true, "unsafe ownership directory")?;
+        let path = record_path(home, boot_id);
+        if super::fs::exists(&path.with_extension("db-journal"))? {
+            return Ok(false);
+        }
+        match fs::symlink_metadata(path) {
+            Ok(found) => Ok(found.is_file()
+                && found.len() == 0
+                && found.nlink() == 1
+                && found.uid() == nix::unistd::geteuid().as_raw()
+                && found.mode() & 0o777 == 0o600),
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(true),
+            Err(error) => Err(error.into()),
+        }
+    }
+
+    pub(crate) fn resume_creation(home: &Path, boot_id: &str) -> Result<(), RecordError> {
+        let writer = witness::Writer::lock(home)?;
+        // The previous check was before permission checks and the lock wait.
+        if Self::interrupted_creation(home, boot_id)? {
+            Self::create(home, boot_id, &writer)?;
+        }
+        Ok(())
+    }
+
     fn open_known(home: &Path, boot_id: &str, identity: &str) -> Result<Self, RecordError> {
         let path = record_path(home, boot_id);
         let record = Self::open_with(&path, OpenFlags::SQLITE_OPEN_READ_WRITE, identity)?;

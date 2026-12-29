@@ -2953,8 +2953,11 @@ the rendered `.claude/settings.json` and `.codex/hooks.json` independently.
 On macOS, flags and access controls that prevent a required rename or
 ownership cleanup block the transition before recovery. This includes
 rules inherited by a new temporary file or a missing directory. Brain
-uses the system `/bin/ls` and `/usr/bin/dsmemberutil` read-only for this
-check. Failure to inspect a required destination blocks that write.
+checks traversal, file creation, metadata lookup and the access needed to
+reopen each output. A file's inherited `delete` grant lets it be renamed
+when the parent denies `delete_child`, provided flags allow this and any
+original target can be removed. Brain uses the system `/bin/ls` and
+`/usr/bin/dsmemberutil` read-only for this check. Failure to inspect a required destination blocks that write.
 Files already at the target bytes and mode can stay immutable. The installer checks
 the required private version stamp before running migrations and skips
 an exact match. An ordinary command can still run if its stamp write fails. Downgrading past

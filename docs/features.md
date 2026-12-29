@@ -3364,8 +3364,11 @@ Startup repairs executable permissions and missing Claude and Codex hook
 settings even when the scripts themselves are current. A downgrade checks
 that Brain can remove its ownership files and update the version stamp
 before asking leftover agents to stop. On macOS these checks include
-permissions inherited by new directories and temporary files. Brain
-leaves those permissions intact.
+whether Brain can reopen newly installed files and traverse new directories.
+Brain leaves permissions intact. A command that starts no agent can still
+run if the first ownership record cannot be created. Once access returns,
+startup retries an interrupted first open with a valid unfinished note and
+a missing or empty private database.
 If Brain cannot prove a leftover agent stopped, it keeps the current hooks and tells you which
 conversation is protected. A lost or damaged record requires a computer
 restart before downgrading.

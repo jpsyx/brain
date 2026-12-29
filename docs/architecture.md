@@ -574,22 +574,28 @@ checks every ready root and managed hook before even the older lifecycle
 writers run. `prompt_free/transition/atomic.rs` compares target bytes and modes
 for each script and the rendered Claude and Codex settings. Every ready
 workspace gets this check even when all four scripts already match.
-`destination.rs` checks write and search access to the nearest existing
-parent of each required replacement.
-On macOS it checks removal of the existing target and the temporary
-sibling. `destination/inheritance.rs` reads the nearest existing directory's
-ACL with the system `/bin/ls` and checks relevant user and group entries
-with `/usr/bin/dsmemberutil`. It follows inheritance through each missing
-directory, including limits that stop a rule after one generation. It creates
-no probe file. Matching bytes and mode skip these write checks, even for
-an immutable file.
-The ownership step tries to create a private record only when it can prove
-both ownership directories are absent. On macOS the first witness and
-SQLite journal must support removal before either directory is created.
-It installs the current hooks and runs
-again on later starts. A TUI still opens and validates this boot's exact
-record before acquiring a server lease. A command that launches no agent
-can continue after a record failure.
+`destination.rs` checks search and creation rights in the nearest existing
+directory for each replacement. On macOS it asks the kernel about existing
+targets and distinguishes creating a file from creating a subdirectory.
+`destination/inheritance.rs` reads the directory ACL with `/bin/ls` and
+checks relevant principals with `/usr/bin/dsmemberutil`. It follows each
+rule through the missing directories to the final file, respecting the
+inheritance limit. Directory rights such as `list` and `add_file` become
+`read` and `write` on files. Each operation checks its own ordered grants
+and denials, including both rights needed for a metadata lookup. A temporary
+file can grant deletion itself. The original target still needs independent
+authorization and file flags still apply. No probe is created. Matching bytes
+and mode skip the write checks, even for an immutable file.
+
+The ownership step tries to create a record when it proves both directories
+absent. It can also resume a failed first open with this boot's explicit
+unfinished note and a missing or empty private database without a journal.
+`Record::resume_creation` rechecks those conditions under the witness lock.
+On macOS the checks cover reopening the note, new lock and database, and
+removing temporary files and the rollback journal. Patch upgrades reconcile
+the record and hooks on their first command. A TUI still opens and validates
+this boot's exact record before acquiring a server lease. A command that
+launches no agent can continue after a record failure.
 
 Both direct and staged downgrades refuse a pending migration under the
 exclusive invocation lock. Brain checks legacy process evidence and probes
@@ -3915,3 +3921,6 @@ pi and delegated receiver bridges accept the same grant version.
 - **Change log (2026-12-29, 0.125.4)** Migration 23 checks inherited macOS
   ACLs for temporary files, missing directories and ownership journals.
   Ordinary stamp and initial ownership failures remain retryable.
+- **Change log (2026-12-29, 0.125.5)** Migration 23 checks the effective
+  access needed to reopen managed files and respects a temporary file's
+  own delete grant. Startup retries an interrupted empty record under lock.

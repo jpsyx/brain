@@ -186,7 +186,7 @@ fn a_denied_ordinary_stamp_waits_for_retry_without_leaving_a_temporary_file() {
     assert_eq!(stamp(&fixture), env!("CARGO_PKG_VERSION"));
 }
 
-fn deferred_creation(ancestor: &str) {
+fn deferred_creation(ancestor: &str, entries: &[&str]) {
     // A reconciled workspace keeps unrelated first-time skill installs out
     // of the cache directory whose inheritance is under test.
     let fixture = machine_with_a_record();
@@ -195,24 +195,24 @@ fn deferred_creation(ancestor: &str) {
     }
     let parent = fixture.home.join(ancestor);
 
-    succeeded(&with_acl(&fixture, &parent, NESTED_DENIAL, || {
+    succeeded(&with_rules(&fixture, &parent, entries, || {
         fixture.run(&["workspace", "list"])
     }));
 
     assert!(nothing_is_left(&fixture));
     assert!(hooks_match(&fixture, "scripts"));
     succeeded(&fixture.run(&["workspace", "list"]));
-    assert_eq!(record_files(&fixture).len(), 1);
+    creation::assert_current_record(&fixture);
 }
 
 #[test]
 fn a_denied_first_witness_waits_for_retry_without_leaving_a_partial_record() {
-    deferred_creation(".config/brain");
+    deferred_creation(".config/brain", &[NESTED_DENIAL]);
 }
 
 #[test]
 fn a_denied_first_journal_waits_for_retry_without_leaving_a_partial_record() {
-    deferred_creation(".cache/brain");
+    deferred_creation(".cache/brain", &[NESTED_DENIAL]);
 }
 
 #[test]
@@ -258,4 +258,16 @@ fn an_inherited_file_delete_grant_allows_renaming_under_a_directory_denial() {
         explicit_up(&fixture)
     }));
     assert!(hooks_match(&fixture, "scripts"));
+}
+
+mod access {
+    use super::*;
+
+    include!("access.rs");
+}
+
+mod rename {
+    use super::*;
+
+    include!("rename.rs");
 }

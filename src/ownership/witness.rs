@@ -47,6 +47,10 @@ pub fn witness_dir(home: &Path) -> PathBuf {
     home.join(".config/brain/ownership")
 }
 
+pub(crate) fn witness_lock_path(home: &Path) -> PathBuf {
+    witness_dir(home).join(LOCK)
+}
+
 pub(crate) fn witness_path(home: &Path, boot_id: &str) -> PathBuf {
     witness_dir(home).join(format!("{boot_id}.json"))
 }
@@ -153,7 +157,7 @@ impl Writer {
             .truncate(false)
             .mode(0o600)
             .custom_flags(nix::libc::O_NOFOLLOW | nix::libc::O_NONBLOCK)
-            .open(directory.join(LOCK))
+            .open(witness_lock_path(home))
         {
             Ok(lock) => lock,
             Err(error) if !create && error.kind() == io::ErrorKind::NotFound => return Ok(None),
