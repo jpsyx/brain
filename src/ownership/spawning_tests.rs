@@ -21,10 +21,10 @@ pub(super) fn after_record_operation() {
     }
 }
 
-struct OperationBoundary;
+pub(super) struct OperationBoundary;
 
 impl OperationBoundary {
-    fn install(run: impl FnOnce() + 'static) -> Self {
+    pub(super) fn install(run: impl FnOnce() + 'static) -> Self {
         AFTER_OPERATION.with(|slot| {
             assert!(slot.borrow_mut().replace(Box::new(run)).is_none());
         });

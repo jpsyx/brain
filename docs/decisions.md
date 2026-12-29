@@ -8345,6 +8345,14 @@ read-only connection even when asked for write access. Brain checks that
 connection before asking a guard to stop. SQLite can also reuse an existing
 journal, so a second link to that file would expose another file to writes.
 
+Even a writable connection can be blocked. In rollback journal mode a reader
+can let `BEGIN IMMEDIATE` succeed and still block the eventual commit.
+Before asking any guard to stop, Brain tries `BEGIN EXCLUSIVE` on the
+recovery connection and immediately rolls it back. A competing writer could
+have changed the record during that wait, so Brain rechecks its identity.
+The check cannot reserve access for a later write. Holding the transaction
+across process probes or a guard wait could block other ownership operations.
+
 Brain also checks the mandatory installer
 stamp before any migration. Ordinary startup can repeat reconciliation if
 its stamp cannot be written. After restoring every hook, Brain marks the

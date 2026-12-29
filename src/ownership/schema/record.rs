@@ -5,7 +5,7 @@ use std::os::unix::fs::{MetadataExt as _, OpenOptionsExt as _, PermissionsExt as
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
-use rusqlite::{Connection, DatabaseName, OpenFlags, OptionalExtension as _};
+use rusqlite::{Connection, DatabaseName, OpenFlags, OptionalExtension as _, TransactionBehavior};
 
 use super::error::RecordError;
 use super::fs::{
@@ -165,9 +165,30 @@ impl Record {
         if identity != self.file.identity {
             return Err(RecordError::Lost);
         }
-        let writable = Self::open_known(home, boot_id, &identity)?;
+        let mut writable = Self::open_known(home, boot_id, &identity)?;
+        if writable.conn.is_readonly(DatabaseName::Main)? {
+            return Ok(None);
+        }
+        // An immediate transaction can start alongside a reader that would
+        // prevent commit. Release the exclusive lock before any guard waits.
+        writable.checked_mut(|conn| {
+            conn.transaction_with_behavior(TransactionBehavior::Exclusive)?
+                .rollback()?;
+            if !conn.is_autocommit() {
+                return Err(RecordError::Unavailable(
+                    "ownership recovery transaction still open".to_owned(),
+                ));
+            }
+            Ok(())
+        })?;
+        // A competing writer may have finished while SQLite waited for the lock.
+        let (record_id, _) = identity.rsplit_once(':').ok_or(RecordError::Lost)?;
+        require_record_id(&writable.conn, record_id)?;
+        if witness::read(home, boot_id)? != Witness::Names(identity) {
+            return Err(RecordError::Lost);
+        }
         self.file.require_current()?;
-        Ok((!writable.conn.is_readonly(DatabaseName::Main)?).then_some(writable))
+        Ok(Some(writable))
     }
 
     /// The note says "unfinished" until the record is complete, so whoever comes
@@ -276,12 +297,7 @@ impl Record {
         if schema != OWNERSHIP_SCHEMA_VERSION {
             return Err(RecordError::Damaged(format!("ownership schema {schema}")));
         }
-        let own: Option<String> = conn
-            .query_row("SELECT record_id FROM meta", [], |row| row.get(0))
-            .optional()?;
-        if own.as_deref() != Some(record_id) {
-            return Err(RecordError::Lost);
-        }
+        require_record_id(&conn, record_id)?;
         // It may have been replaced between the look at the file and its opening.
         file.require_current()?;
         Ok(Self { conn, file })
@@ -310,6 +326,16 @@ impl Record {
         self.file.require_current()?;
         Ok(value)
     }
+}
+
+fn require_record_id(conn: &Connection, record_id: &str) -> Result<(), RecordError> {
+    let own: Option<String> = conn
+        .query_row("SELECT record_id FROM meta", [], |row| row.get(0))
+        .optional()?;
+    if own.as_deref() != Some(record_id) {
+        return Err(RecordError::Lost);
+    }
+    Ok(())
 }
 
 fn connect(path: &Path, mode: OpenFlags) -> rusqlite::Result<Connection> {

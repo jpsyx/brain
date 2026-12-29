@@ -3365,6 +3365,8 @@ settings even when the scripts themselves are current. A downgrade checks
 that Brain can remove its ownership files and update the version stamp
 before asking leftover agents to stop. If it needs to clear ownership rows,
 Brain also checks that it can write to the database and use its journal.
+If another reader or writer keeps the database busy during that check,
+Brain leaves the agents running. Retry the downgrade once the lock clears.
 An empty read-only database can still be removed. On macOS the checks include
 whether a guard can see a new stop request and Brain can remove it, and
 whether Brain can reopen newly installed files and traverse new directories.

@@ -2960,6 +2960,8 @@ original target can be removed. Brain uses the system `/bin/ls` and
 `/usr/bin/dsmemberutil` read-only for this check. Failure to inspect a required destination blocks that write.
 For an identified guard of an ended TUI, downgrade checks creation,
 metadata visibility and removal of a new `.stop` file before recovery.
+With ownership rows to clear, Brain also checks for a conflicting SQLite
+lock and releases its own transaction before requesting a stop.
 An existing valid request needs no creation permission. Only the guard
 signals its agent, after Brain rechecks the original launch and record.
 Files already at the target bytes and mode can stay immutable. The installer checks

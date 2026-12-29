@@ -3582,6 +3582,8 @@ A named record is never replaced, even when its database is empty.
 Downgrade validates the current boot's record before recovery. A record
 with no TUI rows, launches or claims needs no SQLite write access. A
 nonempty record requires a writable connection to that same database.
+Before recovery that connection must acquire and release an exclusive
+transaction. The record ID, witness and file must still match afterward.
 An existing rollback journal must be a regular file owned by the current
 user with a single link and must allow both reads and writes.
 

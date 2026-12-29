@@ -59,6 +59,34 @@ fn open(home: &Path) -> Record {
     Record::open(home, BOOT).unwrap()
 }
 
+fn recovery_rechecks_identity(change: impl FnOnce(&Path) + 'static) {
+    let home = tempfile::tempdir().unwrap();
+    open(home.path()).insert_tui(&tui("brain")).unwrap();
+    let record = Record::open_read_only(home.path(), BOOT).unwrap().unwrap();
+    let path = home.path().to_owned();
+    let _boundary = super::spawning_tests::OperationBoundary::install(move || change(&path));
+
+    assert!(matches!(
+        record.reopen_for_recovery(home.path(), BOOT),
+        Err(RecordError::Lost)
+    ));
+}
+
+#[test]
+fn recovery_rejects_a_changed_witness_after_the_exclusive_check() {
+    recovery_rechecks_identity(|home| Writer::lock(home).unwrap().write(BOOT, None).unwrap());
+}
+
+#[test]
+fn recovery_rejects_a_changed_record_id_after_the_exclusive_check() {
+    recovery_rechecks_identity(|home| {
+        rusqlite::Connection::open(record_path(home, BOOT))
+            .unwrap()
+            .execute("UPDATE meta SET record_id = 'replacement'", [])
+            .unwrap();
+    });
+}
+
 #[test]
 fn the_record_is_private_and_reopens_unchanged() {
     let home = tempfile::tempdir().unwrap();

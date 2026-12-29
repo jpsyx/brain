@@ -91,14 +91,29 @@ fn a_protected_session_has_an_exact_release_command_without_leaking_it_to_logs()
 
 #[test]
 fn a_known_guard_receives_a_stop_request_before_removal() {
+    downgrade_with_guard(None);
+}
+
+#[test]
+fn a_busy_writer_blocks_downgrade_before_a_guard_request() {
+    downgrade_with_guard(Some("BEGIN IMMEDIATE"));
+}
+
+#[test]
+fn a_busy_reader_blocks_downgrade_before_a_guard_request() {
+    downgrade_with_guard(Some("BEGIN; SELECT count(*) FROM claims"));
+}
+
+fn downgrade_with_guard(contention: Option<&str>) {
     use brain::ownership::guard::Guards;
     use std::time::{Duration, Instant};
     let fixture = machine_with_a_record();
     let record = abandoned_launch(&fixture);
     record
-        .execute(
-            "UPDATE launches SET agent_pid = (SELECT pid FROM tuis), state = 'running'",
-            [],
+        .execute_batch(
+            "UPDATE launches SET agent_pid = (SELECT pid FROM tuis), state = 'running',
+                    native_id = 'guarded';
+             INSERT INTO claims VALUES ('codex', 'guarded', 'abcdef12-rest', 1)",
         )
         .unwrap();
     let guards = Guards::new(
@@ -109,12 +124,36 @@ fn a_known_guard_receives_a_stop_request_before_removal() {
     guards.create(nonce).unwrap();
     let lock = std::fs::File::open(guards.lock(nonce)).unwrap();
     fs2::FileExt::lock_exclusive(&lock).unwrap();
+    if let Some(sql) = contention {
+        let db = &record_files(&fixture)[0];
+        let note = directories(&fixture)[1].join(db.with_extension("json").file_name().unwrap());
+        let original = std::fs::read(db).unwrap();
+        let witness = std::fs::read(&note).unwrap();
+        record.execute_batch(sql).unwrap();
+        assert!(!record.is_autocommit());
+
+        let refused = fixture.acknowledged_down(LAST_WITHOUT_OWNERSHIP);
+
+        let stderr = String::from_utf8_lossy(&refused.stderr);
+        assert!(!refused.status.success(), "{stderr}");
+        assert!(!guards.stop(nonce).exists(), "premature stop: {stderr}");
+        assert!(stderr.contains("busy"), "{stderr}");
+        assert!(std::fs::read(db).unwrap() == original);
+        assert_eq!(std::fs::read(note).unwrap(), witness);
+        assert!(hooks_match(&fixture, "scripts"));
+        assert_eq!(stamp(&fixture), env!("CARGO_PKG_VERSION"));
+        record.execute_batch("ROLLBACK").unwrap();
+    }
+
     let guard = std::thread::spawn(move || {
         let deadline = Instant::now() + Duration::from_secs(6);
         while !guards.stop(nonce).exists() {
             assert!(Instant::now() < deadline, "no guard stop request");
             std::thread::sleep(Duration::from_millis(5));
         }
+        // Recovery must release its transaction before waiting for this guard.
+        record.busy_timeout(Duration::ZERO).unwrap();
+        record.execute_batch("BEGIN EXCLUSIVE; ROLLBACK").unwrap();
         drop(lock);
     });
 
@@ -122,6 +161,7 @@ fn a_known_guard_receives_a_stop_request_before_removal() {
 
     guard.join().unwrap();
     succeeded(&output);
+    assert_eq!(stamp(&fixture), LAST_WITHOUT_OWNERSHIP);
     assert!(hooks_match(&fixture, FROZEN));
     assert!(nothing_is_left(&fixture));
 }

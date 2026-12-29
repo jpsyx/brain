@@ -612,14 +612,20 @@ claims and the full chain from each claim to its launch and TUI, even if the
 database lost a foreign-key declaration. Before recovery, `destination.rs`
 checks the witness replacement and removal of both ownership trees,
 including earlier boots and guard files. An empty record needs no writes.
-For a nonempty record, Brain checks the rollback journal and reopens the
-original database against the same witness. It checks SQLite's actual
-write access on the connection used for recovery.
+For a nonempty record, Brain also checks the rollback journal.
 
 The migration checks each launch in the validated snapshot. Only an ended
 TUI with an identified running agent needs a stop request. Brain verifies
 an existing request or checks that it can create a new one, the guard can
 inspect its metadata, and recovery can remove it. No probe file is created.
+
+Brain then reopens the original database against the same witness. It
+verifies that the recovery connection is writable and can start an exclusive
+transaction. It rolls back immediately, confirms autocommit and rechecks
+the database ID, witness and original file before the sweep. No transaction
+spans a process probe or a guard wait. Another connection can still take a
+lock after this check.
+
 `sweep_snapshot` receives a separate `Reach` for each launch and repeats
 the evidence checks before any stop. A guard first identified during that
 sweep cannot receive an unchecked request.
@@ -3939,3 +3945,6 @@ pi and delegated receiver bridges accept the same grant version.
 - **Change log (2026-12-29, 0.125.6)** Migration 23 checks prospective
   guard requests, journal access and actual SQLite write access before
   recovering the original launch snapshots.
+- **Change log (2026-12-29, 0.125.7)** Migration 23 checks for conflicting
+  SQLite readers and writers on the recovery connection before requesting
+  any stops. It rechecks the original record after releasing the lock.
