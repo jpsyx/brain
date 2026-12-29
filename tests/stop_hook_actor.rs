@@ -1,4 +1,9 @@
 use std::io::Write;
+mod owned {
+    use brain::ownership::schema::Record;
+    include!("support/ownership_grant.rs");
+}
+
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
 use std::time::{Duration, Instant};
@@ -143,7 +148,7 @@ fn attach_live_test_grant(command: &mut Command) -> Option<TestGrantGuard> {
     let lock_id = format!("{}:{}", lock_meta.dev(), lock_meta.ino());
     let nonce = "test-stop-hook-nonce";
     let grant_path = lifecycle.join("grant.json");
-    let grant = serde_json::json!({
+    let mut grant = serde_json::json!({
         "schema_version": 1,
         "launch_nonce": nonce,
         "generation": 1,
@@ -157,6 +162,7 @@ fn attach_live_test_grant(command: &mut Command) -> Option<TestGrantGuard> {
         "pid": pid,
         "response_id": response_id,
     });
+    owned::own_grant(&lifecycle, &mut grant);
     std::fs::write(&grant_path, serde_json::to_vec(&grant).unwrap()).unwrap();
     std::fs::set_permissions(&grant_path, std::fs::Permissions::from_mode(0o600)).unwrap();
     command.env("BRAIN_LIFECYCLE_DIR", &lifecycle);

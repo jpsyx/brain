@@ -184,7 +184,7 @@ def _grant_is_current(
   except OSError:
     return False
   grant = _read_private_json(os.path.join(lifecycle_dir, "grant.json"), 16384)
-  if not grant or grant.get("schema_version") != 1 or grant.get("launch_nonce") != nonce:
+  if not grant or grant.get("schema_version") != 2 or grant.get("launch_nonce") != nonce:
     return False
   generation = grant.get("generation")
   if not isinstance(generation, int) or isinstance(generation, bool) or generation < 1:

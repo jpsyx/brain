@@ -289,3 +289,24 @@ after publishing its grant it revalidates the captured launch before transport
 spawn. Unused preparations keep retry custody for exact never-spawned rows.
 Adapters must preserve typed ownership errors so user-facing detail can remain
 actionable while diagnostics use content-free labels.
+
+
+### Live ownership hook contract (M3 Task 8)
+
+A new frontend must send its normalized root session-start and turn-stop events
+through `agent_session_start_hook.py` and `agent_session_stop_hook.py`. Neither
+an adapter nor an extension may bind a tab, declare a skill ready, or publish
+an answer by bypassing these bridges. Its dispatch and delegated observation
+paths must accept launch grant schema 2. The controller supplies the exact
+owning TUI and captured record identity for ordinary and recovery launches.
+
+The start hook claims the native ID before workspace commit or skill readiness.
+The stop hook conservatively holds unseen IDs without changing the saved tab.
+Conflicts and unavailable records refuse new IDs; only an exact versioned
+binding receipt allows the same conversation to continue after record loss.
+Test both start and stop across rotation, refusal, record loss, and receiver
+email/SMS paths. Preserve the claim-transaction revision in every receipt and
+pending recovery path, including manual receipt-before-bind and skill
+bind-before-receipt crash ordering. See `docs/integrations.md` for the transaction
+order and `docs/data-model.md` for the receipt schema. Product activation remains
+Task 9; Task 8 binaries are local test builds only.

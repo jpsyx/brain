@@ -1,6 +1,11 @@
 //! The real pi lifecycle bridge under Node, against capture hooks and the
 //! actual generic bridges.
 
+mod owned {
+    use brain::ownership::schema::Record;
+    include!("support/ownership_grant.rs");
+}
+
 use std::ffi::{OsStr, OsString};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output};
@@ -171,7 +176,7 @@ fn a_settled_turn_produces_one_response_artifact_through_the_real_bridges() {
         let lock_id = format!("{}:{}", meta.dev(), meta.ino());
         let nonce = "test-pi-extension-nonce";
         let grant_path = lifecycle.join("grant.json");
-        let grant = serde_json::json!({
+        let mut grant = serde_json::json!({
             "schema_version": 1,
             "launch_nonce": nonce,
             "generation": 1,
@@ -185,6 +190,7 @@ fn a_settled_turn_produces_one_response_artifact_through_the_real_bridges() {
             "pid": 42,
             "response_id": "job-7",
         });
+        owned::own_grant(&lifecycle, &mut grant);
         std::fs::write(&grant_path, serde_json::to_vec(&grant).unwrap()).unwrap();
         std::fs::set_permissions(&grant_path, std::fs::Permissions::from_mode(0o600)).unwrap();
         let scripts_dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("scripts");

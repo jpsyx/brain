@@ -279,3 +279,25 @@ mod claim_storage;
 mod grant_barrier;
 mod prepared_cleanup;
 mod privacy;
+
+#[test]
+fn the_hooks_learn_which_record_this_launch_is_in() {
+    let home = tempfile::tempdir().unwrap();
+    let mine = owner(&home, "brain");
+    let transport = ChildTransport::default();
+    let spec = Arc::clone(&transport.spec);
+    let (_controller, result) = start(&mine, Box::new(transport), SessionRole::Main, resume("a"));
+    result.unwrap();
+    let environment = spec.lock().unwrap().take().unwrap().environment;
+    let lifecycle = environment
+        .iter()
+        .find_map(|(name, value)| (name == "BRAIN_LIFECYCLE_DIR").then_some(value))
+        .unwrap();
+    let grant = std::fs::read(std::path::Path::new(lifecycle).join("grant.json")).unwrap();
+    let grant: serde_json::Value = serde_json::from_slice(&grant).unwrap();
+    let record = mine.record_file();
+    assert_eq!(grant["schema_version"], 2);
+    assert_eq!(grant["tui_id"], mine.tui_id().to_string());
+    assert_eq!(grant["ownership_db"], record.path.display().to_string());
+    assert_eq!(grant["ownership_id"], record.identity);
+}

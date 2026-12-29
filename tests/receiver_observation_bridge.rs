@@ -5,6 +5,11 @@ mod fixture_support;
 #[path = "receiver_observation_bridge/producer_boundaries.rs"]
 mod producer_boundaries;
 
+mod owned {
+    use brain::ownership::schema::Record;
+    include!("support/ownership_grant.rs");
+}
+
 use fixture_support::*;
 
 #[test]

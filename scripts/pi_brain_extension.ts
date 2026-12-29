@@ -120,7 +120,7 @@ const grantIsCurrent = (dir) => {
       fs.closeSync(fd);
     }
     const grant = JSON.parse(raw);
-    if (!grant || grant.schema_version !== 1 || grant.launch_nonce !== nonce) return false;
+    if (!grant || grant.schema_version !== 2 || grant.launch_nonce !== nonce) return false;
     if (!Number.isInteger(grant.generation) || grant.generation < 1) return false;
     const role = grant.role;
     const channel = process.env.BRAIN_CHANNEL;

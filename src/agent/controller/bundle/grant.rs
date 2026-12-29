@@ -24,7 +24,7 @@ use nix::{
 use rusqlite::Connection;
 use serde::Serialize;
 
-use crate::agent::AgentError;
+use crate::{agent::AgentError, ownership::handle::Ownership};
 
 use super::{
     LIFECYCLE_SUBDIR,
@@ -37,7 +37,7 @@ use super::{
 
 pub(super) const GRANT_FILE_NAME: &str = "grant.json";
 const UNTRACKED_GUARD_NAME: &str = "grant.lock";
-const GRANT_SCHEMA_VERSION: u32 = 1;
+const GRANT_SCHEMA_VERSION: u32 = 2;
 static NEXT_GRANT_GENERATION: AtomicU64 = AtomicU64::new(1);
 
 /// Pinned descriptor anchor for grant creation and revocation.
@@ -84,6 +84,13 @@ pub(crate) struct LaunchGrant {
     pub(crate) expected_native_id: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub(crate) response_id: Option<String>,
+    /// The exact owning TUI and boot record captured at preparation.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(crate) tui_id: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(crate) ownership_db: Option<PathBuf>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(crate) ownership_id: Option<String>,
 }
 
 /// Required non-optional identity fields for constructing a [`LaunchGrant`].
@@ -115,7 +122,21 @@ impl LaunchGrant {
             pid: None,
             expected_native_id: None,
             response_id: None,
+            tui_id: None,
+            ownership_db: None,
+            ownership_id: None,
         }
+    }
+
+    #[must_use]
+    pub(crate) fn with_ownership(mut self, ownership: Option<&Ownership>) -> Self {
+        if let Some(ownership) = ownership {
+            let file = ownership.record_file();
+            self.tui_id = Some(ownership.tui_id().to_string());
+            self.ownership_db = Some(file.path.clone());
+            self.ownership_id = Some(file.identity.clone());
+        }
+        self
     }
 
     #[must_use]

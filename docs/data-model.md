@@ -3544,3 +3544,27 @@ it at quit. A failed exact reopen releases its failed machine claim while keepin
 the workspace database reservation. Additional rename updates the same instance's
 launch title after the workspace rename succeeds. This staging step changes no
 workspace or ownership database schema.
+
+
+### Launch ownership grant and binding receipts (M3 Task 8)
+
+`lifecycle/grant.json` uses schema 2. In addition to its existing private
+launch identity and scope, owned launches carry `tui_id`, absolute
+`ownership_db`, and `ownership_id` (`<record-id>:<inode>`). The path is private
+launch input and never appears in refusal files or hook diagnostics.
+
+`binding-receipt.json` uses schema 1 with `tui_id`, `launch_nonce`, `frontend`,
+`session_id`, and a positive integer `revision`. The revision is captured in
+the ownership claim transaction, including an already-held claim. The pending
+receipt retains `from_session_id`, `to_session_id`, and `provisional`, and adds
+`binding`, containing that complete immutable receipt. Recovery copies it;
+readers must never substitute the record's current revision. A legacy receipt
+without this proof is workspace-lineage evidence only, never cleanup authority.
+The Rust `BindingReceipt` maps `session_id` to `conversation.native_id` for
+future Task 10 maintenance, with the other identity fields unchanged.
+
+`binding-refused.json` is a private atomic JSON object containing only
+`launch_nonce`, `session_id`, and `reason` (`conflict` or `unavailable`). An
+allowed later start removes it. A lost-record fallback accepts only a valid
+versioned receipt naming this exact TUI, launch, frontend, and conversation.
+No ownership or workspace database schema changes in Task 8.

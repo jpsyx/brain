@@ -108,6 +108,7 @@ impl GrantFixture {
             grant["response_id"] = serde_json::json!(resp);
         }
         let grant_path = self.lifecycle_dir.join("grant.json");
+        super::owned::own_grant(&self.lifecycle_dir, &mut grant);
         fs::write(&grant_path, grant.to_string()).expect("write grant.json");
         fs::set_permissions(&grant_path, fs::Permissions::from_mode(0o600)).expect("chmod grant");
     }

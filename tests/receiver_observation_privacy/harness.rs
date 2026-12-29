@@ -90,7 +90,7 @@ fn run_json_process(command: &mut Command, payload: &serde_json::Value) -> Outpu
         let meta = std::fs::metadata(&lock_path).unwrap();
         let lock_id = format!("{}:{}", meta.dev(), meta.ino());
         let nonce = "test-privacy-nonce";
-        let grant = serde_json::json!({
+        let mut grant = serde_json::json!({
             "schema_version": 1,
             "launch_nonce": nonce,
             "generation": 1,
@@ -105,6 +105,7 @@ fn run_json_process(command: &mut Command, payload: &serde_json::Value) -> Outpu
             "response_id": INSTANCE,
         });
         let grant_path = lifecycle.join("grant.json");
+        super::owned::own_grant(&lifecycle, &mut grant);
         std::fs::write(&grant_path, serde_json::to_vec(&grant).unwrap()).unwrap();
         std::fs::set_permissions(&grant_path, std::fs::Permissions::from_mode(0o600)).unwrap();
         if !env_map.contains_key("BRAIN_STATE_DB") {

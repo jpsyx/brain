@@ -7,6 +7,8 @@
 //! edits and symlinks.
 
 pub(super) const START_HOOK_PRIOR_SHA256: &[&str] = &[
+    // 0.124.0
+    "a533fefb7b6c8c906ffc668258860efb484c63e86354efbbfe5a59aa7f609198",
     // 0.122.0
     "fb20d23b5b03ca60606c0ea7359c5f7c9023a637348c1af2503ffdd9f94acda8",
     // 0.122.1
@@ -43,6 +45,8 @@ pub(super) const STOP_HOOK_PRIOR_SHA256: &[&str] = &[
 ];
 
 pub(super) const RECEIVER_BRIDGE_PRIOR_SHA256: &[&str] = &[
+    // 0.124.0
+    "6609dba7680c6f96f36429b61b6ab1e0dd3443dad1d8fa3450a9c08602278c9d",
     // 0.122.0
     "06c2a2430efb28afb93ac1ed1f6668d0723d6c3331dee3416fc3e4413ebe24e6",
     // 0.122.1

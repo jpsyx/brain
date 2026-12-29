@@ -6027,6 +6027,19 @@ If a reopened Main fails before its agent starts, its claim is given back while 
 
 help-me-pick: implement L3 (hours=2 cause=known material=familiar stakes=high verified=yes)
 
+**Task 8 implementation checkpoint (December 29).** Stage 1 uses version
+0.124.25, superseding the sample 0.124.11. The real schema lives in
+`ownership/schema/record.rs`. Both hooks require grant 2, verify the original
+record file around transactions, and carry versioned binding proof from the
+claim transaction through pending recovery and final binding. The proof names
+TUI, nonce, frontend, native ID, and revision; retries advance the revision even
+for an already-held claim. Final binding and failed-attempt cleanup compare it.
+Skill rotation invalidates the older receipt before releasing its claim, so
+a crash cannot revive that released conversation after record loss.
+Manual receipt-before-bind and skill bind-before-receipt crash paths have focused
+regressions, alongside ordinary/recovery email/SMS parity. No migration,
+compatibility epoch, protocol, or Task 10 reader is activated in this test build.
+
 **Files:**
 - Create: `tests/fixtures/ownership/test_hooks.py`, `tests/ownership_hooks.rs`, `tests/support/ownership_grant.rs`
 - Modify: `scripts/agent_session_start_hook.py`, `scripts/agent_session_stop_hook.py`, `scripts/receiver_observation_bridge.py`, `scripts/pi_brain_extension.ts`, `src/agent/controller/bundle/grant.rs`, `src/agent/controller/preparation.rs`, `src/startup_migration/prompt_free/recognized_digests.rs`, `src/ownership/test_support.rs`, the test grants listed in Step 6, `docs/integrations.md`, `docs/data-model.md`, `docs/adding-an-agent-frontend.md`

@@ -102,9 +102,11 @@ fn create_bundle_with_owner_lock(root: &Path) -> (PathBuf, String, fs::File) {
 }
 
 fn write_grant(lifecycle_dir: &Path, grant: &serde_json::Value) {
+    let mut grant = grant.clone();
+    super::owned::own_grant(lifecycle_dir, &mut grant);
     let path = lifecycle_dir.join("grant.json");
     let _ = fs::remove_file(&path);
-    fs::write(&path, serde_json::to_vec(grant).unwrap()).expect("write grant");
+    fs::write(&path, serde_json::to_vec(&grant).unwrap()).expect("write grant");
     fs::set_permissions(&path, fs::Permissions::from_mode(0o600)).expect("chmod grant");
 }
 

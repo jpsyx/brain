@@ -230,7 +230,8 @@ impl Preparation {
             .with_instance_id(instance_id)
             .with_pid(pid)
             .with_expected_native_id(expected_native_id)
-            .with_response_id(response_id);
+            .with_response_id(response_id)
+            .with_ownership(ownership);
 
         // Expose controller-owned BRAIN_LIFECYCLE_DIR + BRAIN_LAUNCH_NONCE;
         // `grant.json` itself is written only at `Preparation::spawn` inside

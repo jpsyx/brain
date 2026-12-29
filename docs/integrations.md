@@ -2917,9 +2917,10 @@ controller factory and the separate recovery controller. Every actual request
 names its role and title; fresh receiver placeholder IDs remain unclaimed, while
 recovery claims its exact known native ID under the persisted frontend. Claude
 and pi fresh interactive launches claim their supplied ID; Codex waits for native
-binding. Neutral fixtures may still omit ownership. Task 7 builds remain test-only
-until Task 9 installs the matching hooks and migration; the hook scripts,
-compatibility epoch, and protocol are unchanged here.
+binding. Neutral fixtures may still omit ownership. Task 8 now carries the
+record identity in grant 2 and claims native hook events. These builds remain
+test-only until Task 9 installs the matching hooks and migration. The
+compatibility epoch and protocol remain unchanged.
 
 TUI registration validates stored ownership rows and claim storage in the same
 immediate transaction that inserts the TUI, before acquiring the server lease.
@@ -2935,3 +2936,54 @@ TUI's accepted-launch path reloads the saved name, then synchronizes it only aft
 `spawn_prepared` succeeds. Active tabs synchronize their machine title immediately.
 Cancellation therefore retains the original complete-row cleanup authority without
 changing the record's revision or file-identity checks.
+
+
+### M3 hook ownership and binding (Task 8 staging)
+
+Every Claude, Codex, and pi start and stop event goes through the same Python
+bridges. Private launch grant schema 2 adds `tui_id`, `ownership_db`, and
+`ownership_id` from the controller's captured record. A hook opens only that
+existing record with `mode=rw`; it pins a no-follow file descriptor and checks
+its device/inode, private-file metadata, current path, and database record ID
+before claiming and again after the ownership commit. It never creates or
+adopts another record. Claim storage keys are validated before use.
+
+For manual and ordinary/recovery receiver starts, the order is:
+
+1. Acquire `state.db`'s immediate transaction and validate the current launch
+   grant, exact PID, scope, expected native ID, and saved mapping.
+2. Claim the new native ID in the ownership record. A conflict or unavailable
+   record writes private `binding-refused.json` with only `launch_nonce`,
+   `session_id`, and `reason` (`conflict` or `unavailable`), then rolls back.
+3. Stage the pending binding proof, update and commit workspace state. A failed
+   workspace commit drops only a claim newly added by that exact attempt.
+4. Renew workspace authority, publish the receipt, and bind the ownership row
+   only if its revision still matches the proof. Release the previous claim and
+   remove an earlier refusal after an allowed start.
+
+Each successful claim, including a retry of an already-held ID, advances the
+launch revision inside the claim transaction. Receipt schema 1 captures that
+revision together with the exact TUI, nonce, frontend, and native ID. A pending
+receipt embeds the same proof; start/stop crash recovery copies it unchanged.
+It never synthesizes proof from a later ownership read. Old unversioned receipts
+can reconcile workspace lineage but cannot authorize ownership cleanup or the
+lost-record fallback. Final binding and failed-attempt cleanup compare the
+captured revision, so a later event preserves all extra claims.
+
+Skill starts use the private grant lock, claim before readiness, then bind
+before publishing the receipt. A rotation invalidates an older receipt before
+releasing its claim, so a crash cannot reuse that receipt after record loss.
+This intentionally differs from the manual
+receipt-before-bind order. A crash in either order leaves the running
+conversation claimed; an interrupted manual binding can later be settled using
+its original receipt. Ownership commits use SQL `COMMIT`, keeping the first
+Python connection `.commit()` as the existing workspace crash-test boundary.
+
+If the record is missing, replaced, damaged, or unavailable, only the same
+conversation named by a valid versioned receipt for this exact launch may
+continue. A new conversation is refused. Stop events conservatively claim a
+previously unseen turn without changing the saved tab or current native ID;
+normal workspace and receiver completion authorization still controls answer
+publication. A conflicting turn publishes no answer. pi dispatch and delegated
+receiver observations also require grant schema 2. Hook helpers are duplicated
+because installed hooks are standalone files; a parity test keeps them equal.

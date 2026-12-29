@@ -19,6 +19,8 @@ use super::schema::Record;
 pub(crate) use super::test_agent::Agent;
 use crate::agent::AgentKind;
 
+include!("../../tests/support/ownership_grant.rs");
+
 pub(crate) const BOOT: &str = "00000000-0000-0000-0000-00000000b007";
 
 /// This computer as recovery, release and status see it.

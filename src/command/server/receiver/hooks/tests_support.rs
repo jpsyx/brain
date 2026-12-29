@@ -84,7 +84,7 @@ fn run_configured(
                 .get("BRAIN_PID")
                 .and_then(|s| s.parse::<i32>().ok())
                 .unwrap_or(4242);
-            let grant = serde_json::json!({
+            let mut grant = serde_json::json!({
                 "schema_version": 1,
                 "launch_nonce": nonce,
                 "generation": 1,
@@ -99,6 +99,7 @@ fn run_configured(
                 "response_id": map.get("BRAIN_RESPONSE_ID"),
             });
             let grant_path = lifecycle.join("grant.json");
+            crate::ownership::test_support::own_grant(&lifecycle, &mut grant);
             std::fs::write(&grant_path, serde_json::to_vec(&grant).unwrap()).unwrap();
             std::fs::set_permissions(&grant_path, std::fs::Permissions::from_mode(0o600)).unwrap();
             cmd.env("BRAIN_LIFECYCLE_DIR", &lifecycle)

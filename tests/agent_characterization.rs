@@ -4,6 +4,11 @@
 //! scripts. Later adapter extraction copies these externally visible outcomes
 //! rather than treating either frontend's syntax as a new design decision.
 
+mod owned {
+    use brain::ownership::schema::Record;
+    include!("support/ownership_grant.rs");
+}
+
 use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
@@ -95,7 +100,7 @@ fn run_hook(mut command: Command, input: &serde_json::Value) -> std::process::Ou
                 .get("BRAIN_PID")
                 .and_then(|s| s.parse::<i32>().ok())
                 .unwrap_or(4242);
-            let grant = serde_json::json!({
+            let mut grant = serde_json::json!({
                 "schema_version": 1,
                 "launch_nonce": nonce,
                 "generation": 1,
@@ -110,6 +115,7 @@ fn run_hook(mut command: Command, input: &serde_json::Value) -> std::process::Ou
                 "response_id": env_map.get("BRAIN_RESPONSE_ID"),
             });
             let grant_path = lifecycle.join("grant.json");
+            owned::own_grant(&lifecycle, &mut grant);
             std::fs::write(&grant_path, serde_json::to_vec(&grant).unwrap()).unwrap();
             std::fs::set_permissions(&grant_path, std::fs::Permissions::from_mode(0o600)).unwrap();
             command

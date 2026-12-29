@@ -13,6 +13,7 @@ import sqlite3
 import stat
 import sys
 import time
+import urllib.parse
 
 
 
@@ -121,7 +122,7 @@ def _load_verified_grant(launch: dict[str, str | None], instance: str | None, pi
   except OSError:
     return False, None
   g = _read_private_json(os.path.join(lifecycle_dir, "grant.json"), 16384)
-  if not g or g.get("schema_version") != 1 or g.get("launch_nonce") != nonce:
+  if not g or g.get("schema_version") != 2 or g.get("launch_nonce") != nonce:
     return False, None
   gen, role, ch = g.get("generation"), g.get("role"), launch.get("BRAIN_CHANNEL")
   if not isinstance(gen, int) or isinstance(gen, bool) or gen < 1 or role not in ("manual", "skill", "receiver"):
@@ -219,6 +220,210 @@ def _write_ready_marker(kind: str) -> bool:
     return True
   _hook_log("session-start", "ready-marker-error")
   return False
+
+
+def _is_the_record(grant: dict, opened: tuple) -> bool:
+  """Check the pinned open file, its current path and its database identity."""
+  conn, descriptor = opened
+  try:
+    held, found = os.fstat(descriptor), os.lstat(grant["ownership_db"])
+    identities = conn.execute("SELECT record_id FROM meta").fetchall()
+    return (
+      _private_reg_ok(held) and _private_reg_ok(found)
+      and (held.st_dev, held.st_ino) == (found.st_dev, found.st_ino)
+      and len(identities) == 1
+      and grant.get("ownership_id") == f"{identities[0][0]}:{held.st_ino}"
+    )
+  except (OSError, KeyError, TypeError, sqlite3.Error):
+    return False
+
+
+def _binding_proof(grant: dict, session_id: str, receipt: object) -> bool:
+  if not isinstance(receipt, dict):
+    return False
+  revision = receipt.get("revision")
+  return (
+    type(receipt.get("schema_version")) is int and receipt["schema_version"] == 1
+    and isinstance(revision, int) and not isinstance(revision, bool) and revision > 0
+    and isinstance(grant.get("tui_id"), str) and bool(grant["tui_id"])
+    and receipt.get("tui_id") == grant["tui_id"]
+    and receipt.get("launch_nonce") == grant.get("launch_nonce")
+    and receipt.get("frontend") == grant.get("frontend")
+    and receipt.get("session_id") == session_id
+  )
+
+
+def _pending_binding(grant: dict, lifecycle_dir: str, session_id: str) -> dict:
+  pending = _read_private_json(os.path.join(lifecycle_dir, "binding-receipt.pending.json"), 8192) or {}
+  binding = pending.get("binding")
+  if _binding_proof(grant, session_id, binding):
+    return binding
+  return {"session_id": session_id, "launch_nonce": grant.get("launch_nonce")}
+
+
+def _without_record(grant: dict, session_id: str) -> tuple[str, dict | None]:
+  """Only the same already-bound conversation can continue without the record."""
+  receipt = _read_private_json(os.path.join(os.environ.get("BRAIN_LIFECYCLE_DIR", ""), "binding-receipt.json"), 8192)
+  return ("held", receipt) if _binding_proof(grant, session_id, receipt) else ("unavailable", None)
+
+
+def _open_ownership(grant: dict) -> tuple | None:
+  path = grant.get("ownership_db")
+  if not isinstance(path, str) or not os.path.isabs(path):
+    return None
+  descriptor, conn = None, None
+  try:
+    descriptor = os.open(path, os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_NONBLOCK", 0))
+    found = os.fstat(descriptor)
+    identity = grant.get("ownership_id")
+    if not _private_reg_ok(found) or not isinstance(identity, str) or identity.rsplit(":", 1)[-1] != str(found.st_ino):
+      return None
+    conn = sqlite3.connect(f"file:{urllib.parse.quote(path)}?mode=rw", uri=True, timeout=5, isolation_level=None)
+    opened = (conn, descriptor)
+    if conn.execute("PRAGMA user_version").fetchone()[0] != 1 or not _is_the_record(grant, opened):
+      return None
+    conn.execute("PRAGMA synchronous = OFF")
+    conn.execute("PRAGMA foreign_keys = ON")
+    result = opened
+    conn, descriptor = None, None
+    return result
+  except (OSError, sqlite3.Error):
+    return None
+  finally:
+    if conn is not None:
+      conn.close()
+    if descriptor is not None:
+      os.close(descriptor)
+
+
+def _close_ownership(opened: tuple) -> None:
+  conn, descriptor = opened
+  try:
+    conn.close()
+  finally:
+    os.close(descriptor)
+
+
+def _claim_native(grant: dict, session_id: str) -> tuple[str, dict | None]:
+  """Claim first, capturing the revision inside this exact claim transaction."""
+  opened = _open_ownership(grant)
+  if opened is None:
+    return _without_record(grant, session_id)
+  conn, _ = opened
+  frontend, nonce = grant["frontend"], grant["launch_nonce"]
+  try:
+    conn.execute("BEGIN IMMEDIATE")
+    if not _is_the_record(grant, opened):
+      return _without_record(grant, session_id)
+    # Match the Rust storage boundary before relying on uniqueness or indexes.
+    conn.execute("SELECT frontend, native_id, launch_nonce, claimed_at FROM claims INDEXED BY claims_by_launch LIMIT 0")
+    keys = [r[0] for r in conn.execute("SELECT name FROM pragma_table_info('claims') WHERE pk > 0 ORDER BY pk")]
+    index = [r[0] for r in conn.execute("SELECT name FROM pragma_index_info('claims_by_launch') ORDER BY seqno")]
+    if keys != ["frontend", "native_id"] or index != ["launch_nonce"]:
+      return "unavailable", None
+    launch = conn.execute(
+      "SELECT state, revision FROM launches WHERE launch_nonce = ? AND tui_id = ? AND frontend = ? AND workspace_id = ?",
+      (nonce, grant.get("tui_id"), frontend, grant["workspace_id"]),
+    ).fetchone()
+    if launch is None or launch[0] not in ("spawning", "running") or type(launch[1]) is not int or launch[1] < 1:
+      return "unavailable", None
+    added = conn.execute(
+      "INSERT INTO claims (frontend, native_id, launch_nonce, claimed_at) VALUES (?, ?, ?, ?) ON CONFLICT DO NOTHING",
+      (frontend, session_id, nonce, int(time.time())),
+    ).rowcount == 1
+    owner = conn.execute(
+      "SELECT launch_nonce FROM claims WHERE frontend = ? AND native_id = ?", (frontend, session_id)
+    ).fetchone()
+    if owner != (nonce,):
+      return "conflict", None
+    revision = launch[1] + 1
+    conn.execute("UPDATE launches SET revision = ?, updated_at = ? WHERE launch_nonce = ?", (revision, int(time.time()), nonce))
+    receipt = {"schema_version": 1, "tui_id": grant["tui_id"], "launch_nonce": nonce,
+               "frontend": frontend, "session_id": session_id, "revision": revision}
+    if not _is_the_record(grant, opened):
+      return _without_record(grant, session_id)
+    conn.execute("COMMIT")
+    if not _is_the_record(grant, opened):
+      return _without_record(grant, session_id)
+    return ("new" if added else "held"), receipt
+  except sqlite3.Error:
+    return _without_record(grant, session_id)
+  finally:
+    _close_ownership(opened)
+
+
+def _bind_native(grant: dict, session_id: str, previous: str | None, receipt: dict) -> None:
+  """A stale receipt cannot change the current ID or release any old claim."""
+  if not _binding_proof(grant, session_id, receipt):
+    return
+  opened = _open_ownership(grant)
+  if opened is None:
+    return
+  conn, _ = opened
+  frontend, nonce = grant["frontend"], grant["launch_nonce"]
+  try:
+    conn.execute("BEGIN IMMEDIATE")
+    if not _is_the_record(grant, opened):
+      return
+    current = conn.execute(
+      "SELECT native_id FROM launches WHERE launch_nonce = ? AND tui_id = ? AND frontend = ? "
+      "AND workspace_id = ? AND revision = ? AND state IN ('spawning', 'running') "
+      "AND EXISTS (SELECT 1 FROM claims WHERE frontend = ? AND native_id = ? AND launch_nonce = ?)",
+      (nonce, grant["tui_id"], frontend, grant["workspace_id"], receipt["revision"], frontend, session_id, nonce),
+    ).fetchone()
+    if current is None:
+      return
+    conn.execute(
+      "DELETE FROM claims WHERE launch_nonce = ? AND frontend = ? AND native_id != ? AND native_id IN (?, ?)",
+      (nonce, frontend, session_id, previous, current[0]),
+    )
+    conn.execute(
+      "UPDATE launches SET native_id = ?, revision = revision + 1, updated_at = ? WHERE launch_nonce = ?",
+      (session_id, int(time.time()), nonce),
+    )
+    if _is_the_record(grant, opened):
+      conn.execute("COMMIT")
+      _is_the_record(grant, opened)
+  except sqlite3.Error:
+    pass
+  finally:
+    _close_ownership(opened)
+
+
+def _drop_new_claim(grant: dict, session_id: str, receipt: dict) -> None:
+  """Undo only this uncommitted attempt, never a later retry of the same ID."""
+  if not _binding_proof(grant, session_id, receipt):
+    return
+  opened = _open_ownership(grant)
+  if opened is None:
+    return
+  conn, _ = opened
+  try:
+    conn.execute("BEGIN IMMEDIATE")
+    if not _is_the_record(grant, opened):
+      return
+    removed = conn.execute(
+      "DELETE FROM claims WHERE frontend = ? AND native_id = ? AND launch_nonce = ? "
+      "AND EXISTS (SELECT 1 FROM launches WHERE launch_nonce = ? AND tui_id = ? AND frontend = ? "
+      "AND revision = ? AND state IN ('spawning', 'running') AND (native_id IS NULL OR native_id != ?))",
+      (grant["frontend"], session_id, grant["launch_nonce"], grant["launch_nonce"], grant["tui_id"],
+       grant["frontend"], receipt["revision"], session_id),
+    ).rowcount
+    if removed:
+      conn.execute("UPDATE launches SET revision = revision + 1 WHERE launch_nonce = ?", (grant["launch_nonce"],))
+    if _is_the_record(grant, opened):
+      conn.execute("COMMIT")
+  except sqlite3.Error:
+    pass
+  finally:
+    _close_ownership(opened)
+
+
+def _write_refusal(lifecycle_dir: str, nonce: str, session_id: str, reason: str) -> None:
+  """Content-free notice; the TUI independently verifies this launch's refusal."""
+  _atomic_write_private_json(
+    lifecycle_dir, "binding-refused.json", {"launch_nonce": nonce, "session_id": session_id, "reason": reason},
+  )
 
 
 def _has_manual_sessions_table(conn: sqlite3.Connection) -> bool:
@@ -334,12 +539,33 @@ def main() -> None:
         _hook_log("session-start", "grant-lock-invalid")
         return
       fcntl.flock(lock_fd, fcntl.LOCK_EX)
-      ok, _ = _load_verified_grant(launch, None, pid, expect_skill=True)
-      if ok:
-        if _write_ready_marker(launch["BRAIN_AGENT_KIND"]):
-          _hook_log("session-start", "skill-ready")
-      else:
+      ok, grant = _load_verified_grant(launch, None, pid, expect_skill=True)
+      if not ok or not isinstance(grant, dict):
         _hook_log("session-start", "grant-revoked")
+        return
+      claim, binding = _claim_native(grant, session_id)
+      if claim not in ("new", "held"):
+        _hook_log("session-start", f"ownership-{claim}")
+        _write_refusal(lifecycle_dir, grant["launch_nonce"], session_id, claim)
+      elif _write_ready_marker(launch["BRAIN_AGENT_KIND"]):
+        receipt_path = os.path.join(lifecycle_dir, "binding-receipt.json")
+        prior = _read_private_json(receipt_path, 8192)
+        if not _binding_proof(grant, session_id, prior):
+          # Skill binding releases the old claim before the new receipt exists.
+          # Never leave the old receipt usable as lost-record authority.
+          try:
+            os.unlink(receipt_path)
+          except FileNotFoundError:
+            pass
+          except OSError:
+            _hook_log("session-start", "receipt-invalidate-error")
+            return
+        _bind_native(grant, session_id, None, binding)
+        _atomic_write_private_json(
+          lifecycle_dir, "binding-receipt.json", binding
+        )
+        _unlink_quiet(os.path.join(lifecycle_dir, "binding-refused.json"))
+        _hook_log("session-start", "skill-ready")
     finally:
       try:
         fcntl.flock(lock_fd, fcntl.LOCK_UN)
@@ -352,6 +578,8 @@ def main() -> None:
   lifecycle_dir = os.environ.get("BRAIN_LIFECYCLE_DIR") or ""
   pending_path = os.path.join(lifecycle_dir, "binding-receipt.pending.json") if lifecycle_dir else ""
   wrote_pending = False
+  claim: str | None = None
+  db_committed = False
 
   try:
     conn = sqlite3.connect(db_path, timeout=5, isolation_level=None)
@@ -422,7 +650,7 @@ def main() -> None:
         if not _atomic_write_private_json(
           lifecycle_dir,
           "binding-receipt.json",
-          {"session_id": prior_owned_session, "launch_nonce": nonce},
+          _pending_binding(grant, lifecycle_dir, prior_owned_session),
         ):
           _hook_log("session-start", "receipt-reconcile-error")
           conn.rollback()
@@ -449,6 +677,14 @@ def main() -> None:
       else:
         prior_owned_session = session_id if exact else lineage[0]
 
+    # The machine-wide owner comes first. Lock order: state.db, then ownership.
+    claim, binding = _claim_native(grant, session_id)
+    if claim not in ("new", "held"):
+      _hook_log("session-start", f"ownership-{claim}")
+      _write_refusal(lifecycle_dir, nonce, session_id, claim)
+      conn.rollback()
+      return
+
     # Reject any occupied target row (including same-instance / different-PID).
     target_existed = False
     target_prior_row = None
@@ -462,6 +698,7 @@ def main() -> None:
       if target is not None:
         if target[1] is not None:
           _hook_log("session-start", "target-conflict")
+          _write_refusal(lifecycle_dir, nonce, session_id, "conflict")
           conn.rollback()
           return
         target_existed, target_prior_row = True, target
@@ -478,7 +715,7 @@ def main() -> None:
       if not _atomic_write_private_json(
         lifecycle_dir,
         "binding-receipt.pending.json",
-        {"launch_nonce": nonce, "from_session_id": prior_owned_session, "to_session_id": session_id, "provisional": is_provisional},
+        {"launch_nonce": nonce, "from_session_id": prior_owned_session, "to_session_id": session_id, "provisional": is_provisional, "binding": binding},
       ):
         _hook_log("session-start", "pending-receipt-error")
         conn.rollback()
@@ -517,6 +754,7 @@ def main() -> None:
         (instance, *scope, prior_owned_session, pid),
       )
     conn.commit()
+    db_committed = True
   except Exception as error:
     _hook_log("session-start", f"error-{type(error).__name__}")
     if wrote_pending:
@@ -528,6 +766,9 @@ def main() -> None:
       pass
     conn.close()
     return
+  finally:
+    if claim == "new" and not db_committed:
+      _drop_new_claim(grant, session_id, binding)
 
   # Transaction 2: Renew BEGIN IMMEDIATE + grant + DB authority before publishing.
   try:
@@ -545,7 +786,7 @@ def main() -> None:
       return
     if nonce:
       if not _atomic_write_private_json(
-        lifecycle_dir, "binding-receipt.json", {"session_id": session_id, "launch_nonce": nonce}
+        lifecycle_dir, "binding-receipt.json", binding
       ):
         # Compensating rollback only if session_id is still active and prior can be cleanly re-locked.
         status_row = conn.execute(
@@ -593,10 +834,14 @@ def main() -> None:
               rolled_back = True
         if not rolled_back:
           conn.rollback()
+        elif claim == "new":
+          _drop_new_claim(grant, session_id, binding)
         _hook_log("session-start", "receipt-write-error")
         return
       if wrote_pending:
         _unlink_quiet(pending_path)
+      _bind_native(grant, session_id, prior_owned_session, binding)
+      _unlink_quiet(os.path.join(lifecycle_dir, "binding-refused.json"))
     if not _write_ready_marker(launch["BRAIN_AGENT_KIND"]):
       conn.commit()
       return

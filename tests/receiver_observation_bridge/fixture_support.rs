@@ -111,7 +111,7 @@ pub(super) fn attach_live_receiver_grant(command: &mut Command, kind: &str) -> T
     let lock_id = format!("{}:{}", lock_meta.dev(), lock_meta.ino());
     let nonce = "test-observation-bridge-nonce";
     let grant_path = lifecycle.join("grant.json");
-    let grant = serde_json::json!({
+    let mut grant = serde_json::json!({
         "schema_version": 1,
         "launch_nonce": nonce,
         "generation": 1,
@@ -125,6 +125,7 @@ pub(super) fn attach_live_receiver_grant(command: &mut Command, kind: &str) -> T
         "pid": 4242,
         "response_id": JOB_TOKEN,
     });
+    super::owned::own_grant(&lifecycle, &mut grant);
     std::fs::write(&grant_path, serde_json::to_vec(&grant).unwrap()).unwrap();
     std::fs::set_permissions(&grant_path, std::fs::Permissions::from_mode(0o600)).unwrap();
     let state_db = dir.path().join("state.db");

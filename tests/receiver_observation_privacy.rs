@@ -1,4 +1,9 @@
 use std::path::PathBuf;
+mod owned {
+    use brain::ownership::schema::Record;
+    include!("support/ownership_grant.rs");
+}
+
 use std::process::Command;
 
 use brain::agent::{
@@ -268,7 +273,7 @@ fn pi_extension_submit_tool_and_settled_paths_do_not_log_or_snapshot_private_con
         let meta = std::fs::metadata(&lock_path).unwrap();
         let lock_id = format!("{}:{}", meta.dev(), meta.ino());
         let nonce = "test-pi-privacy-nonce";
-        let grant = serde_json::json!({
+        let mut grant = serde_json::json!({
             "schema_version": 1,
             "launch_nonce": nonce,
             "generation": 1,
@@ -283,6 +288,7 @@ fn pi_extension_submit_tool_and_settled_paths_do_not_log_or_snapshot_private_con
             "response_id": INSTANCE,
         });
         let grant_path = lifecycle.join("grant.json");
+        owned::own_grant(&lifecycle, &mut grant);
         std::fs::write(&grant_path, serde_json::to_vec(&grant).unwrap()).unwrap();
         std::fs::set_permissions(&grant_path, std::fs::Permissions::from_mode(0o600)).unwrap();
         cmd.env("BRAIN_LIFECYCLE_DIR", &lifecycle)
