@@ -58,6 +58,10 @@ fn retire_sessions(home: &Path) -> Result<()> {
     Ok(())
 }
 
+pub(super) fn preflight_down(home: &Path) -> Result<()> {
+    files::verify_restorable(home).map(drop)
+}
+
 pub(super) fn down(home: &Path) -> Result<()> {
     let roots = files::verify_restorable(home)?;
     for state in super::receiver_model::workspace_states(home) {

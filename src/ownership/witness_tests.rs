@@ -270,7 +270,7 @@ fn removing_everything_leaves_a_computer_that_never_had_a_record() {
     for _ in 0..2 {
         drop(Record::open(home.path(), BOOT).unwrap());
         remove_all(home.path(), BOOT).unwrap();
-        assert!(!super::schema::is_present(home.path()));
+        assert!(!super::schema::is_present(home.path()).unwrap());
         remove_all(home.path(), BOOT).unwrap();
     }
     // Interrupted after the record was deleted.

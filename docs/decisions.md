@@ -8300,8 +8300,13 @@ claim cannot disappear behind a join. There is no force option. A second
 writer could corrupt a conversation, and a computer restart proves that no
 process from the earlier boot survives.
 
-The witness lock spans the hook restore. The record is removed only after
-every hook has been restored. Marking the note unfinished before deleting
+A directory lookup error cannot prove the record or its note absent. A
+missing `record` field cannot prove that creation was interrupted. Both
+would let an older Brain discard claims it cannot inspect.
+
+The witness lock spans the hook restore. Brain checks an existing lock
+before recovery and avoids creating a missing lock for a protected launch.
+The record is removed only after every hook has been restored. Marking the note unfinished before deleting
 the record makes an interrupted removal safe to retry. The note directory
 is removed last. An older agent left by a crash before the upgrade has no
 ownership evidence and is outside this guarantee.

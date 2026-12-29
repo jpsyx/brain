@@ -1,4 +1,4 @@
-fn abandoned_launch(fixture: &Fixture) -> rusqlite::Connection {
+pub(super) fn abandoned_launch(fixture: &Fixture) -> rusqlite::Connection {
     let mut ended = Command::new("true").spawn().unwrap();
     ended.wait().unwrap();
     let record = rusqlite::Connection::open(&record_files(fixture)[0]).unwrap();
@@ -124,4 +124,123 @@ fn a_known_guard_receives_a_stop_request_before_removal() {
     succeeded(&output);
     assert!(hooks_match(&fixture, FROZEN));
     assert!(nothing_is_left(&fixture));
+}
+
+#[test]
+fn an_inaccessible_witness_is_not_proof_of_absence_for_a_separate_registry() {
+    use std::os::unix::fs::PermissionsExt as _;
+
+    let mut fixture = machine_with_a_record();
+    let [records, notes] = directories(&fixture);
+    let registry = fixture.home.join("other-config/brain");
+    std::fs::create_dir_all(&registry).unwrap();
+    for entry in ["env.json", "migrations"] {
+        std::fs::rename(
+            fixture.xdg_config.join("brain").join(entry),
+            registry.join(entry),
+        )
+        .unwrap();
+    }
+    fixture.xdg_config = fixture.home.join("other-config");
+    std::fs::remove_dir_all(&records).unwrap();
+    let parent = notes.parent().unwrap();
+    let previous = std::fs::metadata(parent).unwrap().permissions();
+    std::fs::set_permissions(parent, std::fs::Permissions::from_mode(0o000)).unwrap();
+    let output = fixture.acknowledged_down(LAST_WITHOUT_OWNERSHIP);
+    std::fs::set_permissions(parent, previous).unwrap();
+
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(!output.status.success(), "{stderr}");
+    assert!(stderr.contains("Brain was not downgraded"), "{stderr}");
+    assert!(hooks_match(&fixture, "scripts"));
+    assert!(notes.join("lock").exists());
+    assert!(!records.exists());
+    assert_eq!(
+        std::fs::read_to_string(registry.join("migrations/version"))
+            .unwrap()
+            .trim(),
+        env!("CARGO_PKG_VERSION")
+    );
+}
+
+#[test]
+fn a_missing_record_key_cannot_authorize_removal_of_a_protected_launch() {
+    let fixture = machine_with_a_record();
+    let _record = abandoned_launch(&fixture);
+    let file = &record_files(&fixture)[0];
+    let note = directories(&fixture)[1].join(file.with_extension("json").file_name().unwrap());
+    let original = std::fs::read(file).unwrap();
+    let malformed = br#"{"schema_version":1}"#;
+    std::fs::write(&note, malformed).unwrap();
+
+    let output = fixture.acknowledged_down(LAST_WITHOUT_OWNERSHIP);
+
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(!output.status.success(), "{stderr}");
+    assert!(stderr.contains("restart this computer"), "{stderr}");
+    assert_eq!(std::fs::read(&note).unwrap(), malformed);
+    assert_eq!(std::fs::read(file).unwrap(), original);
+    assert!(hooks_match(&fixture, "scripts"));
+}
+
+#[test]
+fn a_protected_refusal_does_not_create_a_missing_witness_lock() {
+    let fixture = machine_with_a_record();
+    let record = abandoned_launch(&fixture);
+    let lock = directories(&fixture)[1].join("lock");
+    std::fs::remove_file(&lock).unwrap();
+
+    let output = fixture.acknowledged_down(LAST_WITHOUT_OWNERSHIP);
+
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(!output.status.success(), "{stderr}");
+    assert!(
+        stderr.contains("brain server release codex launch:abcdef12"),
+        "{stderr}"
+    );
+    assert!(!lock.exists());
+    assert!(hooks_match(&fixture, "scripts"));
+
+    record
+        .execute("UPDATE launches SET state = 'claimed'", [])
+        .unwrap();
+    succeeded(&fixture.acknowledged_down(LAST_WITHOUT_OWNERSHIP));
+    assert!(nothing_is_left(&fixture));
+}
+
+#[test]
+fn an_existing_witness_lock_check_precedes_recovery() {
+    let fixture = machine_with_a_record();
+    let record = abandoned_launch(&fixture);
+    record
+        .execute("UPDATE launches SET state = 'claimed'", [])
+        .unwrap();
+    let lock = directories(&fixture)[1].join("lock");
+    std::fs::remove_file(&lock).unwrap();
+    std::fs::create_dir(&lock).unwrap();
+    let file = &record_files(&fixture)[0];
+    let before = std::fs::read(file).unwrap();
+
+    let output = fixture.acknowledged_down(LAST_WITHOUT_OWNERSHIP);
+
+    assert!(!output.status.success());
+    assert!(hooks_match(&fixture, "scripts"));
+    assert!(std::fs::read(file).unwrap() == before, "premature recovery");
+}
+
+#[test]
+fn an_unproven_tui_refusal_does_not_create_a_missing_witness_lock() {
+    let fixture = machine_with_a_record();
+    let record = abandoned_launch(&fixture);
+    record
+        .execute("UPDATE tuis SET pid = ?1", [std::process::id()])
+        .unwrap();
+    let lock = directories(&fixture)[1].join("lock");
+    std::fs::remove_file(&lock).unwrap();
+
+    let output = fixture.acknowledged_down(LAST_WITHOUT_OWNERSHIP);
+
+    assert!(!output.status.success());
+    assert!(!lock.exists());
+    assert!(hooks_match(&fixture, "scripts"));
 }

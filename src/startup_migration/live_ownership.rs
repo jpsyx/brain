@@ -14,7 +14,7 @@ use super::prompt_free::transition;
 use super::{live, session_grant};
 use crate::ownership::handle::Home;
 use crate::ownership::process::boot_id;
-use crate::ownership::schema::{self, Record, RecordError};
+use crate::ownership::schema::{self, Record, RecordError, RecordFile};
 
 /// The managed files 0.124.0 installs that differ from this release's.
 const LAST_RELEASE: [(&str, &[u8], bool); 4] = [
@@ -49,7 +49,7 @@ pub(super) fn up(home: &Path) -> Result<()> {
 
     // A TUI must open the exact record again before launching. An unavailable
     // record must not block commands that start no agents.
-    if !schema::is_present(home)
+    if matches!(schema::is_present(home), Ok(false))
         && let Err(error) = create_record(home)
     {
         crate::logging::log(format!(
@@ -85,10 +85,17 @@ pub(super) fn down(home: &Path) -> Result<()> {
         session_grant::validate_registry_and_roots(&store, home, false)?.unwrap_or_default();
     for root in &roots {
         session_grant::verify_safe_workspace_root(root, home)?;
-        transition::verify_workspace_for_downgrade(root)?;
+        transition::verify_before_restore(root)?;
+        let hooks = root.join(".brain/hooks");
+        if hooks.try_exists()? {
+            for (name, bytes, executable) in LAST_RELEASE {
+                transition::verify_write(&hooks.join(name), bytes, executable)?;
+            }
+        }
     }
 
     let computer = schema::is_present(home)
+        .context("Brain was not downgraded")?
         .then(|| Home::new(home.to_path_buf(), live::lock_held))
         .transpose()
         .context("Brain could not tell when this computer started")?;
@@ -117,18 +124,15 @@ pub(super) fn down(home: &Path) -> Result<()> {
 }
 
 fn settle_leftovers(computer: &Home) -> Result<schema::Removal<'_>> {
-    // Inspect before taking the writer lock, which can create a missing lock
-    // file. A lost or damaged record must stay untouched.
-    let record = Record::open_read_only(&computer.path, &computer.boot_id)?;
-    if let Some(record) = &record {
-        record.validated_contents()?;
-    }
-    let removal = schema::Removal::prepare(&computer.path, &computer.boot_id)?;
-    let Some(record) = record else {
-        return Ok(removal);
+    let prepare = || schema::Removal::prepare(&computer.path, &computer.boot_id);
+    let Some(record) = Record::open_read_only(&computer.path, &computer.boot_id)? else {
+        return Ok(prepare()?);
     };
+    record.validated_contents()?;
     let file = record.file.clone();
     drop(record);
+    let held = schema::Removal::lock_existing(&computer.path, &computer.boot_id)?;
+    file.require_current()?;
 
     // The guard alone may signal an agent. Recovery waits for proof that
     // every member of the process group stopped.
@@ -147,6 +151,19 @@ fn settle_leftovers(computer: &Home) -> Result<schema::Removal<'_>> {
         }
         bail!("Run each command. If it cannot clear one, restart this computer and try again.");
     }
+    // A refusal must not recreate a missing lock. If it was missing, check
+    // before creating it and again under the lock that spans the restore.
+    let removal = if let Some(removal) = held {
+        removal
+    } else {
+        require_empty(computer, &file)?;
+        prepare()?
+    };
+    require_empty(computer, &file)?;
+    Ok(removal)
+}
+
+fn require_empty(computer: &Home, file: &RecordFile) -> Result<()> {
     file.require_current()?;
     let record =
         Record::open_read_only(&computer.path, &computer.boot_id)?.ok_or(RecordError::Lost)?;
@@ -158,5 +175,5 @@ fn settle_leftovers(computer: &Home) -> Result<schema::Removal<'_>> {
         remaining.tuis.is_empty() && remaining.owners.is_empty(),
         "A Brain TUI may still be open. Close it and try again."
     );
-    Ok(removal)
+    Ok(())
 }

@@ -56,10 +56,9 @@ pub fn remove_earlier_boots(home: &Path, boot_id: &str) -> std::io::Result<()> {
 }
 
 /// Whether this computer keeps anything about ownership, or did.
-#[must_use]
-pub fn is_present(home: &Path) -> bool {
-    fs::symlink_metadata(ownership_dir(home)).is_ok()
-        || fs::symlink_metadata(witness::witness_dir(home)).is_ok()
+pub fn is_present(home: &Path) -> Result<bool, RecordError> {
+    Ok(exists(&ownership_dir(home)).map_err(|_| RecordError::Lost)?
+        || exists(&witness::witness_dir(home)).map_err(|_| RecordError::Lost)?)
 }
 
 /// Hold the witness lock across the hook restore. An unusable lock must
@@ -71,6 +70,17 @@ pub(crate) struct Removal<'a> {
 }
 
 impl<'a> Removal<'a> {
+    pub(crate) fn lock_existing(
+        home: &'a Path,
+        boot_id: &'a str,
+    ) -> Result<Option<Self>, RecordError> {
+        Ok(witness::Writer::lock_existing(home)?.map(|writer| Self {
+            home,
+            boot_id,
+            writer: Some(writer),
+        }))
+    }
+
     pub(crate) fn prepare(home: &'a Path, boot_id: &'a str) -> Result<Self, RecordError> {
         let writer = exists(&witness::witness_dir(home))?
             .then(|| witness::Writer::lock(home))

@@ -192,27 +192,10 @@ fn a_damaged_record_blocks_downgrade_without_touching_hooks_or_machine_state() {
     );
 }
 
-#[test]
-fn direct_downgrade_also_checks_live_guards_even_without_legacy_process_files() {
-    use brain::startup_migration::live::LiveGuard;
-    let fixture = machine_with_a_record();
-    let tui = LiveGuard::register_tui(
-        &fixture.home,
-        brain::workspace::WorkspaceId::new(),
-        "family",
-    )
-    .unwrap();
-    let server = LiveGuard::register_server(&fixture.home).unwrap();
-    for guard in [tui, server] {
-        let output = fixture.acknowledged_down(LAST_WITHOUT_OWNERSHIP);
-        assert!(!output.status.success());
-        assert!(hooks_match(&fixture, "scripts"));
-        assert_eq!(record_files(&fixture).len(), 1);
-        drop(guard);
-    }
-    succeeded(&fixture.acknowledged_down(LAST_WITHOUT_OWNERSHIP));
-    assert!(hooks_match(&fixture, FROZEN));
-    assert!(nothing_is_left(&fixture));
+mod deferred {
+    use super::*;
+
+    include!("live_ownership/deferred.rs");
 }
 
 #[test]
@@ -280,33 +263,27 @@ fn a_damaged_witness_lock_blocks_downgrade_before_hook_replacement() {
 }
 
 #[test]
-fn direct_installer_handoff_cannot_cross_the_epoch_of_an_open_tui() {
-    use brain::startup_migration::live::{LiveGuard, LiveKind, LiveRecord};
-    let fixture = machine_on_the_last_release();
-    let _tui = LiveGuard::register_at(
-        &fixture.home,
-        &LiveRecord {
-            schema_version: 1,
-            kind: LiveKind::Tui,
-            pid: std::process::id(),
-            version: LAST_WITHOUT_OWNERSHIP.into(),
-            compat_epoch: 4,
-            workspace_id: None,
-            workspace_name: Some("family".into()),
-        },
-    )
-    .unwrap();
+fn only_rollback_crossing_the_opencode_boundary_checks_a_custom_plugin() {
+    let fixture = machine_with_a_record();
+    let plugin = fixture.work.join(".opencode/plugins/brain.js");
+    std::fs::create_dir_all(plugin.parent().unwrap()).unwrap();
+    let custom = b"// My plugin\n";
+    std::fs::write(&plugin, custom).unwrap();
 
-    let output = fixture.run(&[
-        "__migrate",
-        "--from-version",
-        LAST_WITHOUT_OWNERSHIP,
-        "--to-version",
-        env!("CARGO_PKG_VERSION"),
-    ]);
+    let deep = fixture.acknowledged_down("0.123.1");
+    assert!(!deep.status.success());
+    assert!(String::from_utf8_lossy(&deep.stderr).contains("brain.js"));
+    assert_eq!(record_files(&fixture).len(), 1);
+    assert!(hooks_match(&fixture, "scripts"));
 
-    assert!(!output.status.success());
-    assert!(String::from_utf8_lossy(&output.stderr).contains("family"));
+    succeeded(&fixture.acknowledged_down(LAST_WITHOUT_OWNERSHIP));
+    assert_eq!(std::fs::read(plugin).unwrap(), custom);
     assert!(hooks_match(&fixture, FROZEN));
     assert!(nothing_is_left(&fixture));
+}
+
+mod writes {
+    use super::*;
+
+    include!("live_ownership/writes.rs");
 }

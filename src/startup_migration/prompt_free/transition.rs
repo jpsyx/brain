@@ -5,13 +5,18 @@
 //! The downgrades also install the OpenCode plugin of the version they return
 //! to. Removing it on the way up belongs to `super::super::opencode_removal`.
 
-use std::fs::{self, File, OpenOptions};
-use std::io::{Read as _, Write as _};
-use std::os::unix::fs::{MetadataExt as _, OpenOptionsExt as _, PermissionsExt as _};
+mod atomic;
+
+pub(in crate::startup_migration) use atomic::{
+    atomic_write, verify_parent_for_write, verify_write,
+};
+
+use std::fs::{self, OpenOptions};
+use std::io::Read as _;
+use std::os::unix::fs::{MetadataExt as _, OpenOptionsExt as _};
 use std::path::Path;
 
 use anyhow::{Context as _, Result, bail};
-use brain_sync::durable::SyncDurably as _;
 use serde_json::Value;
 use sha2::{Digest as _, Sha256};
 
@@ -71,8 +76,17 @@ const OPENCODE_M1_BASELINE: &[u8] = include_bytes!("../assets/m1/opencode_brain_
 const OPENCODE_M2_PREDECESSOR: &[u8] = include_bytes!("../assets/m2/opencode_brain_plugin.js");
 const OPENCODE_LAST: &[u8] = include_bytes!("../assets/v0_123_1/opencode_brain_plugin.js");
 
-/// Verify every managed path and JSON file under `root` BEFORE mutating anything.
+/// Verify every managed path and every required replacement before the first write.
 pub(in crate::startup_migration) fn verify_workspace(root: &Path) -> Result<()> {
+    check_workspace(root, true)
+}
+
+/// The reverse step supplies its own frozen target bytes and checks those writes.
+pub(in crate::startup_migration) fn verify_before_restore(root: &Path) -> Result<()> {
+    check_workspace(root, false)
+}
+
+fn check_workspace(root: &Path, installing_current: bool) -> Result<()> {
     if !root.is_dir() {
         bail!("workspace root is unavailable: {}", root.display());
     }
@@ -88,6 +102,9 @@ pub(in crate::startup_migration) fn verify_workspace(root: &Path) -> Result<()> 
             asset.current,
             asset.prior_sha256,
         )?;
+        if installing_current {
+            verify_write(&path, asset.current, asset.executable)?;
+        }
     }
     for (rel_json, style) in [
         (".claude/settings.json", HookCommandStyle::ClaudeProjectDir),
@@ -95,25 +112,20 @@ pub(in crate::startup_migration) fn verify_workspace(root: &Path) -> Result<()> 
     ] {
         let path = root.join(rel_json);
         reject_symlink(&path)?;
-        if path.exists() {
-            let bytes = read_regular_confined_file(&path)?;
-            let mut parsed: Value = serde_json::from_slice(&bytes)
-                .with_context(|| format!("parse managed hook settings {}", path.display()))?;
-            if !parsed.is_object() {
-                bail!("managed hook settings must be a JSON object: {}", path.display());
-            }
-            // Dry-run the hook JSON update so malformed `hooks` structures fail
-            // BEFORE any registry barrier or file mutation occurs.
-            replace_managed_event_commands(&mut parsed, style, HookLayout::Private)
-                .with_context(|| format!("validate managed hook settings {}", path.display()))?;
+        let mut parsed = read_hook_json(&path)?;
+        // Validate the JSON shape even when restoring only the scripts.
+        replace_managed_event_commands(&mut parsed, style, HookLayout::Private)
+            .with_context(|| format!("validate managed hook settings {}", path.display()))?;
+        if installing_current {
+            verify_write(&path, &render_hook_json(&parsed)?, false)?;
         }
     }
     Ok(())
 }
 
-/// [`verify_workspace`], plus the OpenCode plugin paths a downgrade writes.
+/// [`verify_before_restore`], plus the OpenCode plugin paths older releases manage.
 pub(in crate::startup_migration) fn verify_workspace_for_downgrade(root: &Path) -> Result<()> {
-    verify_workspace(root)?;
+    verify_before_restore(root)?;
     for rel_dir in [".opencode", ".opencode/plugins"] {
         reject_symlink(&root.join(rel_dir))?;
     }
@@ -309,20 +321,35 @@ fn verify_recognized_file(
     }
 }
 
+fn read_hook_json(path: &Path) -> Result<Value> {
+    if !path.try_exists()? {
+        return Ok(serde_json::json!({}));
+    }
+    let bytes = read_regular_confined_file(path)?;
+    let parsed: Value = serde_json::from_slice(&bytes)
+        .with_context(|| format!("parse managed hook settings {}", path.display()))?;
+    if !parsed.is_object() {
+        bail!(
+            "managed hook settings must be a JSON object: {}",
+            path.display()
+        );
+    }
+    Ok(parsed)
+}
+
+fn render_hook_json(doc: &Value) -> Result<Vec<u8>> {
+    let mut rendered = serde_json::to_vec_pretty(doc)?;
+    rendered.push(b'\n');
+    Ok(rendered)
+}
+
 fn update_hook_json(path: &Path, style: HookCommandStyle, layout: HookLayout) -> Result<()> {
     if let Some(parent) = path.parent() {
         fs::create_dir_all(parent)?;
     }
-    let mut doc = if path.exists() {
-        let bytes = fs::read(path)?;
-        serde_json::from_slice::<Value>(&bytes)?
-    } else {
-        serde_json::json!({})
-    };
+    let mut doc = read_hook_json(path)?;
     replace_managed_event_commands(&mut doc, style, layout)?;
-    let mut rendered = serde_json::to_string_pretty(&doc)?;
-    rendered.push('\n');
-    atomic_write(path, rendered.as_bytes(), false)
+    atomic_write(path, &render_hook_json(&doc)?, false)
 }
 
 fn replace_managed_event_commands(
@@ -371,43 +398,6 @@ fn replace_managed_event_commands(
                 }]
             }));
         }
-    }
-    Ok(())
-}
-
-pub(in crate::startup_migration) fn atomic_write(path: &Path, bytes: &[u8], executable: bool) -> Result<()> {
-    let mode = if executable { 0o755 } else { 0o644 };
-    if let Ok(existing_meta) = fs::symlink_metadata(path)
-        && existing_meta.file_type().is_file()
-        && (existing_meta.mode() & 0o777) == mode
-        && fs::read(path).ok().as_deref() == Some(bytes)
-    {
-        return Ok(());
-    }
-    let parent = path
-        .parent()
-        .ok_or_else(|| anyhow::anyhow!("missing parent directory for {}", path.display()))?;
-    let file_name = path
-        .file_name()
-        .and_then(|n| n.to_str())
-        .ok_or_else(|| anyhow::anyhow!("invalid file name for {}", path.display()))?;
-    let tmp_name = format!(".{file_name}.brain-tmp-{}", uuid::Uuid::new_v4());
-    let tmp_path = parent.join(tmp_name);
-    let mut file = OpenOptions::new()
-        .write(true)
-        .create_new(true)
-        .mode(mode)
-        .open(&tmp_path)?;
-    file.write_all(bytes)?;
-    file.sync_durably()?;
-    drop(file);
-    fs::set_permissions(&tmp_path, fs::Permissions::from_mode(mode))?;
-    if let Err(err) = fs::rename(&tmp_path, path) {
-        let _ = fs::remove_file(&tmp_path);
-        return Err(err.into());
-    }
-    if let Ok(dir) = File::open(parent) {
-        let _ = dir.sync_durably();
     }
     Ok(())
 }

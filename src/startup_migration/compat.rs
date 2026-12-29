@@ -56,6 +56,12 @@ pub(crate) const fn instance_compatible_with(instance_epoch: u32, target_epoch: 
     target_epoch <= 1 || instance_epoch >= target_epoch
 }
 
+pub(super) fn pending_downgrade_reason(from: &str, to: &str) -> String {
+    format!(
+        "pending migrations ({from} -> {to}) have not settled. Close open Brain TUIs and run any Brain command to finish settling before downgrading"
+    )
+}
+
 /// Decides whether an install applies immediately, defers breaking migrations, or refuses a downgrade.
 #[must_use]
 pub(crate) fn decide_install_plan(
@@ -68,9 +74,7 @@ pub(crate) fn decide_install_plan(
         InstallDirection::Downgrade => {
             if let Some((from, to, _)) = existing_pending_epoch {
                 return InstallPlan::RefuseDowngrade {
-                    reason: format!(
-                        "pending migrations ({from} -> {to}) have not settled; close open Brain TUIs and run any Brain command to finish settling before downgrading"
-                    ),
+                    reason: pending_downgrade_reason(&from, &to),
                 };
             }
             if !live_subjects.is_empty() {

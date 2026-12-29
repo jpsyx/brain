@@ -1,7 +1,8 @@
 //! Scanning kernel-locked live records, legacy fallbacks, and idle server shutdown.
 
 use std::collections::HashSet;
-use std::fs::{self, OpenOptions};
+use std::fs::{self, File, OpenOptions};
+use std::io::{ErrorKind, Read as _};
 use std::os::unix::fs::{MetadataExt as _, OpenOptionsExt as _};
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
@@ -34,18 +35,22 @@ pub fn scan_live_instances(home: &Path) -> Result<Vec<LiveInstance>> {
 }
 
 fn scan_locked_records(live_directory: &Path, home_uid: u32) -> Result<Vec<LiveInstance>> {
-    let Ok(metadata) = fs::symlink_metadata(live_directory) else {
-        return Ok(Vec::new());
+    let metadata = match fs::symlink_metadata(live_directory) {
+        Ok(metadata) => metadata,
+        Err(error) if error.kind() == ErrorKind::NotFound => return Ok(Vec::new()),
+        Err(error) => return Err(error.into()),
     };
     ensure!(
         metadata.is_dir() && metadata.uid() == home_uid,
         "unsafe Brain live directory"
     );
-    let mut entries: Vec<PathBuf> = fs::read_dir(live_directory)?
-        .filter_map(Result::ok)
-        .map(|entry| entry.path())
-        .filter(|path| path.extension().is_some_and(|ext| ext == "lock"))
-        .collect();
+    let mut entries = Vec::new();
+    for entry in fs::read_dir(live_directory)? {
+        let path = entry?.path();
+        if path.extension().is_some_and(|ext| ext == "lock") {
+            entries.push(path);
+        }
+    }
     entries.sort();
     Ok(entries
         .iter()
@@ -54,33 +59,44 @@ fn scan_locked_records(live_directory: &Path, home_uid: u32) -> Result<Vec<LiveI
 }
 
 fn inspect_live_lock_file(path: &Path, home_uid: u32) -> Option<LiveInstance> {
-    let entry_metadata = fs::symlink_metadata(path).ok()?;
+    let entry_metadata = match fs::symlink_metadata(path) {
+        Ok(metadata) => metadata,
+        Err(error) if error.kind() == ErrorKind::NotFound => return None,
+        Err(_) => return Some(unknown_locked_instance(path)),
+    };
     if !entry_metadata.is_file() || entry_metadata.uid() != home_uid {
         return None;
     }
-    let file = OpenOptions::new()
+    // This is a probe. Removing write access does not release a live flock.
+    let file = match OpenOptions::new()
         .read(true)
-        .write(true)
         .custom_flags(nix::libc::O_NOFOLLOW | nix::libc::O_NONBLOCK)
         .open(path)
-        .ok()?;
+    {
+        Ok(file) => file,
+        Err(error) if error.kind() == ErrorKind::NotFound => return None,
+        Err(_) => return Some(unknown_locked_instance(path)),
+    };
     match file.try_lock_exclusive() {
         Ok(()) => {
             let _ = fs::remove_file(path);
             None
         }
         Err(error) if error.kind() == std::io::ErrorKind::WouldBlock => {
-            Some(parse_locked_record(path))
+            Some(parse_locked_record(path, &file))
         }
         Err(_) => Some(unknown_locked_instance(path)),
     }
 }
 
-fn parse_locked_record(path: &Path) -> LiveInstance {
-    let Ok(bytes) = fs::read(path) else {
-        return unknown_locked_instance(path);
-    };
-    if bytes.len() > MAX_RECORD_BYTES {
+fn parse_locked_record(path: &Path, file: &File) -> LiveInstance {
+    let mut bytes = Vec::new();
+    if file
+        .take(MAX_RECORD_BYTES as u64 + 1)
+        .read_to_end(&mut bytes)
+        .is_err()
+        || bytes.len() > MAX_RECORD_BYTES
+    {
         return unknown_locked_instance(path);
     }
     match serde_json::from_slice::<LiveRecord>(&bytes) {

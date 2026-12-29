@@ -125,9 +125,35 @@ pub(super) fn verify_restorable(home: &Path) -> Result<Vec<PathBuf>> {
         session_grant::validate_registry_and_roots(&active_registry_store(home), home, false)?
             .unwrap_or_default();
     for root in &roots {
+        session_grant::verify_safe_workspace_root(root, home)?;
         transition::verify_workspace_for_downgrade(root)?;
+        let hooks = root.join(".brain/hooks");
+        if hooks.try_exists()? {
+            for (name, bytes, executable) in LAST_RELEASE {
+                transition::verify_write(&hooks.join(name), bytes, executable)?;
+            }
+        }
+        if let Some(name) = missing_skill_links(root)?.first() {
+            transition::verify_parent_for_write(&root.join(".opencode/skills").join(name))?;
+        }
     }
     Ok(roots)
+}
+
+fn missing_skill_links(root: &Path) -> Result<Vec<String>> {
+    let skills = root.join(".opencode/skills");
+    if fs::symlink_metadata(&skills).is_ok_and(|found| !found.is_dir()) {
+        return Ok(Vec::new());
+    }
+    let mut missing = Vec::new();
+    for name in brain_skill_links(&root.join(".claude/skills")) {
+        match fs::symlink_metadata(skills.join(&name)) {
+            Ok(_) => {}
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => missing.push(name),
+            Err(error) => return Err(error.into()),
+        }
+    }
+    Ok(missing)
 }
 
 /// Put 0.123.1's managed files and skill links back into a verified root.
@@ -140,17 +166,14 @@ pub(super) fn restore(root: &Path) -> Result<()> {
             transition::atomic_write(&hooks.join(name), bytes, executable)?;
         }
     }
-    let linked = brain_skill_links(&root.join(".claude/skills"));
+    let linked = missing_skill_links(root)?;
     let skills = root.join(".opencode/skills");
-    if linked.is_empty() || fs::symlink_metadata(&skills).is_ok_and(|found| !found.is_dir()) {
+    if linked.is_empty() {
         return Ok(());
     }
     fs::create_dir_all(&skills)?;
     for name in linked {
-        let link = skills.join(&name);
-        if fs::symlink_metadata(&link).is_err() {
-            std::os::unix::fs::symlink(brain_skill(&name), link)?;
-        }
+        std::os::unix::fs::symlink(brain_skill(&name), skills.join(name))?;
     }
     Ok(())
 }

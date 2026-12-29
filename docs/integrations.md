@@ -2951,7 +2951,9 @@ before replacing a file. Local edits block replacement. Downgrading past
 0.125.0 restores the exact 0.124.0 bytes from
 `src/startup_migration/assets/v0_124_0/` before any older migration runs.
 A workspace without a managed hook directory is left for the target version
-to initialize.
+to initialize. A rollback to 0.124.0 leaves OpenCode plugins alone. Earlier
+targets also require the OpenCode migration to verify its files and the
+destinations of missing managed skill links before ownership recovery.
 
 Every Claude, Codex, and pi start and stop event goes through the same Python
 bridges. Private launch grant schema 2 adds `tui_id`, `ownership_db`, and

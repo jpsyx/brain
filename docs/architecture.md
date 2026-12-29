@@ -571,15 +571,23 @@ Migration 23, `live_ownership.rs`, introduces epoch 5 at 0.125.0. The installer
 defers across older live TUIs or servers and the direct installer handoff
 refuses an incompatible process. The registry stays at schema 5, so the runner
 checks every ready root and managed hook before even the older lifecycle
-writers run. The ownership step tries to create a private record only when
-neither ownership directory exists. It installs the current hooks and runs
+writers run. `prompt_free/transition/atomic.rs` compares target bytes and modes
+and checks write and search access to the nearest existing parent of each
+required replacement. This includes Claude and Codex settings on upgrade.
+The ownership step tries to create a private record only when it can prove
+both ownership directories are absent. It installs the current hooks and runs
 again on later starts. A TUI still opens and validates this boot's exact
 record before acquiring a server lease. A command that launches no agent
 can continue after a record failure.
 
-On downgrade the exclusive migration checks both legacy process evidence and
-current live locks, verifies all target roots, and holds the witness lock across
-the restore. It validates ownership rows and claim storage before recovery.
+Both direct and staged downgrades refuse a pending migration under the
+exclusive invocation lock. Brain checks legacy process evidence and probes
+live locks through read-only descriptors. Inaccessible lock evidence blocks
+the transition. Brain verifies all target roots before recovery. A downgrade
+past 0.124.0 also checks the older OpenCode restore at this point.
+Brain validates ownership rows, claim storage and any existing witness lock
+before recovery. A missing lock is created only after recovery succeeds.
+The witness lock spans the final identity check and hook restore.
 Only the launch guard may signal a leftover agent. After recovery the original
 record must still be current and contain no TUI or launch. The migration
 restores the frozen 0.124.0 hooks, marks removal resumable, then removes the
@@ -3877,3 +3885,6 @@ pi and delegated receiver bridges accept the same grant version.
   bridges and reverses to the four frozen 0.124.0 assets. The TUI and hook
   sections now describe production registration and grant 2. The compatibility
   epoch is 5 and the control protocol is still 3.
+- **Change log (2026-12-29, 0.125.1)** Migration 23 checks required
+  replacements across roots, preserves uncertain ownership evidence and
+  respects pending migrations on direct rollback. Epoch 5 still starts at 0.125.0.

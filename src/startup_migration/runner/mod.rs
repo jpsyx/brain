@@ -137,7 +137,14 @@ pub fn run_installer(args: &crate::cli::InternalMigrationArgs) -> Result<()> {
     })?;
     // A direct handoff has no staged binary to publish with a pending marker.
     // It must stop before crossing the epoch of a live TUI or server.
-    if from <= to {
+    if from > to {
+        if let Some(marker) = super::pending::read_pending_migration(&home)? {
+            anyhow::bail!(
+                "{}",
+                super::compat::pending_downgrade_reason(&marker.from_version, &marker.to_version)
+            );
+        }
+    } else {
         let epoch = super::recorded_compat_epoch(to);
         let blocking = settle::incompatible_live_instances(&home, epoch)?
             .into_iter()
@@ -260,6 +267,11 @@ pub(super) fn run_with_refresh(
             })?;
         }
     } else if from > to {
+        // Check the older restore before ownership removal only when both
+        // boundaries are crossed. A 0.124 target never installs OpenCode.
+        if from >= super::LIVE_OWNERSHIP_VERSION && to < super::OPENCODE_REMOVAL_VERSION {
+            super::opencode_removal::preflight_down(home)?;
+        }
         for migration in MIGRATIONS
             .iter()
             .rev()

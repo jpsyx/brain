@@ -3357,8 +3357,10 @@ validation; this speculative interaction is specific to the live TUI.
 Brain 0.125.0 installs the ownership hooks automatically. An update can install
 the binary while older TUIs are open. Brain names the processes that must
 restart and waits to migrate until they close. The next command finishes the
-update. A downgrade waits for all TUIs and servers to close. If Brain cannot
-prove a leftover agent stopped, it keeps the current hooks and tells you which
+update. Before downgrading, close all TUIs and servers and let a pending
+upgrade finish by running any ordinary Brain command. Brain checks the
+required hook destinations in every workspace before making replacements.
+If Brain cannot prove a leftover agent stopped, it keeps the current hooks and tells you which
 conversation is protected. A lost or damaged record requires a computer
 restart before downgrading.
 

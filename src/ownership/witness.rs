@@ -35,6 +35,8 @@ pub(super) enum Witness {
 #[serde(deny_unknown_fields)]
 struct Note {
     schema_version: u32,
+    // Only an explicit null means creation was interrupted. A missing key is damage.
+    #[serde(deserialize_with = "Option::deserialize")]
     record: Option<String>,
 }
 
@@ -128,18 +130,30 @@ pub(super) struct Writer {
 
 impl Writer {
     pub(super) fn lock(home: &Path) -> Result<Self, RecordError> {
+        create_private_dir(&witness_dir(home), "unsafe ownership witness directory")?;
+        Self::open_lock(home, true)?.ok_or(RecordError::Lost)
+    }
+
+    pub(super) fn lock_existing(home: &Path) -> Result<Option<Self>, RecordError> {
+        Self::open_lock(home, false)
+    }
+
+    fn open_lock(home: &Path, create: bool) -> Result<Option<Self>, RecordError> {
         let euid = nix::unistd::geteuid().as_raw();
         let directory = witness_dir(home);
-        create_private_dir(&directory, "unsafe ownership witness directory")?;
         verify_directory(&directory, true, "unsafe ownership witness directory")?;
-        let lock = OpenOptions::new()
+        let lock = match OpenOptions::new()
             .write(true)
-            .create(true)
+            .create(create)
             .truncate(false)
             .mode(0o600)
             .custom_flags(nix::libc::O_NOFOLLOW | nix::libc::O_NONBLOCK)
             .open(directory.join(LOCK))
-            .map_err(|error| classify_path_error(&error, "unsafe ownership witness lock"))?;
+        {
+            Ok(lock) => lock,
+            Err(error) if !create && error.kind() == io::ErrorKind::NotFound => return Ok(None),
+            Err(error) => return Err(classify_path_error(&error, "unsafe ownership witness lock")),
+        };
         let lock_meta = lock
             .metadata()
             .map_err(|error| classify_path_error(&error, "unsafe ownership witness lock"))?;
@@ -159,10 +173,10 @@ impl Writer {
             }
             std::thread::sleep(Duration::from_millis(5));
         }
-        Ok(Self {
+        Ok(Some(Self {
             directory,
             _lock: lock,
-        })
+        }))
     }
 
     /// Replaces the note in one step. A power cut may lose it, and is a new boot.

@@ -88,13 +88,30 @@ fn downgrade_migration_cleans_up_live_update_state() {
     )
     .unwrap();
 
-    let output = fixture.run(&[
+    let downgrade = [
         "__migrate",
         "--from-version",
         env!("CARGO_PKG_VERSION"),
         "--to-version",
         "0.119.14",
-    ]);
+    ];
+    let marker = pending_migration_path(&fixture.home);
+    let original = fs::read(&marker).unwrap();
+    let blocked = fixture.run(&downgrade);
+    assert!(!blocked.status.success());
+    assert!(String::from_utf8_lossy(&blocked.stderr).contains("pending migrations"));
+    assert_eq!(fs::read(&marker).unwrap(), original);
+    assert!(installed_version_path(&fixture.home).exists());
+    assert!(live_directory.exists());
+
+    let settled = fixture.run(&["workspace", "list"]);
+    assert!(
+        settled.status.success(),
+        "{}",
+        String::from_utf8_lossy(&settled.stderr)
+    );
+    assert!(!marker.exists());
+    let output = fixture.run(&downgrade);
     assert!(
         output.status.success(),
         "downgrade migration failed: {}",
