@@ -3636,3 +3636,12 @@ share the current TUI's ownership handle. A dead `locked_pid` alone is never
 sufficient to release an owned lock or acknowledge stale receiver cleanup.
 A pending receiver retains its controller preparation and registration while
 record health blocks starts; running attempts keep their existing cleanup rules.
+
+Absent receiver cleanup keeps one `PendingLaunch<()>` in `AppServices`, with a
+private result channel and captured command context, ownership handle, and exact
+job/token/instance/session effect. The worker samples SQLite `data_version`
+before proving staleness and compares it inside the exact acknowledgement
+transaction before file effects. Any intervening workspace commit invalidates
+that sample. Cancellation, protection, changed proof or file failure preserves
+the durable cleanup fence; only successful file cleanup commits acknowledgement.
+This adds no schema or activation change.

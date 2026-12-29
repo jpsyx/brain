@@ -7,6 +7,9 @@ pub(crate) use session_support::*;
 mod ownership;
 pub(super) use ownership::*;
 
+mod receiver_cleanup;
+pub(super) use receiver_cleanup::finish_absent_receiver_cleanup;
+
 mod recording;
 pub(super) use recording::*;
 

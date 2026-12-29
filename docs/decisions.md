@@ -8360,3 +8360,17 @@ note unfinished before deleting the record so an interrupted removal can
 be retried. The note directory
 is removed last. An older agent left by a crash before the upgrade has no
 ownership evidence and is outside this guarantee.
+
+## Absent receiver cleanup waits off the event loop (0.125.9)
+
+A dead receiver PID does not authorize cleanup while the ownership record may
+protect its instance. The stale-registration and protection queries therefore
+run on a worker with the exact reconciliation effect and immutable workspace
+context. A separate workspace change-version sample avoids holding a workspace
+transaction across ownership waits. The final acknowledgement transaction checks
+that sample before file removal; any intervening commit conservatively retries
+the proof. This also fences same-instance PID or registration replacement, while
+retaining the existing exact job, token, actor, channel, frontend and native-session
+guards. Cancellation is checked before file effects; after that boundary the
+worker finishes the already-authorized cleanup. No new worker starts until its
+predecessor settles. This changes no launch authority or durable schema.

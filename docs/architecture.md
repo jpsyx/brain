@@ -273,6 +273,16 @@ notice handoff: reconciliation converts the legacy bit to one semantic outbox
 row, and the generic delivery worker owns it thereafter. The reconciliation
 cleanup helper owns the exact
 stale-registration PID proof used only after App reconstruction.
+`state/services/receiver_cleanup.rs` runs that proof, ownership protection,
+artifact removal and acknowledgement on one cancellable worker. The receiver
+tick only polls its private result channel. The worker retains the immutable
+command context and exact reconciliation effect. It samples the workspace
+database change version before the slow proof, then requires the same version
+under the acknowledgement transaction before removing files. A concurrent
+workspace commit, stale registration, cancellation or file error leaves the
+durable cleanup fence for a later attempt. No ownership query runs inside that
+workspace transaction. Disabled or shutting-down receivers cancel pending work;
+a replacement worker waits for the previous one to settle.
 `store/reconciliation/recovery_registration.rs` derives a recovery Resume
 cleanup fence only from the exact job, token, conversation, actor, channel,
 frontend, instance, native session, present lifecycle source, registration
@@ -3981,3 +3991,4 @@ pi and delegated receiver bridges accept the same grant version.
   any stops. It rechecks the original record after releasing the lock.
 
 - **Change log (2026-12-29, 0.125.8):** Connected workspace recovery, the machine clear pass, versioned receipt maintenance, worker lock reaping, health notices and start gates. Kept pending receiver preparation custody during record loss.
+- **Change log (2026-12-29, 0.125.9):** Moved absent receiver cleanup off the event loop, including ownership protection. Revalidated its sampled workspace state before file effects and acknowledgement, and retained cancellation and retry authority.

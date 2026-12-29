@@ -58,17 +58,18 @@ fn receiver_job(
 
 mod brain_directory_tree;
 mod capture_note;
-mod launch_compatibility;
 mod command_targets;
 mod fixtures;
 mod input;
 mod launch;
+mod launch_compatibility;
 mod lifecycle;
 mod manual_session;
 mod overlay_draw;
 mod panel_geometry;
 mod receiver;
 mod receiver_attachment_worker_support;
+mod receiver_cleanup_worker;
 mod receiver_durable_admission;
 mod receiver_durable_answer_cleanup;
 mod receiver_durable_answer_commit;

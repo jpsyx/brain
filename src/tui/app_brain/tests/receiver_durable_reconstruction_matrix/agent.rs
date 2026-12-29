@@ -293,7 +293,7 @@ fn drive_first_then_follower(
 ) {
     let mut completion_published = false;
     for _ in 0..12 {
-        restarted.tick_receiver();
+        finish_absent_receiver_cleanup(restarted, first);
         if !completion_published
             && restarted
                 .receiver

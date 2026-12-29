@@ -69,10 +69,7 @@ fn d71_finding2_cancel_receiver_run_fences_live_rotated_session_in_tx() {
             "{channel:?}: cancel_receiver_run must fence live locked N inside BEGIN IMMEDIATE, not stale P"
         );
         let after = db.receiver_job(first.job_id()).unwrap().unwrap();
-        assert_eq!(
-            after.recovery_cleanup_session_id(),
-            Some(native_n.as_str())
-        );
+        assert_eq!(after.recovery_cleanup_session_id(), Some(native_n.as_str()));
     }
 }
 
@@ -155,7 +152,7 @@ fn d71_finding2_post_fence_rotation_dead_pid_restart_settles_and_unblocks_fifo()
             .replace_receiver_transport(restarted_transport.transport());
 
         clock.advance(std::time::Duration::from_secs(10));
-        restarted.tick_receiver();
+        finish_absent_receiver_cleanup(&mut restarted, first.job_id());
 
         let settled = db.receiver_job(first.job_id()).unwrap().unwrap();
         assert_eq!(

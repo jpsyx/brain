@@ -119,7 +119,7 @@ fn d71_b4_recovery_reconciliation_does_not_swallow_other_instance_cleanup_effect
         .expect("reassign fence to other dead inst");
 
     // recovery.rs must NOT swallow another instance's cleanup effect for the same job/token.
-    app.tick_receiver();
+    finish_absent_receiver_cleanup(&mut app, first.job_id());
     let after = db.receiver_job(first.job_id()).unwrap().unwrap();
     assert_eq!(
         after.recovery_cleanup_instance(),

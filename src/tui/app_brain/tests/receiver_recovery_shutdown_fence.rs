@@ -201,7 +201,7 @@ fn visible_launch_write_attaches_exact_cleanup_even_when_local_commit_was_ambigu
     restarted
         .brain
         .replace_receiver_transport(TransportRecording::default().transport());
-    restarted.tick_receiver();
+    finish_absent_receiver_cleanup(&mut restarted, job_id);
 
     let reopened = Db::open(restarted.context.workspace()).expect("reopen cleanup state");
     let cleaned = reopened

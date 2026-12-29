@@ -169,7 +169,7 @@ fn d71_finding2_shutdown_launch_cleanup_runs_controller_shutdown_before_retry_fe
     std::fs::remove_dir(&blocker).expect("remove artifact blocker dir");
     mark_all_locked_pids_dead(&state_db);
     let mut restarted = restarted_receiver_app(&temporary, &clock);
-    restarted.tick_receiver();
+    finish_absent_receiver_cleanup(&mut restarted, first.job_id());
     let settled = db.receiver_job(first.job_id()).unwrap().unwrap();
     assert_eq!(settled.state(), ReceiverJobState::AnswerReady);
     assert_eq!(settled.recovery_cleanup_instance(), None);

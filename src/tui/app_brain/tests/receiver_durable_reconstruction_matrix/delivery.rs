@@ -80,6 +80,7 @@ fn assert_cleanup_gated_reconstruction(departure: Departure) {
     drop(fixture);
 
     let (mut restarted, reopened, _delivery) = reconstructed_delivery_app(&temporary, &clock);
+    finish_absent_receiver_cleanup(&mut restarted, first.job_id());
     drive_delivery_until_follower(&mut restarted, &reopened, &clock, later.job_id());
 
     assert_ne!(delivery_state(&restarted, first.job_id()), "cleanup-gated");

@@ -144,6 +144,7 @@ fn assert_frontend_recovery_lifecycle(
     restarted
         .brain
         .replace_receiver_transport(recovery_transport.transport());
+    finish_absent_receiver_cleanup(&mut restarted, stalled.job_id());
     for _ in 0..4 {
         restarted.tick_receiver();
         if !recovery_transport.launch_specs().is_empty() {

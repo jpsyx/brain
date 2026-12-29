@@ -115,7 +115,7 @@ fn dead_exact_owner_after_active_recovery_loss_is_restart_cleanable_without_touc
     restarted
         .brain
         .replace_receiver_transport(TransportRecording::default().transport());
-    restarted.tick_receiver();
+    finish_absent_receiver_cleanup(&mut restarted, job_id);
 
     let reopened = Db::open(restarted.context.workspace()).expect("reopened state DB");
     let cleaned = reopened

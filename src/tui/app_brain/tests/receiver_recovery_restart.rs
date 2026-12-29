@@ -134,6 +134,7 @@ fn restarted_tui_proves_stale_cleanup_then_resumes_the_exact_persisted_frontend(
         }),
     );
 
+    finish_absent_receiver_cleanup(&mut restarted, stalled.job_id());
     restarted.tick_receiver();
 
     assert!(

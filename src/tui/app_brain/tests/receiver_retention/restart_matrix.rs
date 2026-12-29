@@ -71,8 +71,7 @@ fn d71_b4_rotated_fresh_session_and_non_fresh_sources_live_shutdown_restart_and_
             for mode in 0..3 {
                 let temporary = tempfile::tempdir().expect("tempdir");
                 let (mut app, clock, db) = setup_receiver_app(&temporary);
-                let first =
-                    accept_channel_job(&app, &db, channel, "rotated non-fresh source", 100);
+                let first = accept_channel_job(&app, &db, channel, "rotated non-fresh source", 100);
 
                 if bound_prior {
                     let prior = ReceiverSessionBinding::new(AgentKind::Claude, "prior-missing")
@@ -167,7 +166,7 @@ fn d71_b4_rotated_fresh_session_and_non_fresh_sources_live_shutdown_restart_and_
                             .brain
                             .replace_receiver_transport(extra.transport());
                         clock.advance(std::time::Duration::from_secs(125));
-                        restarted.tick_receiver();
+                        finish_absent_receiver_cleanup(&mut restarted, first.job_id());
                         assert_eq!(extra.launch_specs().len(), 0);
                     }
                 }
@@ -222,7 +221,7 @@ fn d71_b4_bound_conversation_dead_pid_restart_settles_without_replay() {
             .replace_receiver_transport(restarted_transport.transport());
 
         clock.advance(std::time::Duration::from_secs(125));
-        restarted.tick_receiver();
+        finish_absent_receiver_cleanup(&mut restarted, first.job_id());
 
         let settled = db.receiver_job(first.job_id()).unwrap().unwrap();
         assert_eq!(settled.state(), ReceiverJobState::AnswerReady);

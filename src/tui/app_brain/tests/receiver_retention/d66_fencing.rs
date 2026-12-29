@@ -214,7 +214,7 @@ fn d66_b2_b4_dead_pid_restart_cleanup_settles_fenced_launch() {
             .replace_receiver_transport(restarted_transport.transport());
 
         clock.advance(std::time::Duration::from_secs(125));
-        restarted.tick_receiver();
+        finish_absent_receiver_cleanup(&mut restarted, first.job_id());
 
         let settled = db
             .receiver_job(first.job_id())

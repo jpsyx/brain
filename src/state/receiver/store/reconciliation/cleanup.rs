@@ -9,6 +9,7 @@ use crate::state::{
 
 use super::super::{diag, load::load_receiver_job, to_i64};
 
+mod absent;
 mod fresh_conflict;
 mod rotated_stale;
 
@@ -144,6 +145,24 @@ impl Db {
         session_id: &str,
         now_unix_ms: u64,
     ) -> Result<bool> {
+        self.acknowledge_receiver_cleanup_after(
+            job_id,
+            token,
+            (instance, session_id),
+            now_unix_ms,
+            || Ok(true),
+        )
+    }
+
+    fn acknowledge_receiver_cleanup_after(
+        &self,
+        job_id: ReceiverJobId,
+        token: ReceiverJobToken,
+        target: (&str, &str),
+        now_unix_ms: u64,
+        before_commit: impl FnOnce() -> Result<bool>,
+    ) -> Result<bool> {
+        let (instance, session_id) = target;
         anyhow::ensure!(
             !instance.trim().is_empty(),
             "receiver cleanup instance cannot be blank"
@@ -251,6 +270,9 @@ impl Db {
                     "receiver cleanup-gated notice promotion lost source authority"
                 );
             }
+        }
+        if !before_commit()? {
+            return Ok(false);
         }
         transaction.commit()?;
         if cleanup_promoted {

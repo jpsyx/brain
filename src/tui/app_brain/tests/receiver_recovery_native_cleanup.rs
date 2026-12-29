@@ -209,7 +209,7 @@ fn restarted_tui_releases_dead_unbound_fresh_cleanup_registration() {
     restarted
         .services
         .replace_receiver_sync_runtime(Box::new(clock));
-    restarted.tick_receiver();
+    finish_absent_receiver_cleanup(&mut restarted, run.job_id);
 
     assert!(artifacts.iter().all(|path| !path.exists()));
     assert!(claim_native_session(&db, &run, "competing-after-ack"));

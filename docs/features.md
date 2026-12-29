@@ -3402,6 +3402,11 @@ and pending receiver preparations retain their cleanup resources. Existing
 agents and answer delivery continue. Restoring the exact original record lets
 checks recover; Brain never replaces a lost record during the same boot.
 
+After a receiver restart, cleanup of an absent run also checks ownership on a
+worker. A busy ownership record leaves the interface responsive and the exact
+registration protected until cleanup can finish. Changed registrations and
+interrupted cleanup retain their durable fence for retry.
+
 
 Closing Main reserves its conversation until this TUI quits. Reopening resumes
 that exact conversation when its frontend evidence exists; starting fresh gives

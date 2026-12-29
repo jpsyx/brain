@@ -176,6 +176,7 @@ pub(crate) const SERVICE_FIELDS: &[&str] = &[
     "receiver_intent_refresher",
     "receiver_sync_runtime",
     "receiver_attachment_coordinator",
+    "receiver_cleanup",
     "receiver_delivery_execution",
     "receiver_start_execution",
     "receiver_start_active",

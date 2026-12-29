@@ -7557,6 +7557,14 @@ custody while record health blocks starts. A transient busy result cannot clear
 known record damage. `AppServices` keeps receiver retry forwarding in its
 existing `receiver_recovery` module to preserve the module-size boundary.
 
+**T10-S1 correction (December 29, 0.125.9).** Absent receiver cleanup now
+runs the stale-registration/ownership proof, file effects and acknowledgement
+on a cancellable worker. The exact workspace/effect survives the wait; a
+workspace change-version check under the acknowledgement transaction rejects
+intervening changes before effects. Existing reconstruction tests await the
+worker, and a held ownership writer regression exercises the actual tick.
+The migration threshold remains 0.125.0; Task 11 is unchanged.
+
 **Provides:** `Db::with_ownership`, `Db::lock_is_free`, `WatchedLaunch`, `AgentController::watched_launch()`, `BrainPanelState::watched_launches()`, `OwnershipWork`, `App::receiver_may_start()`.
 
 A TUI prepares its saved tabs in parallel with recovery, as today, but starts no agent until recovery has ended. The tabs show **Starting…** in the meantime.

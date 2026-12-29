@@ -13,6 +13,7 @@ use crate::workspace::{CommandContext, ReceiverAction};
 
 mod manual_sessions;
 mod ownership;
+mod receiver_cleanup;
 mod receiver_delivery;
 mod receiver_recovery;
 mod receiver_start_notice;
@@ -37,6 +38,7 @@ pub(crate) struct AppServices {
     receiver_intent_refresher: Box<dyn ReceiverIntentRefresher>,
     receiver_sync_runtime: Box<dyn ReceiverSyncRuntime>,
     receiver_attachment_coordinator: ReceiverAttachmentCoordinator,
+    receiver_cleanup: receiver_cleanup::ReceiverCleanupWork,
     receiver_delivery_execution: Box<dyn crate::server::delivery::ReceiverDeliveryExecution>,
     receiver_start_execution: Box<dyn crate::server::delivery::ReceiverDeliveryExecution>,
     receiver_start_active: bool,
@@ -59,6 +61,7 @@ impl AppServices {
             receiver_intent_refresher: init.receiver_intent_refresher,
             receiver_sync_runtime: init.receiver_sync_runtime,
             receiver_attachment_coordinator: ReceiverAttachmentCoordinator::system(),
+            receiver_cleanup: receiver_cleanup::ReceiverCleanupWork::default(),
             receiver_delivery_execution,
             receiver_start_execution,
             receiver_start_active: false,

@@ -282,6 +282,7 @@ fn restarted_app_releases_only_exact_dead_fresh_conflict_cleanup() {
         restarted
             .services
             .replace_receiver_sync_runtime(Box::new(clock));
+        finish_absent_receiver_cleanup(&mut restarted, run.job_id);
         restarted.tick_receiver();
 
         assert_eq!(registration_count(&run), 0);

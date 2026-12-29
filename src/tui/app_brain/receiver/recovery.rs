@@ -9,6 +9,9 @@ use crate::tui::receiver::{
 
 impl App {
     pub(super) fn reconcile_receiver_job(&mut self) {
+        if self.services.poll_receiver_absent_cleanup() {
+            return;
+        }
         let now = self.receiver_now_unix_ms();
         match self.services.reconcile_next_receiver_job(now) {
             Ok(Some(effect)) => self.execute_receiver_reconciliation_effect(&effect),
@@ -61,8 +64,8 @@ impl App {
                 probe.pending.cancel();
                 self.services
                     .cancel_receiver_attachment_stage(probe.claimed.claim.job().id());
-                let _ = self
-                    .cleanup_receiver_instance_files_checked(probe.claimed.identity.instance());
+                let _ =
+                    self.cleanup_receiver_instance_files_checked(probe.claimed.identity.instance());
             }
             DurableReceiverRun::Preparing(prep)
                 if effect_matches_claimed(effect, &prep.claimed) =>
@@ -71,8 +74,8 @@ impl App {
                 let _ = self.services.release_receiver_session(&prep.attribution);
                 self.services
                     .cancel_receiver_attachment_stage(prep.claimed.claim.job().id());
-                let _ = self
-                    .cleanup_receiver_instance_files_checked(prep.claimed.identity.instance());
+                let _ =
+                    self.cleanup_receiver_instance_files_checked(prep.claimed.identity.instance());
             }
             DurableReceiverRun::RecoveryClaimed(claimed)
                 if effect_matches_claimed(effect, &claimed) =>
@@ -93,8 +96,8 @@ impl App {
                 probe.pending.cancel();
                 self.services
                     .cancel_receiver_attachment_stage(probe.claimed.claim.job().id());
-                let _ = self
-                    .cleanup_receiver_instance_files_checked(probe.claimed.identity.instance());
+                let _ =
+                    self.cleanup_receiver_instance_files_checked(probe.claimed.identity.instance());
             }
             DurableReceiverRun::RecoveryPreparing(prep)
                 if effect_matches_claimed(effect, &prep.claimed) =>
@@ -103,8 +106,8 @@ impl App {
                 let _ = self.services.release_receiver_session(&prep.attribution);
                 self.services
                     .cancel_receiver_attachment_stage(prep.claimed.claim.job().id());
-                let _ = self
-                    .cleanup_receiver_instance_files_checked(prep.claimed.identity.instance());
+                let _ =
+                    self.cleanup_receiver_instance_files_checked(prep.claimed.identity.instance());
             }
             DurableReceiverRun::RecoveryPreSpawnCleanup(mut cleanup)
                 if effect_matches_pre_spawn(effect, &cleanup) =>
@@ -152,49 +155,17 @@ impl App {
         }
     }
 
-    fn cleanup_reconciled_absent(&self, effect: &ReceiverReconciliationEffect) {
+    fn cleanup_reconciled_absent(&mut self, effect: &ReceiverReconciliationEffect) {
         if effect.action() == ReceiverReconciliationAction::RequeuePreAcceptance {
             return;
         }
-        match self.services.receiver_cleanup_registration_is_stale(effect) {
-            Ok(true) => {}
-            Ok(false) => return,
-            Err(_) => {
-                crate::logging::log(format!(
-                    "receiver recovery cleanup incomplete job={} boundary=stale-proof reason=store-error",
-                    effect.job_id()
-                ));
-                return;
-            }
-        }
-        let Some(instance) = effect.cleanup_instance() else {
-            return;
-        };
-        if self
-            .cleanup_receiver_instance_files_checked(instance)
-            .is_err()
-        {
-            crate::logging::log(format!(
-                "receiver recovery cleanup incomplete job={} boundary=artifacts reason=filesystem-error",
-                effect.job_id()
-            ));
-            return;
-        }
         let now = self.receiver_now_unix_ms();
-        match self
-            .services
-            .acknowledge_receiver_recovery_cleanup(effect, now)
-        {
-            Ok(true) => {}
-            Ok(false) => crate::logging::log(format!(
-                "receiver recovery cleanup incomplete job={} boundary=acknowledgement reason=stale-proof-changed",
-                effect.job_id()
-            )),
-            Err(_) => crate::logging::log(format!(
-                "receiver recovery cleanup incomplete job={} boundary=acknowledgement reason=store-error",
-                effect.job_id()
-            )),
-        }
+        self.services.start_receiver_absent_cleanup(
+            self.context.command().clone(),
+            self.context.ownership(),
+            effect.clone(),
+            now,
+        );
     }
 
     fn effect_matches_active(
