@@ -140,6 +140,28 @@ fn deferred_preparation_cleanup_never_writes_a_replacement_record() {
 }
 
 #[test]
+fn stopped_controller_finishes_while_abandoned_cleanup_waits_for_the_original_record() {
+    let home = tempfile::tempdir().unwrap();
+    let (controller, _, workspace, actor) = controller();
+    let mine = owner(&home, "brain");
+    let mut controller = controller.with_ownership(Some(mine.clone()));
+    let launch =
+        request(workspace, actor, resume("a")).with_session_role(SessionRole::Main, "Main");
+    let prepared = controller.prepare_launch(&launch).unwrap();
+    let removed = home.path().join("removed-record");
+    std::fs::rename(&mine.record_file().path, &removed).unwrap();
+    drop(prepared);
+
+    let shutdown = controller.shutdown();
+    std::fs::rename(removed, &mine.record_file().path).unwrap();
+    mine.maintain(|_| None).unwrap();
+
+    assert!(shutdown.is_ok(), "{shutdown:?}");
+    assert!(states(&home).is_empty());
+    assert!(controller.prepare_launch(&launch).is_ok());
+}
+
+#[test]
 fn abandoned_preparation_retry_cannot_skip_an_active_childs_shutdown() {
     let home = tempfile::tempdir().unwrap();
     let mine = owner(&home, "brain");

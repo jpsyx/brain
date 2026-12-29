@@ -1680,6 +1680,16 @@ The pending manual error path checks private user detail against captured logs.
 and exercises ordinary/recovery Email/SMS retention, later cleanup, one durable
 unavailable notice, and FIFO blocking. D64 continues to cover unowned callers.
 
+`ownership::spawning_tests` schedules real SQLite contention immediately after
+`Spawning` publication and before post-commit record checks. It verifies full
+snapshot custody after an intervening title change, refused final spawn,
+deferred cleanup, and same-conversation retry. File-move fixtures cover return
+before lease drop and after queued cleanup has encountered a missing file or
+a replacement, whose bytes remain unchanged. These boundaries use one-shot
+test-only callbacks and zero SQLite busy timeouts, without timing races or
+process signals. A controller regression keeps completed shutdown independent
+of lost-record retry custody and verifies cleanup when the original returns.
+
 ### Phase 2 migration and convergence matrix
 
 Every row below uses temporary roots, registries, caches, databases, and CSVs.

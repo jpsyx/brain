@@ -35,20 +35,10 @@ impl LaunchLease {
         let home = self.ownership.home();
         let guards = home.guards();
         let tui = self.ownership.tui_id();
-        self.spawning = Some(self.ownership.with_record(|record| {
+        self.ownership.with_record(|record| {
             guards.create(&self.nonce)?;
-            if !record.advance(tui, &self.nonce, LaunchState::Spawning)? {
-                return Err(RecordError::Unavailable(
-                    "this launch is no longer recorded".to_owned(),
-                ));
-            }
-            record
-                .launch(&self.nonce)?
-                .map(|owner| owner.launch)
-                .ok_or_else(|| {
-                    RecordError::Unavailable("this launch is no longer recorded".to_owned())
-                })
-        })?);
+            record.publish_spawning(tui, &self.nonce, &mut self.spawning)
+        })?;
         let guard = home.guard_program.clone().map(|program| AgentGuard {
             program,
             lock: guards.lock(&self.nonce),

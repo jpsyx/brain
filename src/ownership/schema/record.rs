@@ -239,6 +239,8 @@ impl Record {
     ) -> Result<T, RecordError> {
         self.file.require_current()?;
         let value = run(&self.conn)?;
+        #[cfg(test)]
+        crate::ownership::spawning_tests::after_record_operation();
         self.file.require_current()?;
         Ok(value)
     }
@@ -249,6 +251,8 @@ impl Record {
     ) -> Result<T, RecordError> {
         self.file.require_current()?;
         let value = run(&mut self.conn)?;
+        #[cfg(test)]
+        crate::ownership::spawning_tests::after_record_operation();
         self.file.require_current()?;
         Ok(value)
     }

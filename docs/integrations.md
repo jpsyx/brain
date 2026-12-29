@@ -2901,7 +2901,10 @@ continues to use complete fingerprint validation.
 The optional controller lease is revalidated after grant publication and its
 waits, immediately before transport spawn. A refused barrier revokes its new
 grant and rolls back its own preparation. Never-spawned cleanup keeps exact
-retry custody in the shared ownership lifecycle when its record is busy;
+retry custody in the shared ownership lifecycle when its record is busy.
+The `Spawning` transition captures its full snapshot atomically and transfers
+it to the lease before post-commit file checks can refuse the launch. Lost or
+damaged records preserve this queue until the original file is usable again;
 retries cannot clear a changed launch or write a replacement record.
 
 Ordinary and recovery receiver effects retain already pending owned cleanup

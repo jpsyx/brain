@@ -5181,7 +5181,7 @@ help-me-pick: implement L3 (hours=2 cause=known material=familiar stakes=high ve
 **Provides:** `AgentController::with_ownership(Option<Ownership>)`, `LaunchRequest::with_session_role(SessionRole, impl Into<String>)`, `FrontendRegistration::accepts_session_id()`, `AgentError::{ConversationOpen,ConversationProtected,OwnershipUnavailable}`. A controller without an `Ownership` behaves as today, which is what most unit tests use.
 
 **Task 6 implementation checkpoint (December 29).** Stage 1 uses version
-0.124.20, superseding this task's sample 0.124.9. The controller claims and
+0.124.21, superseding this task's sample 0.124.9. The controller claims and
 passes guard custody without activating ordinary TUI ownership yet. The spawn
 barrier is split into `controller/preparation/spawn.rs`, and ownership shutdown
 lives with claim helpers in `controller/ownership.rs`. An owned spawn error is
@@ -5206,7 +5206,12 @@ and cover both immediate caller cleanup and failed cleanup followed by retry.
 The whole-review repair rechecks captured ownership after grant publication,
 revokes on refusal, and shares exact never-spawned cleanup retry custody with
 `Ownership`. Busy-record retries survive discarded preparations and quiescent
-controllers without clearing changed or foreign launches. Ownership diagnostics
+controllers without clearing changed or foreign launches. The residual cleanup
+repair captures the complete `Spawning` snapshot in the publication transaction
+and retains it before post-commit file checks. Queued snapshots survive lost or
+damaged record refusals until the exact original file returns; replacement
+records remain untouched. Deterministic contention and file-return regressions
+cover same-conversation retry. Ownership diagnostics
 and pending error banners omit private titles and release IDs while preserving
 user-facing details. Ordinary/recovery receiver callers retain already pending
 owned cleanup before another shutdown; Email and SMS regressions cover durable

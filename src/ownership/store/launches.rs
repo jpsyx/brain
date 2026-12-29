@@ -1,6 +1,6 @@
 //! The `launches` table, written by the TUI that owns each launch.
 
-use rusqlite::{TransactionBehavior, params};
+use rusqlite::{Connection, TransactionBehavior, params};
 
 use super::{claims::delete_launch, now};
 use crate::ownership::model::{BindingReceipt, LaunchRow, LaunchState, TuiId};
@@ -17,14 +17,30 @@ impl Record {
         nonce: &str,
         state: LaunchState,
     ) -> Result<bool, RecordError> {
-        self.checked(|conn| {
-            Ok(conn.execute(
-                "UPDATE launches SET state = ?3, revision = revision + 1, updated_at = ?4,
-                        agent_pid = CASE ?3 WHEN 'reserved' THEN NULL ELSE agent_pid END,
-                        agent_started = CASE ?3 WHEN 'reserved' THEN NULL ELSE agent_started END
-                 WHERE launch_nonce = ?1 AND tui_id = ?2",
-                params![nonce, tui.to_string(), state.as_str(), now()],
-            )? == 1)
+        self.checked(|conn| Ok(advance(conn, tui, nonce, state)?))
+    }
+
+    /// Capture the full transition in its transaction and retain cleanup custody
+    /// before post-commit file checks can refuse the launch.
+    pub(in crate::ownership) fn publish_spawning(
+        &mut self,
+        tui: TuiId,
+        nonce: &str,
+        published: &mut Option<LaunchRow>,
+    ) -> Result<(), RecordError> {
+        self.checked_mut(|conn| {
+            let transaction = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
+            let missing =
+                || RecordError::Unavailable("this launch is no longer recorded".to_owned());
+            if !advance(&transaction, tui, nonce, LaunchState::Spawning)? {
+                return Err(missing());
+            }
+            let launch = super::read::launch(&transaction, nonce)?
+                .ok_or_else(missing)?
+                .launch;
+            transaction.commit()?;
+            *published = Some(launch);
+            Ok(())
         })
     }
 
@@ -157,4 +173,19 @@ impl Record {
             Ok(settled)
         })
     }
+}
+
+fn advance(
+    conn: &Connection,
+    tui: TuiId,
+    nonce: &str,
+    state: LaunchState,
+) -> rusqlite::Result<bool> {
+    Ok(conn.execute(
+        "UPDATE launches SET state = ?3, revision = revision + 1, updated_at = ?4,
+                agent_pid = CASE ?3 WHEN 'reserved' THEN NULL ELSE agent_pid END,
+                agent_started = CASE ?3 WHEN 'reserved' THEN NULL ELSE agent_started END
+         WHERE launch_nonce = ?1 AND tui_id = ?2",
+        params![nonce, tui.to_string(), state.as_str(), now()],
+    )? == 1)
 }

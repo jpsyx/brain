@@ -8196,6 +8196,17 @@ the exact row snapshot for claim, upkeep, shutdown, and leave retries. The
 transaction compares the complete snapshot before deleting; it cannot clear
 advanced or foreign rows, and file identity checks reject replacements.
 
+The `Spawning` update and its complete snapshot belong to one immediate
+transaction. Reading after publication could fail behind another SQLite writer
+and leave cleanup holding an obsolete `Claimed` revision. The lease receives
+the snapshot immediately after a successful commit, before post-commit file
+checks can fail. Lost and damaged record errors preserve queued cleanup too:
+the exact original file may return, and an earlier refusal cannot erase its
+never-started proof. A replacement still confers no write authority, and a
+changed original row still fails the complete-snapshot comparison.
+Retaining that queue on loss or damage does not block an already-stopped
+controller's shutdown; launch and upkeep retain their own record checks.
+
 An owned spawn failure can already have attempted shutdown inside the controller.
 Ordinary and recovery receiver callers preserve pending cleanup before another
 attempt, so the existing durable uncertain-work path runs on Email and SMS.

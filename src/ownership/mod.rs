@@ -33,6 +33,8 @@ mod schema_tests;
 #[cfg(test)]
 mod service_tests;
 #[cfg(test)]
+mod spawning_tests;
+#[cfg(test)]
 mod stop_boundary_tests;
 #[cfg(test)]
 mod store_tests;

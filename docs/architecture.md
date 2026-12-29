@@ -1029,15 +1029,19 @@ its private bundle and before any transport spawn; it requires the request's
 `SessionRole` and title when ownership is enabled. The registry's
 `accepts_session_id` fact permits fresh Claude/pi claims; fresh Codex and
 receiver launches wait for their real native ID from the start hook. Resumed
-IDs are claimed for every frontend. `preparation/spawn.rs` commits `Spawning`,
-creates the guard lock, and passes the guard in `LaunchSpec` before issuing the
-grant or spawning. After grant publication and any wait, the final barrier rechecks
+IDs are claimed for every frontend. `preparation/spawn.rs` commits `Spawning`
+with its complete row snapshot in one transaction, creates the guard lock,
+and passes the guard in `LaunchSpec` before issuing the grant or spawning.
+After grant publication and any wait, the final barrier rechecks
 the original record and captured launch before calling the transport. Refusal
 revokes that launch's grant without touching an existing child. The recorded PID is the guard's process-group leader PID;
 start-time observation stays asynchronous. An unused prepared launch releases
 its claim, or transfers exact retry custody to the shared `Ownership` if the
-record is busy. Claiming, upkeep, shutdown (including already quiescent
-controllers), and leaving retry this custody. Existing controllers without ownership retain their neutral launch
+record is busy. The lease retains the committed snapshot before post-commit
+file checks; a lost or unreadable record refuses spawn and preserves queued
+cleanup until the exact original is usable again. Claiming, upkeep, shutdown
+(including already quiescent controllers), and leaving retry this custody.
+Existing controllers without ownership retain their neutral launch
 path; production TUI attachment is a later M3 task.
 
 Owned controllers reject a second spawn while their current lease is held.

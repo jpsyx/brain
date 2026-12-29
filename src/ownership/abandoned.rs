@@ -19,7 +19,8 @@ impl Ownership {
     }
 
     /// Retry exact never-spawned claims independently of the discarded worker
-    /// or controller. Changed rows and lost records confer no cleanup authority.
+    /// or controller. Unreadable or lost records retain custody until the original
+    /// returns; changed rows and replacement records confer no cleanup authority.
     pub(crate) fn retry_abandoned(&self) -> Result<(), RecordError> {
         let mut pending = self
             .0
@@ -35,7 +36,7 @@ impl Ownership {
                     }
                     false
                 }
-                Err(RecordError::Lost | RecordError::Damaged(_)) => false,
+                Err(RecordError::Lost | RecordError::Damaged(_)) => true,
                 Err(error) => {
                     failure = Some(error);
                     true
