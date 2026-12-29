@@ -110,6 +110,11 @@ fn read_with_after_open(
         if file.read_to_end(&mut bytes).is_err() {
             return Err(RecordError::Lost);
         }
+        // Serde also accepts positional structs. Only an object can name
+        // "record", and decoding the original bytes rejects duplicate keys.
+        if !bytes.trim_ascii_start().starts_with(b"{") {
+            return Err(RecordError::Lost);
+        }
         return match serde_json::from_slice(&bytes) {
             Ok(Note {
                 schema_version: 1,

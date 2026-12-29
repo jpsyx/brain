@@ -10,29 +10,26 @@ fn while_read_only(path: &Path, run: impl FnOnce() -> Output) -> Output {
     output
 }
 
-fn stamp(fixture: &Fixture) -> String {
-    fs::read_to_string(fixture.xdg_config.join("brain/migrations/version"))
-        .unwrap()
-        .trim()
-        .to_owned()
-}
-
 fn blocked_upgrade(directory: &str) {
     let fixture = machine_on_the_last_release();
     let output = while_read_only(&fixture.work.join(directory), || {
         fixture.run(&["workspace", "list"])
     });
 
+    assert_upgrade_refused(&fixture, &output);
+}
+
+fn assert_upgrade_refused(fixture: &Fixture, output: &Output) {
     let stderr = String::from_utf8_lossy(&output.stderr);
     assert!(!output.status.success(), "{stderr}");
-    assert!(hooks_match(&fixture, FROZEN), "{stderr}");
-    assert!(nothing_is_left(&fixture));
+    assert!(hooks_match(fixture, FROZEN), "{stderr}");
+    assert!(nothing_is_left(fixture));
     assert!(!fixture.family.join(".claude/settings.json").exists());
     assert!(!fixture.family.join(".codex/hooks.json").exists());
-    assert_eq!(stamp(&fixture), LAST_WITHOUT_OWNERSHIP);
+    assert_eq!(stamp(fixture), LAST_WITHOUT_OWNERSHIP);
 
     succeeded(&fixture.run(&["workspace", "list"]));
-    assert!(hooks_match(&fixture, "scripts"));
+    assert!(hooks_match(fixture, "scripts"));
 }
 
 #[test]
@@ -68,8 +65,7 @@ fn a_missing_hooks_directory_needs_a_writable_ancestor_before_reconciliation() {
     assert!(!fixture.work.join(".brain/hooks").exists());
 }
 
-#[test]
-fn a_later_read_only_hooks_directory_blocks_downgrade_before_claim_recovery() {
+fn blocked_downgrade(run: impl FnOnce(&Fixture) -> Output) {
     let fixture = machine_with_a_record();
     let record = protection::abandoned_launch(&fixture);
     record
@@ -77,9 +73,9 @@ fn a_later_read_only_hooks_directory_blocks_downgrade_before_claim_recovery() {
         .unwrap();
     let file = &record_files(&fixture)[0];
     let original = fs::read(file).unwrap();
-    let output = while_read_only(&fixture.work.join(".brain/hooks"), || {
-        fixture.acknowledged_down(LAST_WITHOUT_OWNERSHIP)
-    });
+    let note = directories(&fixture)[1].join(file.with_extension("json").file_name().unwrap());
+    let witness = fs::read(&note).unwrap();
+    let output = run(&fixture);
 
     let stderr = String::from_utf8_lossy(&output.stderr);
     assert!(!output.status.success(), "{stderr}");
@@ -89,10 +85,20 @@ fn a_later_read_only_hooks_directory_blocks_downgrade_before_claim_recovery() {
         fs::read(file).unwrap() == original,
         "cleanup ran before preflight"
     );
+    assert_eq!(fs::read(note).unwrap(), witness);
 
     succeeded(&fixture.acknowledged_down(LAST_WITHOUT_OWNERSHIP));
     assert!(hooks_match(&fixture, FROZEN));
     assert!(nothing_is_left(&fixture));
+}
+
+#[test]
+fn a_later_read_only_hooks_directory_blocks_downgrade_before_claim_recovery() {
+    blocked_downgrade(|fixture| {
+        while_read_only(&fixture.work.join(".brain/hooks"), || {
+            fixture.acknowledged_down(LAST_WITHOUT_OWNERSHIP)
+        })
+    });
 }
 
 #[test]
@@ -111,6 +117,102 @@ fn no_write_access_is_needed_for_hooks_already_at_the_target() {
     succeeded(&output);
     assert!(hooks_match(&fixture, FROZEN));
     assert!(nothing_is_left(&fixture));
+}
+
+#[test]
+fn a_read_only_hook_can_be_replaced_by_rename() {
+    let fixture = machine_with_a_record();
+    let hook = fixture.work.join(".brain/hooks").join(HOOKS[0]);
+    fs::set_permissions(&hook, fs::Permissions::from_mode(0o444)).unwrap();
+
+    succeeded(&fixture.acknowledged_down(LAST_WITHOUT_OWNERSHIP));
+    assert!(hooks_match(&fixture, FROZEN));
+    assert_eq!(mode(&hook), 0o755);
+    assert!(nothing_is_left(&fixture));
+}
+
+#[cfg(target_os = "macos")]
+mod macos {
+    use nix::sys::stat::{FileFlag, lstat};
+    use nix::unistd::chflags;
+
+    use super::*;
+
+    struct RestoreFlags<'a>(&'a Path, FileFlag);
+
+    impl Drop for RestoreFlags<'_> {
+        fn drop(&mut self) {
+            let restored = chflags(self.0, self.1);
+            if !std::thread::panicking() {
+                restored.expect("restore fixture flags");
+            }
+        }
+    }
+
+    fn while_flagged(path: &Path, flag: FileFlag, run: impl FnOnce() -> Output) -> Output {
+        let original = FileFlag::from_bits_retain(lstat(path).unwrap().st_flags);
+        chflags(path, original | flag).unwrap();
+        let _restore = RestoreFlags(path, original);
+        run()
+    }
+
+    #[test]
+    fn a_later_immutable_hook_blocks_the_whole_upgrade() {
+        let fixture = machine_on_the_last_release();
+        let hook = fixture.work.join(".brain/hooks").join(HOOKS[0]);
+        let output = while_flagged(&hook, FileFlag::UF_IMMUTABLE, || {
+            fixture.run(&["workspace", "list"])
+        });
+
+        assert_upgrade_refused(&fixture, &output);
+    }
+
+    #[test]
+    fn a_later_immutable_hook_blocks_downgrade_before_claim_recovery() {
+        blocked_downgrade(|fixture| {
+            let hook = fixture.work.join(".brain/hooks").join(HOOKS[0]);
+            while_flagged(&hook, FileFlag::UF_IMMUTABLE, || {
+                fixture.acknowledged_down(LAST_WITHOUT_OWNERSHIP)
+            })
+        });
+    }
+
+    #[test]
+    fn an_append_only_directory_blocks_renaming_a_new_settings_file() {
+        let fixture = machine_on_the_last_release();
+        let parent = fixture.work.join(".claude");
+        fs::create_dir(&parent).unwrap();
+        let output = while_flagged(&parent, FileFlag::UF_APPEND, || {
+            fixture.run(&["workspace", "list"])
+        });
+
+        assert!(fs::read_dir(parent).unwrap().next().is_none());
+        assert_upgrade_refused(&fixture, &output);
+    }
+
+    #[test]
+    fn an_exact_immutable_hook_does_not_block_other_replacements() {
+        let fixture = machine_with_a_record();
+        let hook = fixture.work.join(".brain/hooks").join(HOOKS[0]);
+        fs::write(&hook, fs::read(repository(FROZEN).join(HOOKS[0])).unwrap()).unwrap();
+
+        succeeded(&while_flagged(&hook, FileFlag::UF_IMMUTABLE, || {
+            fixture.acknowledged_down(LAST_WITHOUT_OWNERSHIP)
+        }));
+        assert!(hooks_match(&fixture, FROZEN));
+        assert!(nothing_is_left(&fixture));
+
+        fs::write(
+            &hook,
+            fs::read(repository("scripts").join(HOOKS[0])).unwrap(),
+        )
+        .unwrap();
+        succeeded(&while_flagged(&hook, FileFlag::UF_IMMUTABLE, || {
+            fixture.run(&["workspace", "list"])
+        }));
+        assert!(hooks_match(&fixture, "scripts"));
+        assert_eq!(record_files(&fixture).len(), 1);
+    }
 }
 
 #[test]

@@ -46,6 +46,13 @@ fn nothing_is_left(fixture: &Fixture) -> bool {
     directories(fixture).iter().all(|path| !path.exists())
 }
 
+fn stamp(fixture: &Fixture) -> String {
+    std::fs::read_to_string(fixture.xdg_config.join("brain/migrations/version"))
+        .unwrap()
+        .trim()
+        .to_owned()
+}
+
 fn record_files(fixture: &Fixture) -> Vec<PathBuf> {
     std::fs::read_dir(record_directory(fixture))
         .unwrap()

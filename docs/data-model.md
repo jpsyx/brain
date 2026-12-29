@@ -3463,9 +3463,11 @@ conversation across all workspaces on this computer (schema `PRAGMA user_version
   `~/.config/brain/ownership/lock`. It holds
   `{ "schema_version": 1, "record": null | "<record-id>:<inode>" }`.
   - No note and no database file: first use in this boot; create the record.
-  - The `record` key is required. Only an explicit `null` marks unfinished
-    creation or safe removal in progress. A missing key counts as a lost
-    record. Failed directory inspection cannot establish first use.
+  - The note must be a JSON object with exactly one `schema_version` and
+    one `record` key. Only an explicit `null` for `record` marks unfinished
+    creation or safe removal in progress. Arrays, missing keys and duplicate
+    keys count as a lost record. Failed directory inspection cannot establish
+    first use.
   - `record: "<identity>"` matching that exact file: normal open.
   - Missing or replaced database file, missing/unreadable/symlinked/unrecognized
     note, or mismatched `meta.record_id`: `RecordError::Lost` (never replaced

@@ -163,14 +163,12 @@ fn an_inaccessible_witness_is_not_proof_of_absence_for_a_separate_registry() {
     );
 }
 
-#[test]
-fn a_missing_record_key_cannot_authorize_removal_of_a_protected_launch() {
+fn assert_malformed_witness_preserves_launch(malformed: &[u8]) {
     let fixture = machine_with_a_record();
     let _record = abandoned_launch(&fixture);
     let file = &record_files(&fixture)[0];
     let note = directories(&fixture)[1].join(file.with_extension("json").file_name().unwrap());
     let original = std::fs::read(file).unwrap();
-    let malformed = br#"{"schema_version":1}"#;
     std::fs::write(&note, malformed).unwrap();
 
     let output = fixture.acknowledged_down(LAST_WITHOUT_OWNERSHIP);
@@ -181,6 +179,24 @@ fn a_missing_record_key_cannot_authorize_removal_of_a_protected_launch() {
     assert_eq!(std::fs::read(&note).unwrap(), malformed);
     assert_eq!(std::fs::read(file).unwrap(), original);
     assert!(hooks_match(&fixture, "scripts"));
+    assert_eq!(stamp(&fixture), env!("CARGO_PKG_VERSION"));
+}
+
+#[test]
+fn a_missing_record_key_cannot_authorize_removal_of_a_protected_launch() {
+    assert_malformed_witness_preserves_launch(br#"{"schema_version":1}"#);
+}
+
+#[test]
+fn a_positional_witness_cannot_authorize_removal_of_a_protected_launch() {
+    assert_malformed_witness_preserves_launch(b"[1,null]");
+}
+
+#[test]
+fn a_duplicate_record_key_cannot_authorize_removal_of_a_protected_launch() {
+    assert_malformed_witness_preserves_launch(
+        br#"{"schema_version":1,"record":"other","record":null}"#,
+    );
 }
 
 #[test]

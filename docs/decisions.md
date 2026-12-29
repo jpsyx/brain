@@ -8291,6 +8291,12 @@ versions use the same registry and server protocol. Preflight must run before
 the earliest lifecycle writer on every reconciliation. Otherwise it could
 overwrite an edit before the ownership step could refuse it.
 
+On macOS a writable directory can contain an immutable hook, and an
+append-only directory can accept a temporary file but block its rename.
+Checking both removal permissions before record creation or recovery
+keeps a later workspace from leaving earlier ones on different hooks.
+An exact match requires no rename.
+
 An older Brain can reopen a conversation without consulting the ownership
 record. A downgrade first asks each identified leftover agent's own guard
 to stop it and clears only proven-stopped launches. A protected launch, a
@@ -8300,9 +8306,10 @@ claim cannot disappear behind a join. There is no force option. A second
 writer could corrupt a conversation, and a computer restart proves that no
 process from the earlier boot survives.
 
-A directory lookup error cannot prove the record or its note absent. A
-missing `record` field cannot prove that creation was interrupted. Both
-would let an older Brain discard claims it cannot inspect.
+A directory lookup error cannot prove the record or its note absent.
+Only a JSON object with a single explicit `"record": null` can mark an
+interrupted creation or removal. Treating a positional array such as
+`[1, null]` as a note would let an older Brain discard protected claims.
 
 The witness lock spans the hook restore. Brain checks an existing lock
 before recovery and avoids creating a missing lock for a protected launch.

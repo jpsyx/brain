@@ -2947,7 +2947,10 @@ files are `agent_session_start_hook.py`, `agent_session_stop_hook.py`,
 Python files use mode `0755` and the extension uses `0644`.
 
 Startup recognizes earlier shipped bytes and checks every ready workspace
-before replacing a file. Local edits block replacement. Downgrading past
+before replacing a file. Local edits block replacement. On macOS, file
+flags and access controls that prevent a required rename block the
+transition before ownership changes. Files already at the target bytes
+and mode can stay immutable. Downgrading past
 0.125.0 restores the exact 0.124.0 bytes from
 `src/startup_migration/assets/v0_124_0/` before any older migration runs.
 A workspace without a managed hook directory is left for the target version

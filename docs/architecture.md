@@ -574,6 +574,9 @@ checks every ready root and managed hook before even the older lifecycle
 writers run. `prompt_free/transition/atomic.rs` compares target bytes and modes
 and checks write and search access to the nearest existing parent of each
 required replacement. This includes Claude and Codex settings on upgrade.
+On macOS it also checks whether the existing target can be removed and its
+directory allows the temporary sibling to be renamed. Matching bytes and
+mode skip those write checks, even for an immutable file.
 The ownership step tries to create a private record only when it can prove
 both ownership directories are absent. It installs the current hooks and runs
 again on later starts. A TUI still opens and validates this boot's exact

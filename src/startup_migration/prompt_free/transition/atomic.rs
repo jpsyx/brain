@@ -29,7 +29,28 @@ pub(in crate::startup_migration) fn verify_write(
     if already_installed(path, bytes, executable) {
         return Ok(());
     }
+    #[cfg(target_os = "macos")]
+    verify_rename(path)
+        .with_context(|| format!("cannot install managed file {}", path.display()))?;
     verify_parent_for_write(path)
+}
+
+#[cfg(target_os = "macos")]
+fn verify_rename(path: &Path) -> Result<()> {
+    // Darwin's extended access checks (sys/unistd.h) include flags and ACLs.
+    // Rename removes the old target and the temporary sibling's directory entry.
+    const DELETE_OK: AccessFlags = AccessFlags::from_bits_retain(1 << 12);
+    const RMFILE_OK: AccessFlags = AccessFlags::from_bits_retain(1 << 14);
+
+    if path.try_exists()? {
+        access(path, DELETE_OK)?;
+    }
+    if let Some(parent) = path.parent()
+        && parent.try_exists()?
+    {
+        access(parent, RMFILE_OK)?;
+    }
+    Ok(())
 }
 
 /// Replacement creates a sibling and renames it. Check the nearest existing
