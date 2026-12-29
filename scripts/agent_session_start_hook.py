@@ -222,6 +222,15 @@ def _write_ready_marker(kind: str) -> bool:
   return False
 
 
+def _ownership_parent_ok(path: str) -> bool:
+  try:
+    parent = os.lstat(os.path.dirname(path))
+    return (stat.S_ISDIR(parent.st_mode) and parent.st_uid == os.geteuid()
+            and stat.S_IMODE(parent.st_mode) & 0o777 == 0o700)
+  except OSError:
+    return False
+
+
 def _is_the_record(grant: dict, opened: tuple) -> bool:
   """Check the pinned open file, its current path and its database identity."""
   conn, descriptor = opened
@@ -229,7 +238,8 @@ def _is_the_record(grant: dict, opened: tuple) -> bool:
     held, found = os.fstat(descriptor), os.lstat(grant["ownership_db"])
     identities = conn.execute("SELECT record_id FROM meta").fetchall()
     return (
-      _private_reg_ok(held) and _private_reg_ok(found)
+      _ownership_parent_ok(grant["ownership_db"])
+      and _private_reg_ok(held) and _private_reg_ok(found)
       and (held.st_dev, held.st_ino) == (found.st_dev, found.st_ino)
       and len(identities) == 1
       and grant.get("ownership_id") == f"{identities[0][0]}:{held.st_ino}"
@@ -269,7 +279,7 @@ def _without_record(grant: dict, session_id: str) -> tuple[str, dict | None]:
 
 def _open_ownership(grant: dict) -> tuple | None:
   path = grant.get("ownership_db")
-  if not isinstance(path, str) or not os.path.isabs(path):
+  if not isinstance(path, str) or not os.path.isabs(path) or not _ownership_parent_ok(path):
     return None
   descriptor, conn = None, None
   try:
@@ -423,11 +433,41 @@ def _drop_new_claim(grant: dict, session_id: str, receipt: dict) -> None:
     _close_ownership(opened)
 
 
+def _refusal_identity(lifecycle_dir: str) -> tuple | None:
+  try:
+    found = os.lstat(os.path.join(lifecycle_dir, "binding-refused.json"))
+    if _private_reg_ok(found):
+      return found.st_dev, found.st_ino, found.st_ctime_ns, found.st_mtime_ns, found.st_size
+  except OSError:
+    pass
+  return None
+
+
+def _update_refusal(lifecycle_dir: str, payload: dict | None, prior: tuple | None = None) -> None:
+  # Stop may refuse independently of workspace availability. Serialize its
+  # publication with Start's compare-and-clear, without acquiring any DB lock.
+  import fcntl
+  descriptor = None
+  try:
+    descriptor = os.open(os.path.join(lifecycle_dir, "binding-refused.lock"),
+      os.O_RDWR | os.O_CREAT | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_NONBLOCK", 0), 0o600)
+    if not _private_reg_ok(os.fstat(descriptor)):
+      return
+    fcntl.flock(descriptor, fcntl.LOCK_EX)
+    if payload is not None:
+      _atomic_write_private_json(lifecycle_dir, "binding-refused.json", payload)
+    elif prior is not None and _refusal_identity(lifecycle_dir) == prior:
+      _unlink_quiet(os.path.join(lifecycle_dir, "binding-refused.json"))
+  except OSError:
+    pass
+  finally:
+    if descriptor is not None:
+      os.close(descriptor)
+
+
 def _write_refusal(lifecycle_dir: str, nonce: str, session_id: str, reason: str) -> None:
   """Content-free notice; the TUI independently verifies this launch's refusal."""
-  _atomic_write_private_json(
-    lifecycle_dir, "binding-refused.json", {"launch_nonce": nonce, "session_id": session_id, "reason": reason},
-  )
+  _update_refusal(lifecycle_dir, {"launch_nonce": nonce, "session_id": session_id, "reason": reason})
 
 
 def _has_manual_sessions_table(conn: sqlite3.Connection) -> bool:
@@ -547,6 +587,7 @@ def main() -> None:
       if not ok or not isinstance(grant, dict):
         _hook_log("session-start", "grant-revoked")
         return
+      prior_refusal = _refusal_identity(lifecycle_dir)
       claim, binding = _claim_native(grant, session_id)
       if claim not in ("new", "held"):
         _hook_log("session-start", f"ownership-{claim}")
@@ -568,7 +609,7 @@ def main() -> None:
         _atomic_write_private_json(
           lifecycle_dir, "binding-receipt.json", binding
         )
-        _unlink_quiet(os.path.join(lifecycle_dir, "binding-refused.json"))
+        _update_refusal(lifecycle_dir, None, prior_refusal)
         _hook_log("session-start", "skill-ready")
     finally:
       try:
@@ -602,6 +643,7 @@ def main() -> None:
       _hook_log("session-start", "grant-revoked")
       conn.rollback()
       return
+    prior_refusal = _refusal_identity(lifecycle_dir)
     nonce = grant.get("launch_nonce") if isinstance(grant.get("launch_nonce"), str) else ""
     role = grant.get("role") if isinstance(grant.get("role"), str) else ""
     scope = (
@@ -715,11 +757,16 @@ def main() -> None:
       _hook_log("session-start", "ready-path-invalid")
       conn.rollback()
       return
-    if nonce and prior_owned_session and prior_owned_session != session_id:
+    pending_attempt = {
+      "launch_nonce": nonce, "from_session_id": prior_owned_session,
+      "to_session_id": session_id, "provisional": is_provisional, "binding": binding,
+      "attempt": os.urandom(16).hex(),
+    }
+    if nonce and prior_owned_session:
       if not _atomic_write_private_json(
         lifecycle_dir,
         "binding-receipt.pending.json",
-        {"launch_nonce": nonce, "from_session_id": prior_owned_session, "to_session_id": session_id, "provisional": is_provisional, "binding": binding},
+        pending_attempt,
       ):
         _hook_log("session-start", "pending-receipt-error")
         conn.rollback()
@@ -778,8 +825,14 @@ def main() -> None:
   try:
     conn.execute("BEGIN IMMEDIATE")
     grant_ok_2, grant_2 = _load_verified_grant(launch, instance, pid, expect_skill=False)
-    if not grant_ok_2 or not isinstance(grant_2, dict) or grant_2.get("launch_nonce") != nonce:
+    if not grant_ok_2 or grant_2 != grant:
       _hook_log("session-start", "grant-revoked-post-commit")
+      conn.rollback()
+      return
+    # Equal native IDs do not identify an attempt. A newer Start can commit
+    # and bind this same conversation while transaction 1's writer is released.
+    if not wrote_pending or _read_private_json(pending_path, 8192) != pending_attempt:
+      _hook_log("session-start", "attempt-superseded-post-commit")
       conn.rollback()
       return
     if not _session_is_committed_for_launch(
@@ -845,7 +898,7 @@ def main() -> None:
       if wrote_pending:
         _unlink_quiet(pending_path)
       _bind_native(grant, session_id, prior_owned_session, binding)
-      _unlink_quiet(os.path.join(lifecycle_dir, "binding-refused.json"))
+      _update_refusal(lifecycle_dir, None, prior_refusal)
     if not _write_ready_marker(launch["BRAIN_AGENT_KIND"]):
       conn.commit()
       return

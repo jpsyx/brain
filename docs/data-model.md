@@ -3557,7 +3557,10 @@ launch input and never appears in refusal files or hook diagnostics.
 `session_id`, and a positive integer `revision`. The revision is captured in
 the ownership claim transaction, including an already-held claim. The pending
 receipt retains `from_session_id`, `to_session_id`, and `provisional`, and adds
-`binding`, containing that complete immutable receipt. Recovery copies it;
+`binding`, containing that complete immutable receipt, plus a unique `attempt`
+identifier. Every Start stages an attempt, including same-conversation retries.
+Post-commit publication and compensation require the same pending object and
+original grant under workspace authority. Recovery copies the original binding;
 readers must never substitute the record's current revision. A legacy receipt
 without this proof is workspace-lineage evidence only, never cleanup authority.
 The Rust `BindingReceipt` maps `session_id` to `conversation.native_id` for
@@ -3565,13 +3568,16 @@ future Task 10 maintenance, with the other identity fields unchanged.
 
 `binding-refused.json` is a private atomic JSON object containing only
 `launch_nonce`, `session_id`, and `reason` (`conflict` or `unavailable`). An
-allowed later start removes it. A lost-record fallback accepts only a valid
+allowed Start removes only the exact prior notice it observed. Publication and
+compare-and-clear share a private `binding-refused.lock` filesystem lock so later
+refusals survive. A lost-record fallback accepts only a valid
 versioned receipt naming this exact TUI, launch, frontend, and conversation.
 After a workspace commit but before receipt publication, Stop can recover the
 original pending `binding` only through current grant and exact workspace
 authority reconciliation. Pre-commit intent and a skill's unpublished binding
 cannot supply lost-record authority. Damaged claim metadata allows the same
 receipt fallback but grants no claim creation, final binding, or cleanup rights.
-When the workspace transaction cannot begin, Stop may still protect the turn's
-ID or publish a refusal, but cannot promote pending proof or publish completion.
+An unsafe immediate parent or record file permits only that exact receipt
+fallback, with no machine-record writes. When workspace open, setup, or transaction
+start fails, Stop may still protect the turn's ID or publish a refusal, but cannot promote pending proof or publish completion.
 No ownership or workspace database schema changes in Task 8.

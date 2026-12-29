@@ -209,6 +209,8 @@ export default function (pi) {
   // The turn's latest publishable assistant text, cleared once published so a
   // second settle cannot republish the same answer.
   let pendingAnswer;
+  // A successful textless turn still needs ownership protection at settlement.
+  let pendingStop = false;
   // The turn id Brain's observation bridge accepted for the current receiver
   // prompt, so progress observations stay inside one authorized turn.
   let acceptedTurnId;
@@ -217,6 +219,7 @@ export default function (pi) {
     const sessionId = sessionIdOf(ctx);
     if (!sessionId) { hookLog("pi", "session-start-no-session"); return; }
     pendingAnswer = undefined;
+    pendingStop = false;
     acceptedTurnId = undefined;
     await invokeHook(ctx, "session_start_bridge", hookPath("agent_session_start_hook.py"), {
       session_id: sessionId,
@@ -228,6 +231,7 @@ export default function (pi) {
     const sessionId = sessionIdOf(ctx);
     acceptedTurnId = undefined;
     pendingAnswer = undefined;
+    pendingStop = false;
     if (!sessionId || !exactReceiverMarker(event?.text)) return;
     const turnId = randomUUID();
     const accepted = await invokeHook(
@@ -245,6 +249,10 @@ export default function (pi) {
   });
 
   pi.on("message_end", (event) => {
+    const message = event?.message;
+    if (message?.role === "assistant" && message.stopReason !== "error" && message.stopReason !== "aborted") {
+      pendingStop = true;
+    }
     const text = assistantText(event?.message);
     if (text) pendingAnswer = text;
   });
@@ -270,8 +278,9 @@ export default function (pi) {
   pi.on("agent_settled", async (_event, ctx) => {
     const sessionId = sessionIdOf(ctx);
     const answer = pendingAnswer;
-    if (!sessionId || !answer) { hookLog("pi", "settled-incomplete"); return; }
+    if (!sessionId || !pendingStop) { hookLog("pi", "settled-incomplete"); return; }
     pendingAnswer = undefined;
+    pendingStop = false;
     await invokeHook(ctx, "session_stop_bridge", hookPath("agent_session_stop_hook.py"), {
       session_id: sessionId,
       last_assistant_message: answer,

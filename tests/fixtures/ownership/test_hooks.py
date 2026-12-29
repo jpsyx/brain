@@ -16,7 +16,7 @@ REPO = pathlib.Path(__file__).resolve().parents[3]
 CREATE = re.search(r'const CREATE: &str = "(.*?)";', (REPO / "src/ownership/schema/record.rs").read_text(), re.S).group(1)
 SHARED = (
   "_is_the_record", "_without_record", "_open_ownership", "_claim_native", "_bind_native", "_drop_new_claim",
-  "_write_refusal", "_binding_proof", "_pending_binding", "_close_ownership", "_usable_claims",
+  "_refusal_identity", "_update_refusal", "_ownership_parent_ok", "_write_refusal", "_binding_proof", "_pending_binding", "_close_ownership", "_usable_claims",
 )
 FRONTENDS = ("claude", "codex", "pi")
 

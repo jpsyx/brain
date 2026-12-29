@@ -8257,9 +8257,28 @@ builds are test-only until Task 9 installs matching M3 lifecycle hooks.
 
 Stop needs workspace authority to reconcile committed pending proof and publish
 completion, but a busy workspace cannot prevent it from protecting an unseen
-conversation. If the workspace transaction cannot begin, Stop closes the
-connection and attempts ownership protection alone. This preserves the
-workspace-before-ownership order whenever transactions overlap, and retains a
+conversation. If workspace open, connection setup, or transaction start fails,
+Stop closes any connection and attempts ownership protection alone. This preserves
+the workspace-before-ownership order whenever transactions overlap, and retains a
 free conversation or reports its conflicting owner while completion stays
 suppressed. The separate attempt grants no pending-reconciliation or cleanup
 authority; exact active-receipt fallback keeps its existing restrictions.
+
+
+## M3 overlapping hook attempts preserve newer authority (2026-12-29)
+
+A matching native ID is insufficient after Start releases its first workspace
+transaction. Another Start can bind that same conversation before the earlier
+attempt publishes or tries to compensate. Each Start therefore stages a unique
+pending attempt together with the original claim-transaction proof, including
+same-ID retries. Its second workspace transaction requires that exact pending
+object, unchanged grant, and current target/mapping/receiver authority before
+publication or compensation. Stale work leaves newer receipts and claims intact.
+
+An allowed Start removes only the refusal file identity it observed before its
+attempt. Refusal writes and compare-and-clear use one private filesystem lock;
+its holder never requests a database lock. This covers Stop's independent
+protection when the workspace is unavailable and preserves identical-content
+notices published later. Record-directory permissions are part of ownership
+availability at open and every recheck. pi's successful empty-text settlement
+still reaches Stop once because ownership protection does not require an answer.

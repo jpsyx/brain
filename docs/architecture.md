@@ -3833,15 +3833,20 @@ pending deletions and restore current authoritative rows on rejection.
 with the captured TUI and exact boot-record identity. The standalone start and
 stop hooks share parity-checked ownership helpers for checked existing-record
 opens, claiming, revision-guarded binding/rollback, and content-free refusal.
-The pending workspace transition contains the original versioned binding proof,
-which recovery preserves for later Task 10 maintenance. Stop reconciles that
-proof under exact grant/workspace authority before ownership protection, keeping
+The pending workspace transition contains the original versioned binding proof
+and a unique attempt ID, including same-conversation retries. Publication and
+compensation recheck the original grant and exact pending attempt under workspace
+authority; recovery preserves the original proof for later Task 10 maintenance.
+A separate private refusal-file lock serializes publication and removal of only
+the notice predating that Start; no database lock is acquired while holding it.
+Stop reconciles that proof under exact grant/workspace authority before ownership protection, keeping
 workspace-before-ownership lock order even when the record is lost. Damaged
 claim metadata permits only exact receipt continuation; all ownership writers
-reject it inside their transactions. If the workspace transaction cannot begin,
-Stop closes its connection before separately claiming or refusing the turn's
+reject it inside their transactions. Record opens and identity rechecks also
+require a real owner-only immediate parent directory and private regular file.
+If workspace open, setup, or transaction start fails, Stop closes any connection before separately claiming or refusing the turn's
 ID. That protective attempt cannot reconcile pending proof or publish completion.
-Manual/receiver and
-skill paths retain their different receipt/bind write orders. pi and delegated
-receiver bridges accept the same grant version. The migration and product
+Manual/receiver and skill paths retain their different receipt/bind write orders. pi forwards successful
+empty-text settlements once for ownership protection without publishing an answer.
+pi and delegated receiver bridges accept the same grant version. The migration and product
 activation remain Task 9; Task 8 builds are test-only.

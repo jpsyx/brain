@@ -2944,7 +2944,10 @@ Every Claude, Codex, and pi start and stop event goes through the same Python
 bridges. Private launch grant schema 2 adds `tui_id`, `ownership_db`, and
 `ownership_id` from the controller's captured record. A hook opens only that
 existing record with `mode=rw`; it pins a no-follow file descriptor and checks
-its device/inode, private-file metadata, current path, and database record ID
+its device/inode, private-file metadata, current path, and database record ID.
+The immediate parent must be a real directory owned by the effective user with
+mode `0700`; the record must be a single-link regular `0600` file. These checks
+run at open and at every record identity recheck, including
 before claiming and again after the ownership commit. It never creates or
 adopts another record. Claim storage keys are validated before use.
 
@@ -2955,11 +2958,15 @@ For manual and ordinary/recovery receiver starts, the order is:
 2. Claim the new native ID in the ownership record. A conflict or unavailable
    record writes private `binding-refused.json` with only `launch_nonce`,
    `session_id`, and `reason` (`conflict` or `unavailable`), then rolls back.
-3. Stage the pending binding proof, update and commit workspace state. A failed
+3. Stage the pending binding proof with a unique attempt ID, even for a retry
+   of the same conversation, then update and commit workspace state. A failed
    workspace commit drops only a claim newly added by that exact attempt.
-4. Renew workspace authority, publish the receipt, and bind the ownership row
+4. Renew the exact original grant, pending attempt, and workspace authority
+   before either receipt publication or compensating rollback. Publish the
+   receipt and bind the ownership row
    only if its revision still matches the proof. Release the previous claim and
-   remove an earlier refusal after an allowed start.
+   remove only the exact refusal observed before this attempt. An older Start
+   cannot publish over or compensate a newer successful binding.
 
 Each successful claim, including a retry of an already-held ID, advances the
 launch revision inside the claim transaction. Receipt schema 1 captures that
@@ -2977,12 +2984,21 @@ then can a pending proof become the active receipt, allowing that committed
 conversation to finish even if the ownership record disappeared before receipt
 publication. An uncommitted pending binding supplies no such authority.
 
-If the workspace transaction cannot begin, Stop closes that connection before
-separately protecting the turn's conversation. A missed Start still acquires a
+If opening, configuring, or beginning the workspace transaction fails, Stop
+closes any connection before separately protecting the turn's conversation. A missed Start still acquires a
 free ID or publishes a conflict for another owner. This path never promotes
 pending proof, changes the saved tab, releases a claim, or publishes completion;
 it uses the existing exact-receipt fallback if the ownership record is lost or
 damaged. No workspace and ownership transactions overlap on this path.
+
+Refusal publication and compare-and-clear share a private `binding-refused.lock`
+file. The lock covers only refusal filesystem operations and never acquires a
+workspace or ownership lock, so a Stop using the independent fallback cannot
+lose its newer refusal to an older Start.
+
+pi forwards a successful settled turn even when its assistant text is empty.
+The textless Stop protects ownership without publishing an answer; repeated
+settlement events for that turn remain suppressed.
 
 Skill starts use the private grant lock, claim before readiness, then bind
 before publishing the receipt. A rotation invalidates an older receipt before

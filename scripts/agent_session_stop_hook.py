@@ -349,6 +349,15 @@ def _atomic_write_private_json(lifecycle_dir: str, filename: str, payload: dict[
   return _atomic_write_private_bytes(lifecycle_dir, filename, json.dumps(payload).encode("utf-8"))
 
 
+def _ownership_parent_ok(path: str) -> bool:
+  try:
+    parent = os.lstat(os.path.dirname(path))
+    return (stat.S_ISDIR(parent.st_mode) and parent.st_uid == os.geteuid()
+            and stat.S_IMODE(parent.st_mode) & 0o777 == 0o700)
+  except OSError:
+    return False
+
+
 def _is_the_record(grant: dict, opened: tuple) -> bool:
   """Check the pinned open file, its current path and its database identity."""
   conn, descriptor = opened
@@ -356,7 +365,8 @@ def _is_the_record(grant: dict, opened: tuple) -> bool:
     held, found = os.fstat(descriptor), os.lstat(grant["ownership_db"])
     identities = conn.execute("SELECT record_id FROM meta").fetchall()
     return (
-      _private_reg_ok(held) and _private_reg_ok(found)
+      _ownership_parent_ok(grant["ownership_db"])
+      and _private_reg_ok(held) and _private_reg_ok(found)
       and (held.st_dev, held.st_ino) == (found.st_dev, found.st_ino)
       and len(identities) == 1
       and grant.get("ownership_id") == f"{identities[0][0]}:{held.st_ino}"
@@ -396,7 +406,7 @@ def _without_record(grant: dict, session_id: str) -> tuple[str, dict | None]:
 
 def _open_ownership(grant: dict) -> tuple | None:
   path = grant.get("ownership_db")
-  if not isinstance(path, str) or not os.path.isabs(path):
+  if not isinstance(path, str) or not os.path.isabs(path) or not _ownership_parent_ok(path):
     return None
   descriptor, conn = None, None
   try:
@@ -550,11 +560,41 @@ def _drop_new_claim(grant: dict, session_id: str, receipt: dict) -> None:
     _close_ownership(opened)
 
 
+def _refusal_identity(lifecycle_dir: str) -> tuple | None:
+  try:
+    found = os.lstat(os.path.join(lifecycle_dir, "binding-refused.json"))
+    if _private_reg_ok(found):
+      return found.st_dev, found.st_ino, found.st_ctime_ns, found.st_mtime_ns, found.st_size
+  except OSError:
+    pass
+  return None
+
+
+def _update_refusal(lifecycle_dir: str, payload: dict | None, prior: tuple | None = None) -> None:
+  # Stop may refuse independently of workspace availability. Serialize its
+  # publication with Start's compare-and-clear, without acquiring any DB lock.
+  import fcntl
+  descriptor = None
+  try:
+    descriptor = os.open(os.path.join(lifecycle_dir, "binding-refused.lock"),
+      os.O_RDWR | os.O_CREAT | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_NONBLOCK", 0), 0o600)
+    if not _private_reg_ok(os.fstat(descriptor)):
+      return
+    fcntl.flock(descriptor, fcntl.LOCK_EX)
+    if payload is not None:
+      _atomic_write_private_json(lifecycle_dir, "binding-refused.json", payload)
+    elif prior is not None and _refusal_identity(lifecycle_dir) == prior:
+      _unlink_quiet(os.path.join(lifecycle_dir, "binding-refused.json"))
+  except OSError:
+    pass
+  finally:
+    if descriptor is not None:
+      os.close(descriptor)
+
+
 def _write_refusal(lifecycle_dir: str, nonce: str, session_id: str, reason: str) -> None:
   """Content-free notice; the TUI independently verifies this launch's refusal."""
-  _atomic_write_private_json(
-    lifecycle_dir, "binding-refused.json", {"launch_nonce": nonce, "session_id": session_id, "reason": reason},
-  )
+  _update_refusal(lifecycle_dir, {"launch_nonce": nonce, "session_id": session_id, "reason": reason})
 
 
 def _protect_turn(session_id: str) -> bool:
@@ -768,19 +808,20 @@ def main() -> None:
     message = resolve_final_message(payload, launch["BRAIN_AGENT_KIND"])
     pid_raw = os.environ.get("BRAIN_PID", "")
     pid = int(pid_raw) if pid_raw.isdigit() else None
-    conn = sqlite3.connect(
-      launch["BRAIN_STATE_DB"],
-      timeout=5,
-      isolation_level=None,
-    )
-    conn.execute("PRAGMA foreign_keys = ON;")
-    conn.execute("PRAGMA busy_timeout = 5000;")
     try:
+      conn = sqlite3.connect(
+        launch["BRAIN_STATE_DB"],
+        timeout=5,
+        isolation_level=None,
+      )
+      conn.execute("PRAGMA foreign_keys = ON;")
+      conn.execute("PRAGMA busy_timeout = 5000;")
       conn.execute("BEGIN IMMEDIATE")
     except sqlite3.Error:
-      # A missed Start still needs protection when completion cannot acquire
-      # workspace authority. Close first so the lock order cannot reverse.
-      conn.close()
+      # Opening, setup and locking can all fail before workspace authority.
+      # Close first so independent missed-Start protection cannot reverse locks.
+      if conn is not None:
+        conn.close()
       conn = None
       if session_id and not _protect_turn(session_id):
         _hook_log("session-stop", "ownership-refused")

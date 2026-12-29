@@ -314,6 +314,13 @@ intent and unpublished skill proof after loss. Exercise malformed claim metadata
 in both hooks: exact active receipts continue without any ownership mutation.
 Hold a competing workspace writer across Stop: a missed Start must still claim
 a free ID or refuse another owner, preserving saved state and suppressing completion.
+Also fail workspace open and setup before its transaction: close any connection
+before independent protection. Reject nonprivate or symlinked immediate record
+parents at open and recheck, allowing only exact active-receipt continuation.
+Overlap Start events across the workspace commit: a newer refusal or binding
+must survive the older attempt, including same-conversation retries and receipt
+write failure. A successful empty-text settlement must still reach Stop for
+ownership protection, while producing no answer and suppressing duplicates.
 See `docs/integrations.md` for the transaction
 order and `docs/data-model.md` for the receipt schema. Product activation remains
 Task 9; Task 8 binaries are local test builds only.

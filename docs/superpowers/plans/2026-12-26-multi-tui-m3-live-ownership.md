@@ -6057,6 +6057,18 @@ workspace-before-ownership order above. Real busy-writer tests cross both lock
 modes, free/conflict outcomes, all frontends, and manual/ordinary/recovery
 email/SMS launches.
 
+**Task 8 whole-review repair (December 29, 0.124.28).** Each Start carries a
+unique pending attempt across workspace commit, including same-ID retries;
+publication and compensation require the original grant and exact pending
+object. Newer bindings and receipts survive older work. Start removes only its
+observed prior refusal under a filesystem-only refusal lock, shared with Stop.
+Workspace open/setup failures take the same connection-closed protection path
+as contention. Both hooks check the private immediate record parent at open
+and every identity recheck. pi forwards successful empty-text settlement once
+for ownership protection without an answer. Focused fixtures reproduce W1–W5
+using real Python/TypeScript entry points, SQLite, and process interleavings.
+The Task 5 binding revision and Task 8 S1/S2/Q1 contracts remain unchanged.
+
 **Files:**
 - Create: `tests/fixtures/ownership/test_hooks.py`, `tests/ownership_hooks.rs`, `tests/support/ownership_grant.rs`
 - Modify: `scripts/agent_session_start_hook.py`, `scripts/agent_session_stop_hook.py`, `scripts/receiver_observation_bridge.py`, `scripts/pi_brain_extension.ts`, `src/agent/controller/bundle/grant.rs`, `src/agent/controller/preparation.rs`, `src/startup_migration/prompt_free/recognized_digests.rs`, `src/ownership/test_support.rs`, the test grants listed in Step 6, `docs/integrations.md`, `docs/data-model.md`, `docs/adding-an-agent-frontend.md`

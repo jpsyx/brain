@@ -2509,3 +2509,19 @@ cross all frontends with manual and ordinary/recovery email/SMS launches.
 Only SQLite's busy wait is shortened. The turn is claimed or refused while
 saved workspace rows and the original receipt stay unchanged, and no response
 is published.
+
+`test_workspace_unavailable.py` extends the missed-Start outcomes to real
+workspace-open failures and injected connection-setup errors, verifying the
+connection closes before independent protection. `test_record_paths.py` checks
+private immediate parents, symlink rejection, and parent permission changes
+between open and machine commit; exact active fallback leaves the record bytes
+unchanged.
+
+`test_start_attempts.py` runs a later real Start after the older Start commits
+workspace state. Newer refusals, same-ID receipts, claims, mappings, and receiver
+registrations survive stale publication and compensation; changed grants revoke
+publication. `test_refusal_race.py` interleaves an independent busy-workspace Stop
+with Start's refusal removal using real file locks and explicit process signals.
+`test_pi_settlement.py` loads the real pi adapter under Node and Bun and invokes
+real Python hooks for successful empty-text turns, checking ownership protection,
+no answers, and duplicate suppression across manual, skill, and receiver roles.
