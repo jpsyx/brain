@@ -133,7 +133,8 @@ fn active_filter_chips(options: &TaskViewOptions) -> Vec<String> {
 /// panel — when the brain panel halves the width, fewer chips fit and the
 /// ellipsis appears earlier; the full list is always one `?` away.
 ///
-/// This renders straight off the `shortcuts` table, the single source of
+/// Contextual stopped-panel Enter/reopen and close hints live in `tui::draw::brain_panel`.
+/// This main-view footer renders straight off the `shortcuts` table, the single source of
 /// truth, so adding a binding there updates the footer automatically.
 #[must_use]
 pub fn compact_footer_line(width: u16, pending_count: Option<usize>) -> Line<'static> {

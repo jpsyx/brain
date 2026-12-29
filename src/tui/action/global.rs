@@ -93,6 +93,7 @@ impl GlobalAction {
     pub(crate) const fn shortcut(self) -> Option<&'static str> {
         match self {
             Self::MessageBrain => Some("^M"),
+            Self::RetryFailedSession => Some("↵ stopped tab"),
             Self::CloseSession => Some("^X"),
             Self::NewConversation => Some("^N"),
             Self::CycleBrainTab(true) => Some("⌥]"),
@@ -114,7 +115,6 @@ impl GlobalAction {
             Self::StartManualSession
             | Self::RenameSession
             | Self::ToggleManualSessions
-            | Self::RetryFailedSession
             | Self::ToggleReceiver
             | Self::ToggleLayout
             | Self::ShowReceiverServerStatus

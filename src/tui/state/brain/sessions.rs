@@ -238,7 +238,10 @@ impl SessionTabs {
 
     pub(super) fn shutdown_controllers(
         &mut self,
-    ) -> (Vec<AgentError>, Vec<super::pending::RetainedFailedController>) {
+    ) -> (
+        Vec<AgentError>,
+        Vec<super::pending::RetainedFailedController>,
+    ) {
         let mut errors = Vec::new();
         let mut failed_retained = Vec::new();
         let mut kept = Vec::with_capacity(self.tabs.len());
@@ -280,5 +283,22 @@ impl SessionTabs {
         }
         self.tabs = kept;
         (errors, failed_retained)
+    }
+}
+
+/// The complete tab stays owned while its controller stops on a worker.
+pub(super) struct SuspendedSession(SessionTab);
+impl SuspendedSession {
+    pub(super) fn controller_mut(&mut self) -> &mut AgentController {
+        &mut self.0.controller
+    }
+}
+impl SessionTabs {
+    pub(super) fn suspend(&mut self, id: SessionTabId) -> Option<SuspendedSession> {
+        let index = self.tabs.iter().position(|tab| tab.id == id)?;
+        Some(SuspendedSession(self.tabs.remove(index)))
+    }
+    pub(super) fn restore(&mut self, tab: SuspendedSession) {
+        self.tabs.push(tab.0);
     }
 }

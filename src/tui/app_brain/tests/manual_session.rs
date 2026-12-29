@@ -13,6 +13,7 @@ mod ownership;
 mod palette;
 mod readiness_queue;
 mod recurring;
+mod refusal;
 mod rename;
 mod reopen;
 mod requests;
@@ -66,7 +67,10 @@ fn a_named_manual_session_launches_fresh_in_a_selected_additional_tab_for_every_
 
         assert_eq!(app.active_brain_tab_title(), Some("Atlas"));
         assert_eq!(recording.launch_specs().len(), 1);
-        assert!(app.effective_brain_tab().is_some_and(|tab| app.brain.is_manual_session_tab(tab)));
+        assert!(
+            app.effective_brain_tab()
+                .is_some_and(|tab| app.brain.is_manual_session_tab(tab))
+        );
         assert_eq!(app.shell.focus(), Panel::Brain);
         let records = app
             .services
@@ -144,7 +148,10 @@ fn closing_a_manual_neighbor_preserves_the_other_stable_tab_and_mapping() {
 
         app.close_manual_session(atlas_id);
 
-        assert_eq!(app.effective_brain_tab(), Some(BrainTab::Session(beacon_id)));
+        assert_eq!(
+            app.effective_brain_tab(),
+            Some(BrainTab::Session(beacon_id))
+        );
         assert_eq!(app.shell.focus(), Panel::Tasks);
         assert_eq!(app.active_brain_tab_title(), Some("Beacon"));
         assert_eq!(atlas.shutdowns(), 1);

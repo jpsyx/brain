@@ -10,7 +10,11 @@ use super::{
 impl BrainPanelState {
     #[must_use]
     pub(crate) fn receiver_run_observations(&self) -> Vec<ReceiverRunObservation> {
-        self.session_tabs.receiver_run_observations()
+        self.session_tabs
+            .receiver_run_observations()
+            .into_iter()
+            .chain(self.stopping_receiver_observations())
+            .collect()
     }
 
     pub(crate) fn poll_receiver_run(
@@ -100,9 +104,15 @@ impl BrainPanelState {
         assert!(!self.admissions.has_receiver());
         let handle = self
             .admissions
-            .admit_session(super::admission::AdmissionKind::Receiver(job_id), title.clone())
+            .admit_session(
+                super::admission::AdmissionKind::Receiver(job_id),
+                title.clone(),
+            )
             .expect("reserved receiver run must admit cleanly");
-        assert_eq!(handle.tab, crate::tui::model::BrainTab::Session(reservation.id));
+        assert_eq!(
+            handle.tab,
+            crate::tui::model::BrainTab::Session(reservation.id)
+        );
         let _ = self.admissions.mark_live(handle);
         self.session_tabs
             .attach_receiver_run(reservation.id, job_id, title, instance, controller);
@@ -144,6 +154,11 @@ impl BrainPanelState {
         job_id: ReceiverJobId,
         instance: &str,
     ) -> Result<bool, AgentError> {
+        if self.is_refused_stopping(crate::tui::model::BrainTab::Session(id)) {
+            return Err(AgentError::Transport(
+                "refused receiver is still stopping".to_owned(),
+            ));
+        }
         self.session_tabs
             .shutdown_receiver_run(id, job_id, instance)
     }

@@ -5,7 +5,8 @@
 //! (the `claude` PTY) that is independent of which main view is showing. This
 //! module owns the pure logic for that axis: the [`MainView`] enum, cycling
 //! ([`MainView::step`]), and the pure key-classifiers that map a keystroke to
-//! a view switch. The `App` applies the result; nothing here mutates state.
+//! a view switch. Stopped-panel Enter is classified in `tui::keymap`, after
+//! panel focus and modal routing, so it never changes this axis. The `App` applies the result; nothing here mutates state.
 
 use crossterm::event::KeyCode;
 

@@ -43,24 +43,14 @@ impl App {
                         .admissions_mut()
                         .advance_main_generation()
                         .map_err(|_| anyhow::anyhow!("launch generation exhausted"))?;
-                    (
-                        PendingLaunchTarget::Main,
-                        handle,
-                        handle.generation,
-                        false,
-                    )
+                    (PendingLaunchTarget::Main, handle, handle.generation, false)
                 } else {
                     let handle = self
                         .brain
                         .admissions_mut()
                         .admit_main("Brain")
                         .map_err(|_| anyhow::anyhow!("launch generation exhausted"))?;
-                    (
-                        PendingLaunchTarget::Main,
-                        handle,
-                        handle.generation,
-                        true,
-                    )
+                    (PendingLaunchTarget::Main, handle, handle.generation, true)
                 }
             }
             ManualLaunchTarget::Additional {
@@ -175,7 +165,12 @@ impl App {
             .brain
             .admissions()
             .find_by_kind(&kind)
-            .filter(|entry| entry.phase == AdmissionPhase::Starting)
+            .filter(|entry| {
+                matches!(
+                    entry.phase,
+                    AdmissionPhase::Starting | AdmissionPhase::Stopped
+                )
+            })
             .map(|entry| entry.handle);
         if let Some(handle) = starting_handle {
             self.brain.admissions_mut().remove(handle);

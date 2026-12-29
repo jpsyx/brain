@@ -3645,3 +3645,9 @@ transaction before file effects. Any intervening workspace commit invalidates
 that sample. Cancellation, protection, changed proof or file failure preserves
 the durable cleanup fence; only successful file cleanup commits acknowledgement.
 This adds no schema or activation change.
+
+### Stopped session admissions
+
+`AdmissionPhase::Stopped` represents an admitted tab whose refused-switch controller has confirmed shutdown. `StoppedNote` carries its explanation and whether the saved manual conversation can reopen. `Closing` remains distinct while shutdown or retained cleanup is pending. The note belongs to the exact `SessionHandle`; attaching the next live controller clears it. No workspace or ownership database schema changes.
+
+A refused-stop worker owns the complete suspended controller slot and its captured admission. Manual and skill slots return only to finalize the same admission; receiver slots return with their original job and instance metadata for normal exit handling. Restoration requires the captured handle and kind, a Closing admission, and an empty controller destination. A replaced or missing admission keeps its old complete slot for cleanup without attaching it to the replacement. Failed shutdown retains custody, and orderly quit waits for that custody before receiver file cleanup and the existing controller and lock cleanup.

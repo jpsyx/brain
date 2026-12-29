@@ -14,6 +14,13 @@ impl App {
     pub(crate) fn shutdown_receiver_runtime(&mut self) {
         self.services.cancel_receiver_absent_cleanup();
         self.services.cancel_receiver_delivery();
+        self.brain.restore_refused_stops_for_shutdown();
+        if self.brain.receiver_run_observations().iter().any(|tab| {
+            self.brain
+                .is_refused_stopping(crate::tui::model::BrainTab::Session(tab.id))
+        }) {
+            return;
+        }
         let answer_cleanup_attempts = self.receiver.answer_controller_cleanup_count();
         for _ in 0..answer_cleanup_attempts {
             self.continue_oldest_receiver_answer_controller_cleanup();

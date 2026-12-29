@@ -29,6 +29,7 @@ use std::{
 };
 
 pub use crate::access::AccessPolicy;
+pub(crate) use controller::refusal::Refusal;
 pub(crate) use controller::watch::WatchedLaunch;
 pub use controller::{AgentController, AgentTransport, ChildExitObservation};
 pub use default_frontend::resolved_frontend;

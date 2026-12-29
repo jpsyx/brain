@@ -143,6 +143,7 @@ pub(crate) const CONTEXT_FIELDS: &[&str] = &[
 
 pub(crate) const BRAIN_FIELDS: &[&str] = &[
     "main",
+    "refused_stops",
     "brain_turn_active",
     "admissions",
     "session_tabs",

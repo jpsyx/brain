@@ -34,8 +34,9 @@ impl App {
         match target {
             CloseTarget::Waiting(waiting_id) => {
                 if !self.brain.remove_pending_skill_by_id(waiting_id) {
-                    self.status
-                        .set_flash(FlashKind::Info("That session has already closed.".to_owned()));
+                    self.status.set_flash(FlashKind::Info(
+                        "That session has already closed.".to_owned(),
+                    ));
                 }
             }
             CloseTarget::Tab(handle) => {
@@ -45,8 +46,9 @@ impl App {
                     .into_iter()
                     .find(|tab| tab.handle == handle)
                 else {
-                    self.status
-                        .set_flash(FlashKind::Info("That session has already closed.".to_owned()));
+                    self.status.set_flash(FlashKind::Info(
+                        "That session has already closed.".to_owned(),
+                    ));
                     return;
                 };
                 match admission.kind {
@@ -130,6 +132,9 @@ impl App {
     /// Prune stale retry entries and retry the selected failed session, or
     /// inform the user when none are currently retryable.
     pub(crate) fn retry_failed_session_command(&mut self) {
+        if self.reopen_any_stopped_tab() {
+            return;
+        }
         let main_admitted = self.brain.main_admitted();
         let active_manual_ids: std::collections::HashSet<_> = self
             .brain
@@ -154,16 +159,18 @@ impl App {
             .manual_sessions(&self.manual_session_scope())
             .ok()
             .map(|records| records.into_iter().map(|record| record.id).collect());
-        self.brain.failed_sessions_mut().retain(|entry| match &entry.target {
-            FailedSessionTarget::Main => !main_admitted,
-            FailedSessionTarget::Additional(id) => {
-                !active_manual_ids.contains(id)
-                    && saved_manual_ids
-                        .as_ref()
-                        .is_none_or(|saved| saved.contains(id))
-            }
-            FailedSessionTarget::Skill(key) => !active_skills.contains(key),
-        });
+        self.brain
+            .failed_sessions_mut()
+            .retain(|entry| match &entry.target {
+                FailedSessionTarget::Main => !main_admitted,
+                FailedSessionTarget::Additional(id) => {
+                    !active_manual_ids.contains(id)
+                        && saved_manual_ids
+                            .as_ref()
+                            .is_none_or(|saved| saved.contains(id))
+                }
+                FailedSessionTarget::Skill(key) => !active_skills.contains(key),
+            });
         let entries = self.brain.failed_sessions().entries().to_vec();
         if entries.is_empty() {
             self.status
@@ -184,8 +191,9 @@ impl App {
 
     pub(crate) fn retry_failed_session_by_id(&mut self, retry_id: u64) {
         let Some(entry) = self.brain.failed_sessions_mut().take_by_id(retry_id) else {
-            self.status
-                .set_flash(FlashKind::Info("That failed session is no longer retryable.".to_owned()));
+            self.status.set_flash(FlashKind::Info(
+                "That failed session is no longer retryable.".to_owned(),
+            ));
             return;
         };
         match entry.target {

@@ -116,6 +116,12 @@ pub(crate) fn draw(f: &mut Frame, app: &mut App) {
             session_title: app.active_brain_tab_title().map(str::to_owned),
             agent,
             alert,
+            stopped: app
+                .brain
+                .admissions()
+                .find_by_tab(active_tab)
+                .filter(|entry| entry.phase == crate::tui::state::AdmissionPhase::Stopped)
+                .and_then(|entry| entry.note.clone()),
             controller: app.active_brain_controller_mut(),
         };
         draw_brain(f, &mut context, brain_rect);

@@ -76,6 +76,18 @@ pub(crate) fn handle_mouse(app: &mut App, me: crossterm::event::MouseEvent) {
 /// immediately so Codex never deadlocks on its own ready event.
 pub(crate) fn handle_brain_key(app: &mut App, k: &crossterm::event::KeyEvent, _ctrl: bool) -> bool {
     match app.active_brain_phase() {
+        Some(crate::tui::state::AdmissionPhase::Stopped) => {
+            if crate::tui::keymap::reopens_stopped_tab(k)
+                && app
+                    .effective_brain_tab()
+                    .and_then(|tab| app.brain.admissions().find_by_tab(tab))
+                    .and_then(|entry| entry.note.as_ref())
+                    .is_some_and(|note| note.reopens)
+            {
+                app.execute_global_action(crate::tui::action::GlobalAction::RetryFailedSession);
+            }
+            return false;
+        }
         Some(crate::tui::state::AdmissionPhase::Closing) | None => {
             return false;
         }
@@ -139,6 +151,18 @@ pub(crate) fn handle_session_tab_key(
     _ctrl: bool,
 ) -> bool {
     match app.active_brain_phase() {
+        Some(crate::tui::state::AdmissionPhase::Stopped) => {
+            if crate::tui::keymap::reopens_stopped_tab(k)
+                && app
+                    .effective_brain_tab()
+                    .and_then(|tab| app.brain.admissions().find_by_tab(tab))
+                    .and_then(|entry| entry.note.as_ref())
+                    .is_some_and(|note| note.reopens)
+            {
+                app.execute_global_action(crate::tui::action::GlobalAction::RetryFailedSession);
+            }
+            return false;
+        }
         Some(crate::tui::state::AdmissionPhase::Closing) | None => {
             return false;
         }

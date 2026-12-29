@@ -11,6 +11,13 @@ pub(crate) enum AdmissionPhase {
     Starting,
     Live,
     Closing,
+    Stopped,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct StoppedNote {
+    pub(crate) text: String,
+    pub(crate) reopens: bool,
 }
 
 /// Logical owner of one admitted tab.
@@ -29,6 +36,7 @@ pub(crate) struct AdmissionRecord {
     pub(crate) kind: AdmissionKind,
     pub(crate) title: String,
     pub(crate) phase: AdmissionPhase,
+    pub(crate) note: Option<StoppedNote>,
 }
 
 /// Checked admission errors; counters are never mutated on error.
@@ -140,7 +148,11 @@ impl AdmissionRegistry {
         &mut self,
         title: impl Into<String>,
     ) -> Result<SessionHandle, AdmissionError> {
-        if self.entries.iter().any(|entry| entry.kind == AdmissionKind::Main) {
+        if self
+            .entries
+            .iter()
+            .any(|entry| entry.kind == AdmissionKind::Main)
+        {
             return Err(AdmissionError::DuplicateTarget);
         }
         let generation = self.next_generation;
@@ -157,6 +169,7 @@ impl AdmissionRegistry {
             kind: AdmissionKind::Main,
             title: title.into(),
             phase: AdmissionPhase::Starting,
+            note: None,
         });
         Ok(handle)
     }
@@ -193,6 +206,7 @@ impl AdmissionRegistry {
             kind,
             title: title.into(),
             phase: AdmissionPhase::Starting,
+            note: None,
         });
         Ok(handle)
     }
@@ -214,6 +228,28 @@ impl AdmissionRegistry {
         Ok(entry.handle)
     }
 
+    pub(crate) fn set_note(&mut self, handle: SessionHandle, note: StoppedNote) {
+        if let Some(entry) = self.entries.iter_mut().find(|entry| entry.handle == handle) {
+            entry.note = Some(note);
+        }
+    }
+
+    pub(crate) fn mark_stopped(&mut self, handle: SessionHandle) {
+        if let Some(entry) = self.entries.iter_mut().find(|entry| entry.handle == handle) {
+            entry.phase = AdmissionPhase::Stopped;
+        }
+    }
+
+    pub(crate) fn mark_starting(&mut self, tab: BrainTab) {
+        if let Some(entry) = self
+            .entries
+            .iter_mut()
+            .find(|entry| entry.handle.tab == tab && entry.phase == AdmissionPhase::Stopped)
+        {
+            entry.phase = AdmissionPhase::Starting;
+        }
+    }
+
     pub(crate) fn mark_live(&mut self, handle: SessionHandle) -> Result<(), AdmissionError> {
         let entry = self
             .entries
@@ -221,6 +257,7 @@ impl AdmissionRegistry {
             .find(|entry| entry.handle == handle)
             .ok_or(AdmissionError::MissingHandle)?;
         entry.phase = AdmissionPhase::Live;
+        entry.note = None;
         Ok(())
     }
 
@@ -251,7 +288,10 @@ impl AdmissionRegistry {
 
     /// Remove an admitted tab completely (never reusing its generation or tab ID).
     pub(crate) fn remove(&mut self, handle: SessionHandle) -> Option<AdmissionRecord> {
-        let pos = self.entries.iter().position(|entry| entry.handle == handle)?;
+        let pos = self
+            .entries
+            .iter()
+            .position(|entry| entry.handle == handle)?;
         Some(self.entries.remove(pos))
     }
 
@@ -265,7 +305,11 @@ impl AdmissionRegistry {
     /// Complete background cleanup for a detached handle.
     #[allow(dead_code)] // Consumed by Tasks 12/14/17 detached cleanup completion.
     pub(crate) fn finish_detached_cleanup(&mut self, handle: SessionHandle) -> bool {
-        if let Some(pos) = self.detached_cleanup.iter().position(|item| *item == handle) {
+        if let Some(pos) = self
+            .detached_cleanup
+            .iter()
+            .position(|item| *item == handle)
+        {
             self.detached_cleanup.remove(pos);
             true
         } else {

@@ -3416,3 +3416,16 @@ Additional tab updates its saved and visible title immediately. During a pending
 launch, its machine title updates after successful spawn; canceling preparation
 returns the unstarted conversation's claim. Ordinary and recovery receiver launches
 retain their existing cleanup, durable terminalization, and FIFO protections.
+
+### A refused conversation switch
+
+When a running tab switches into a conversation that another TUI owns, Brain checks the machine ownership record on a worker and stops only the refusing launch. The owning TUI keeps its conversation. A late report cannot stop a replacement launch or a new admission generation.
+
+| Tab | After confirmed shutdown | Next action |
+| --- | --- | --- |
+| Main | The tab stays with its exact saved conversation reserved for this TUI | Enter or **Retry failed session** reopens it; Ctrl+X closes the tab |
+| Additional manual | The tab, title, order, and saved mapping stay | Enter or **Retry failed session** reopens its saved conversation; Ctrl+X removes it normally |
+| Skill | The tab stays with the explanation and no controller | Ctrl+X closes it; Enter does nothing |
+| Receiver | Its normal child-exit and bounded recovery policy runs | No stopped-tab reopen action |
+
+The stopped tab names the workspace and tab that own the conversation. If a leftover owner was proven stopped and cleared, it says to reopen the previous conversation and switch again. If ownership could not be checked, it says, “Brain could not protect this conversation, so it was stopped.” A shutdown that cannot yet confirm exit keeps the tab Closing and retains its controller and claims for retry. Shutdown waits do not block navigation. Text typed immediately after the refused switch can be lost; ordinary typing in the stopped tab is ignored.

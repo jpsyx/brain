@@ -343,3 +343,29 @@ pub(crate) fn confirms_task_removal(key: &crossterm::event::KeyEvent) -> bool {
         && key.modifiers.is_empty()
         && key.kind == crossterm::event::KeyEventKind::Press
 }
+
+/// A stopped panel reserves only bare Enter; other panel and modal routing stays upstream.
+pub(crate) fn reopens_stopped_tab(key: &crossterm::event::KeyEvent) -> bool {
+    key.code == KeyCode::Enter && key.modifiers.is_empty()
+}
+
+#[cfg(test)]
+mod stopped_tests {
+    use super::*;
+    #[test]
+    fn only_bare_enter_reopens_a_stopped_panel() {
+        for modifiers in [
+            KeyModifiers::NONE,
+            KeyModifiers::CONTROL,
+            KeyModifiers::ALT,
+            KeyModifiers::SHIFT,
+        ] {
+            let key = crossterm::event::KeyEvent::new(KeyCode::Enter, modifiers);
+            assert_eq!(reopens_stopped_tab(&key), modifiers.is_empty());
+        }
+        assert!(!reopens_stopped_tab(&crossterm::event::KeyEvent::new(
+            KeyCode::Char('x'),
+            KeyModifiers::NONE
+        )));
+    }
+}

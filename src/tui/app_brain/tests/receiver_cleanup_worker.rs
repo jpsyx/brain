@@ -158,6 +158,53 @@ fn shutdown_cancels_blocked_absent_cleanup_without_releasing_the_registration() 
     assert!(artifacts.iter().all(|path| !path.exists()));
 }
 
+#[test]
+fn shutdown_cancels_absent_cleanup_while_refused_receiver_still_needs_shutdown() {
+    let temporary = tempfile::tempdir_in("/tmp").unwrap();
+    let (mut app, db, job_id, instance) = absent_cleanup(&temporary);
+    let ownership = attach_ownership(&mut app, &temporary);
+    let artifacts =
+        super::receiver_recovery_native_cleanup::seed_receiver_artifacts(&app, &instance);
+    let writer = rusqlite::Connection::open(&ownership.record_file().path).unwrap();
+    writer.execute_batch("BEGIN EXCLUSIVE").unwrap();
+    app.tick_receiver();
+    let recording = TransportRecording::default();
+    recording.fail_next_shutdown("still running");
+    let controller = AgentController::configured(
+        app.context.command(),
+        AgentKind::Claude,
+        crate::actor::test_actor("receiver"),
+        recording.transport(),
+    );
+    let tab = BrainTab::Session(
+        app.brain
+            .add_receiver_run(
+                uuid::Uuid::new_v4().into(),
+                "Refused receiver".to_owned(),
+                "refused-receiver-instance".to_owned(),
+                controller,
+            )
+            .unwrap(),
+    );
+    let admission = app.brain.admissions().find_by_tab(tab).unwrap().clone();
+    app.brain.begin_refused_stop(admission);
+    app.shutdown_receiver_runtime();
+    writer.execute_batch("ROLLBACK").unwrap();
+    wait_for_worker(&mut app);
+    assert!(app.brain.is_refused_stopping(tab));
+    assert!(
+        db.receiver_job(job_id)
+            .unwrap()
+            .unwrap()
+            .recovery_cleanup_instance()
+            .is_some(),
+        "uncancelled cleanup released the registration during quit"
+    );
+    assert!(artifacts.iter().all(|path| path.exists()));
+    assert!(app.shutdown_agent_controllers().is_empty());
+    assert_eq!(recording.shutdowns(), 2);
+}
+
 fn wait_for_worker(app: &mut App) {
     let deadline = std::time::Instant::now() + Duration::from_secs(5);
     while app.services.poll_receiver_absent_cleanup() {

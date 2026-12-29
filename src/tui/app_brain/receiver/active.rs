@@ -35,6 +35,14 @@ impl App {
             }
         }
 
+        if self
+            .brain
+            .is_refused_stopping(crate::tui::model::BrainTab::Session(active.tab_id))
+        {
+            self.receiver
+                .store_durable_run(crate::tui::receiver::DurableReceiverRun::Active(active));
+            return;
+        }
         let tab = self
             .brain
             .receiver_run_observations()

@@ -251,6 +251,14 @@ pub(crate) const ALL: &[Shortcut] = &[
         commands: &[Task(TaskCommand::MessageBrainAbout)],
     },
     Shortcut {
+        keys: "Enter",
+        label: "reopen stopped",
+        desc: "Reopen the previous conversation of a stopped manual session",
+        group: Group::Brain,
+        in_footer: false,
+        commands: &[Global(GlobalAction::RetryFailedSession)],
+    },
+    Shortcut {
         keys: "^X",
         label: "close session",
         desc: "Close the selected session (Main, additional, skill, or receiver). Closing a receiver: Cancel this request and notify the sender if unanswered",

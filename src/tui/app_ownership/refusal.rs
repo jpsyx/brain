@@ -1,0 +1,171 @@
+//! What happens to a launch that may not have the conversation it is in.
+
+use std::collections::HashSet;
+use std::sync::mpsc::{Receiver, TryRecvError};
+
+use crate::agent::{AgentError, WatchedLaunch};
+use crate::ownership::handle::Ownership;
+use crate::ownership::service::RefusalVerdict;
+
+/// Why Brain stops an agent.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) enum Stop {
+    OpenElsewhere {
+        workspace: String,
+        title: String,
+    },
+    /// A dead TUI's agent had it, and is stopped now.
+    LeftBehind,
+    /// Its owner ended before Brain looked.
+    FreeNow,
+    Protected {
+        address: String,
+    },
+    /// The ownership record could not be used.
+    Unprotected,
+}
+
+impl Stop {
+    /// `reopens`: the tab has an earlier conversation to go back to.
+    pub(crate) fn text(&self, reopens: bool) -> String {
+        let why = match self {
+            Self::OpenElsewhere { workspace, title } => AgentError::ConversationOpen {
+                workspace: workspace.clone(),
+                title: title.clone(),
+            }
+            .to_string(),
+            Self::LeftBehind => {
+                "This conversation was left behind by a TUI that ended. It is free now.".to_owned()
+            }
+            Self::FreeNow => "This conversation is free now.".to_owned(),
+            Self::Protected { address } => AgentError::ConversationProtected {
+                address: address.clone(),
+                restart: false,
+            }
+            .to_string(),
+            Self::Unprotected => {
+                "Brain could not protect this conversation, so it was stopped.".to_owned()
+            }
+        };
+        let next = match self {
+            _ if !reopens => "Press Ctrl+X to close.",
+            Self::LeftBehind | Self::FreeNow => {
+                "Reopen the previous conversation, then switch again."
+            }
+            _ => "Press Enter to reopen the previous conversation, or Ctrl+X to close.",
+        };
+        format!("{why} {next}")
+    }
+}
+
+/// A record-checked refusal remains tied to the exact report and tab generation.
+pub(super) struct CheckedStop {
+    pub(super) handle: crate::tui::model::SessionHandle,
+    pub(super) launch: WatchedLaunch,
+    pub(super) report: crate::agent::Refusal,
+    pub(super) reason: Stop,
+}
+
+fn judge(ownership: &Ownership, launch: &WatchedLaunch) -> Option<(crate::agent::Refusal, Stop)> {
+    let report = launch.refusal()?;
+    let bound = launch.bound();
+    let result = ownership.judge_refusal(&launch.nonce, &report.conversation);
+    if launch.refusal().as_ref() != Some(&report) || launch.bound() != bound {
+        return None;
+    }
+    let stop = match result {
+        Ok(RefusalVerdict::Ours) => {
+            launch.forget(&report);
+            return None;
+        }
+        Ok(RefusalVerdict::OpenElsewhere { workspace, title }) => {
+            Stop::OpenElsewhere { workspace, title }
+        }
+        Ok(RefusalVerdict::LeftBehind) => Stop::LeftBehind,
+        Ok(RefusalVerdict::FreeNow) if report.unavailable => Stop::Unprotected,
+        Ok(RefusalVerdict::FreeNow) => Stop::FreeNow,
+        Ok(RefusalVerdict::Protected) => Stop::Protected {
+            address: format!(
+                "{} {}",
+                report.conversation.frontend.as_str(),
+                report.conversation.native_id
+            ),
+        },
+        Err(error) => {
+            crate::logging::log(format!("ownership refusal was not checked: {error:?}"));
+            Stop::Unprotected
+        }
+    };
+    Some((report, stop))
+}
+
+type PendingJudgment = (
+    crate::tui::model::SessionHandle,
+    WatchedLaunch,
+    Receiver<Option<(crate::agent::Refusal, Stop)>>,
+);
+
+#[derive(Default)]
+pub(super) struct Refusals {
+    judging: Vec<PendingJudgment>,
+    stopped: HashSet<String>,
+}
+
+impl Refusals {
+    pub(super) fn poll(
+        &mut self,
+        ownership: Option<&Ownership>,
+        launches: &[(crate::tui::model::SessionHandle, WatchedLaunch)],
+    ) -> Vec<CheckedStop> {
+        self.stopped
+            .retain(|nonce| launches.iter().any(|(_, launch)| &launch.nonce == nonce));
+        if let Some(ownership) = ownership {
+            for (handle, launch) in launches {
+                if self.stopped.contains(&launch.nonce)
+                    || self.judging.iter().any(|(_, found, _)| found == launch)
+                    || !launch.was_refused()
+                {
+                    continue;
+                }
+                let mine = ownership.clone();
+                let found = launch.clone();
+                self.judging.push((
+                    *handle,
+                    launch.clone(),
+                    super::worker::in_background("brain-ownership-refusal", move || {
+                        judge(&mine, &found)
+                    }),
+                ));
+            }
+        }
+        let mut stops = Vec::new();
+        self.judging.retain(|(handle, launch, worker)| {
+            let result = match worker.try_recv() {
+                Err(TryRecvError::Empty) => return true,
+                Err(TryRecvError::Disconnected) => {
+                    return false;
+                }
+                Ok(result) => result,
+            };
+            if let Some((report, reason)) = result
+                && launches
+                    .iter()
+                    .any(|(current, found)| current == handle && found == launch)
+                && launch.still_refused(&report)
+            {
+                self.stopped.insert(launch.nonce.clone());
+                stops.push(CheckedStop {
+                    handle: *handle,
+                    launch: launch.clone(),
+                    report,
+                    reason,
+                });
+            }
+            false
+        });
+        stops
+    }
+}
+
+#[cfg(test)]
+mod tests;

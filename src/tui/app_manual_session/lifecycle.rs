@@ -59,6 +59,14 @@ impl App {
     }
 
     pub(crate) fn close_manual_session(&mut self, id: SessionTabId) {
+        self.retire_manual_session(id, AdditionalRetireKind::Close);
+    }
+
+    pub(in crate::tui) fn retire_manual_session(
+        &mut self,
+        id: SessionTabId,
+        kind: AdditionalRetireKind,
+    ) {
         let Some(manual_id) = self.brain.manual_session_id(id).cloned() else {
             return;
         };
@@ -70,7 +78,7 @@ impl App {
                 .set_deferred_additional_retire(DeferredAdditionalRetire {
                     tab_id: id,
                     manual_id,
-                    kind: AdditionalRetireKind::Close,
+                    kind,
                 });
             return;
         }
@@ -78,18 +86,20 @@ impl App {
             .brain
             .take_deferred_additional_retire(manual_id.as_str())
         {
-            if let Err(error) = self.finalize_additional_retirement(
-                deferred.tab_id,
-                &deferred.manual_id,
-                AdditionalRetireKind::Close,
-            ) {
+            if let Err(error) =
+                self.finalize_additional_retirement(deferred.tab_id, &deferred.manual_id, kind)
+            {
                 self.status
                     .set_error(format!("session could not close: {error}"));
             }
             return;
         }
 
-        if let Some(handle) = self.brain.admissions().handle_for_tab(BrainTab::Session(id)) {
+        if let Some(handle) = self
+            .brain
+            .admissions()
+            .handle_for_tab(BrainTab::Session(id))
+        {
             let _ = self.brain.admissions_mut().mark_closing(handle);
         }
         if let Some(controller) = self.brain.active_controller_mut(BrainTab::Session(id)) {
@@ -104,13 +114,14 @@ impl App {
                         .set_deferred_additional_retire(DeferredAdditionalRetire {
                             tab_id: id,
                             manual_id,
-                            kind: AdditionalRetireKind::Close,
+                            kind,
                         });
-                    self.brain.retain_failed_controller(RetainedFailedController {
-                        target,
-                        controller: failed_controller,
-                        manual_cleanup: None,
-                    });
+                    self.brain
+                        .retain_failed_controller(RetainedFailedController {
+                            target,
+                            controller: failed_controller,
+                            manual_cleanup: None,
+                        });
                 }
                 self.status
                     .set_error(format!("session could not close: {detail}"));
@@ -119,9 +130,7 @@ impl App {
         }
         let _ = self.brain.take_manual_controller_only(id);
 
-        if let Err(error) =
-            self.finalize_additional_retirement(id, &manual_id, AdditionalRetireKind::Close)
-        {
+        if let Err(error) = self.finalize_additional_retirement(id, &manual_id, kind) {
             self.status
                 .set_error(format!("session could not close: {error}"));
         }
@@ -133,8 +142,20 @@ impl App {
         manual_id: &crate::manual_session::ManualSessionId,
         kind: AdditionalRetireKind,
     ) -> anyhow::Result<()> {
+        if kind == AdditionalRetireKind::KeepTab {
+            let _ = self.brain.take_manual_controller_only(tab_id);
+            if let Some(handle) = self
+                .brain
+                .admissions()
+                .handle_for_tab(BrainTab::Session(tab_id))
+            {
+                self.brain.admissions_mut().mark_stopped(handle);
+            }
+            return Ok(());
+        }
         let scope = self.manual_session_scope();
         let db_result = match kind {
+            AdditionalRetireKind::KeepTab => unreachable!(),
             AdditionalRetireKind::Close => self.services.close_manual_session(manual_id, &scope),
             AdditionalRetireKind::Release => {
                 self.services.release_manual_session(manual_id, &scope)
@@ -247,11 +268,12 @@ impl App {
                             manual_id: manual_id.clone(),
                             kind: AdditionalRetireKind::Release,
                         });
-                    self.brain.retain_failed_controller(RetainedFailedController {
-                        target: PendingLaunchTarget::Additional(manual_id.as_str().to_owned()),
-                        controller: failed_controller,
-                        manual_cleanup: None,
-                    });
+                    self.brain
+                        .retain_failed_controller(RetainedFailedController {
+                            target: PendingLaunchTarget::Additional(manual_id.as_str().to_owned()),
+                            controller: failed_controller,
+                            manual_cleanup: None,
+                        });
                 }
                 return Err(shutdown_err.map_or_else(
                     || anyhow::anyhow!("session controller still has pending cleanup"),

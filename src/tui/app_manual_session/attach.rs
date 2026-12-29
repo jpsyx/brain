@@ -22,9 +22,7 @@ impl App {
         prompt_started_turn: bool,
         select_on_ready: bool,
     ) -> BrainTab {
-        let deferred = self
-            .brain
-            .take_deferred_focus(&PendingLaunchTarget::Main);
+        let deferred = self.brain.take_deferred_focus(&PendingLaunchTarget::Main);
         let old_handles = self.brain.projected_handles();
         let now = self.services.monotonic_now();
         self.brain
@@ -40,7 +38,9 @@ impl App {
             let unsuperseded = deferred.is_none_or(|saved| {
                 saved.nav_revision == self.shell.navigation_revision() && self.overlay.is_none()
             });
-            if unsuperseded && let Some(handle) = self.brain.admissions().handle_for_tab(BrainTab::Main) {
+            if unsuperseded
+                && let Some(handle) = self.brain.admissions().handle_for_tab(BrainTab::Main)
+            {
                 self.shell.focus_explicit_launch(handle, &new_handles);
             } else {
                 self.shell.reconcile_brain_tabs(&old_handles, &new_handles);
@@ -67,7 +67,11 @@ impl App {
         let deferred = self.brain.take_deferred_focus(&pending_target);
         let old_handles = self.brain.projected_handles();
         let now = self.services.monotonic_now();
-        let attached_id = if let Some(id) = tab_id {
+        let attached_id = if let Some(id) = tab_id.filter(|id| {
+            self.brain
+                .active_controller(BrainTab::Session(*id))
+                .is_some()
+        }) {
             self.brain
                 .replace_manual_controller_at(id, &record, controller, resumed_session_id, now)
                 .map(|()| id)?
@@ -80,8 +84,14 @@ impl App {
             let BrainTab::Session(id) = handle.tab else {
                 anyhow::bail!("manual session admission missing SessionTabId");
             };
-            self.brain
-                .attach_manual_session_at(id, handle, record, controller, resumed_session_id, now);
+            self.brain.attach_manual_session_at(
+                id,
+                handle,
+                record,
+                controller,
+                resumed_session_id,
+                now,
+            );
             id
         } else {
             self.brain

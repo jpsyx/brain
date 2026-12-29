@@ -202,16 +202,16 @@ impl App {
         }
         let (_handle, launch_generation) =
             match self.admit_skill_launch_with_focus(spec.key, &spec.title, focus) {
-            Ok(admitted) => admitted,
-            Err(error) => {
-                self.handle_failed_skill_launch(
-                    spec,
-                    &token,
-                    crate::agent::AgentError::Frontend(error.to_string()),
-                );
-                return;
-            }
-        };
+                Ok(admitted) => admitted,
+                Err(error) => {
+                    self.handle_failed_skill_launch(
+                        spec,
+                        &token,
+                        crate::agent::AgentError::Frontend(error.to_string()),
+                    );
+                    return;
+                }
+            };
         let capability = self.context.server_local_capability_id();
         if let Err(error) = crate::skill_session::signal::register_slot(
             self.context.workspace(),
@@ -289,9 +289,7 @@ impl App {
                     controller,
                     focus,
                 ) {
-                    crate::logging::log(format!(
-                        "skill session tab allocation failed: {error}"
-                    ));
+                    crate::logging::log(format!("skill session tab allocation failed: {error}"));
                     self.rollback_failed_launch_admission(
                         &crate::tui::state::PendingLaunchTarget::Skill(spec.key),
                     );
@@ -357,7 +355,10 @@ impl App {
             error => {
                 // The tab was never added, so whatever is showing stays showing;
                 // only the flash reports the failure.
-                crate::logging::log(format!("skill session start failed: {}", error.log_detail()));
+                crate::logging::log(format!(
+                    "skill session start failed: {}",
+                    error.log_detail()
+                ));
                 forget_unmet_require(token);
                 crate::skill_session::signal::clear(self.context.workspace(), token);
                 self.brain.failed_sessions_mut().record(
@@ -377,7 +378,28 @@ impl App {
     /// session), clear its pending signal, and reload the CSVs (a run may have
     /// mutated tasks/habits). Returns `false` when the shutdown failed and the
     /// controller stays retained, so callers must not report success.
+    pub(in crate::tui) fn finish_refused_skill_session(
+        &mut self,
+        handle: crate::tui::model::SessionHandle,
+    ) {
+        let crate::tui::model::BrainTab::Session(id) = handle.tab else {
+            return;
+        };
+        if let Some(removed) = self.brain.detach_skill_session(id) {
+            forget_unmet_require(&removed.token);
+            crate::skill_session::signal::clear(self.context.workspace(), &removed.token);
+            self.brain.admissions_mut().mark_stopped(handle);
+            self.reload_after_brain();
+        }
+    }
+
     pub(crate) fn close_skill_session(&mut self, id: SessionTabId) -> bool {
+        if self
+            .brain
+            .is_refused_stopping(crate::tui::model::BrainTab::Session(id))
+        {
+            return false;
+        }
         let old_handles = self.brain.projected_handles();
         let Some(mut removed) = self.brain.remove_skill_session(id) else {
             // Handle closing a still-Starting skill admission cleanly and
@@ -408,13 +430,12 @@ impl App {
             }
         };
         if shutdown_failure.is_some() {
-            self.brain.retain_failed_controller(
-                crate::tui::state::RetainedFailedController {
+            self.brain
+                .retain_failed_controller(crate::tui::state::RetainedFailedController {
                     target: crate::tui::state::PendingLaunchTarget::Skill(removed.key),
                     controller: removed.controller,
                     manual_cleanup: None,
-                },
-            );
+                });
         }
         forget_unmet_require(&removed.token);
         match &shutdown_failure {

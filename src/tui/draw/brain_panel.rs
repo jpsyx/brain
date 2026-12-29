@@ -26,6 +26,7 @@ pub(crate) struct BrainPanelContext<'a> {
     pub(super) session_title: Option<String>,
     pub(super) agent: String,
     pub(super) alert: Option<String>,
+    pub(super) stopped: Option<crate::tui::state::StoppedNote>,
     pub(super) controller: Option<&'a mut AgentController>,
 }
 
@@ -145,6 +146,16 @@ pub(crate) fn draw_brain(f: &mut Frame, context: &mut BrainPanelContext<'_>, are
         );
     }
 
+    if let Some(note) = &context.stopped {
+        f.render_widget(
+            Paragraph::new(note.text.as_str())
+                .style(Style::default().fg(Color::Rgb(192, 202, 245)))
+                .wrap(ratatui::widgets::Wrap { trim: true })
+                .block(Block::default().padding(ratatui::widgets::Padding::uniform(1))),
+            term_area,
+        );
+    }
+
     // Footer: a startup alert (resume failed → fresh chat) takes the row in
     // amber until the user switches focus; otherwise the normal hint shows.
     let key = Style::default()
@@ -160,6 +171,14 @@ pub(crate) fn draw_brain(f: &mut Frame, context: &mut BrainPanelContext<'_>, are
         )),
         None if closing => Line::from(Span::styled(" Closing…", dim)),
         None if starting => Line::from(Span::styled(" Starting…", dim)),
+        None if context.stopped.is_some() => {
+            let mut spans = vec![Span::raw(" ")];
+            if context.stopped.as_ref().is_some_and(|note| note.reopens) {
+                spans.extend([Span::styled("Enter", key), Span::styled(" reopen   ", dim)]);
+            }
+            spans.extend([Span::styled("^X", key), Span::styled(" close", dim)]);
+            Line::from(spans)
+        }
         None if alive => footer_hint(active_tab, has_tabs, context.active_close_kind, key, dim),
         None => Line::from(Span::styled(
             format!(" {agent} unavailable"),

@@ -18,6 +18,7 @@ pub(crate) mod retry;
 #[cfg(test)]
 mod selection_tests;
 mod sessions;
+mod stopping;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) struct DeferredFocus {
@@ -32,9 +33,9 @@ pub(crate) use pending::{
     SettledPendingLaunch, SettledSkillLaunch,
 };
 
-use sessions::SessionTabs;
 #[cfg(test)]
 pub(crate) use sessions::RemovedManualSession;
+use sessions::SessionTabs;
 pub(crate) use sessions::{
     CloseTarget, ManualSessionObservation, ManualSessionTabIdExhausted, RECEIVER_CLOSE_WARNING,
     ReceiverRunObservation, ReceiverRunPoll, ReceiverRunPollError, ReceiverRunReservation,
@@ -52,6 +53,7 @@ pub(crate) struct BrainPanelStateInit {
 
 pub(crate) struct BrainPanelState {
     main: Option<AgentController>,
+    refused_stops: Vec<stopping::RefusedStop>,
     brain_turn_active: bool,
     admissions: admission::AdmissionRegistry,
     session_tabs: SessionTabs,
@@ -93,6 +95,7 @@ impl BrainPanelState {
             );
         Self {
             main: None,
+            refused_stops: Vec::new(),
             brain_turn_active: false,
             admissions: admission::AdmissionRegistry::new(),
             session_tabs: SessionTabs::default(),
@@ -162,7 +165,9 @@ impl BrainPanelState {
     pub(crate) fn schedule_pending_launch(
         &mut self,
         target: pending::PendingLaunchTarget,
-        task: impl FnOnce(crate::agent::CancelToken) -> Result<pending::PendingLaunchOutcome, crate::agent::AgentError>
+        task: impl FnOnce(
+            crate::agent::CancelToken,
+        ) -> Result<pending::PendingLaunchOutcome, crate::agent::AgentError>
         + Send
         + 'static,
     ) -> Result<u64, AgentError> {
@@ -182,7 +187,9 @@ impl BrainPanelState {
         &mut self,
         target: pending::PendingLaunchTarget,
         generation: u64,
-        task: impl FnOnce(crate::agent::CancelToken) -> Result<pending::PendingLaunchOutcome, crate::agent::AgentError>
+        task: impl FnOnce(
+            crate::agent::CancelToken,
+        ) -> Result<pending::PendingLaunchOutcome, crate::agent::AgentError>
         + Send
         + 'static,
     ) -> Result<u64, AgentError> {
@@ -198,6 +205,9 @@ impl BrainPanelState {
         &mut self,
         target: &pending::PendingLaunchTarget,
     ) -> Result<Option<u64>, AgentError> {
+        if self.refused_stops.iter().any(|stop| stop.is_target(target)) {
+            return Err(AgentError::Frontend("Session is still closing".to_owned()));
+        }
         self.pending_launches.preflight_schedule(target)
     }
 
@@ -230,7 +240,8 @@ impl BrainPanelState {
 
     #[must_use]
     pub(crate) fn has_retained_failed(&self, target: &pending::PendingLaunchTarget) -> bool {
-        self.pending_launches.has_retained_failed(target)
+        self.refused_stops.iter().any(|stop| stop.is_target(target))
+            || self.pending_launches.has_retained_failed(target)
     }
 
     pub(crate) fn take_retained_failed_controllers(&mut self) -> Vec<RetainedFailedController> {
@@ -271,7 +282,11 @@ impl BrainPanelState {
     pub(crate) fn poll_launch_readiness(
         &mut self,
         now: std::time::Instant,
-    ) -> Vec<(pending::PendingLaunchTarget, u64, crate::agent::ReadinessState)> {
+    ) -> Vec<(
+        pending::PendingLaunchTarget,
+        u64,
+        crate::agent::ReadinessState,
+    )> {
         let main_alive = self
             .main
             .as_ref()
@@ -286,9 +301,9 @@ impl BrainPanelState {
                     obs.manual_session_id.as_str() == id
                         && obs.exit_observation == crate::agent::ChildExitObservation::Running
                 }),
-                pending::PendingLaunchTarget::Skill(key) => skill_obs
-                    .iter()
-                    .any(|obs| obs.key == *key && !obs.exited),
+                pending::PendingLaunchTarget::Skill(key) => {
+                    skill_obs.iter().any(|obs| obs.key == *key && !obs.exited)
+                }
             });
         let live_main_gen = self
             .admissions
@@ -337,14 +352,16 @@ impl BrainPanelState {
         now: std::time::Instant,
         prompt_started_turn: bool,
     ) {
-        let handle =
-            if let Some(existing) = self.admissions.find_by_kind(&admission::AdmissionKind::Main) {
-                existing.handle
-            } else {
-                self.admissions
-                    .admit_main("Brain")
-                    .expect("main admission must succeed when installing controller")
-            };
+        let handle = if let Some(existing) = self
+            .admissions
+            .find_by_kind(&admission::AdmissionKind::Main)
+        {
+            existing.handle
+        } else {
+            self.admissions
+                .admit_main("Brain")
+                .expect("main admission must succeed when installing controller")
+        };
         let _ = self.admissions.mark_live(handle);
         if let Some(lifecycle_dir) = controller.active_lifecycle_dir() {
             let before_first_turn =
@@ -361,8 +378,11 @@ impl BrainPanelState {
                     lifecycle_dir.to_path_buf(),
                 )
             };
-            self.pending_launches
-                .track_main_readiness(handle.generation, before_first_turn, tracker);
+            self.pending_launches.track_main_readiness(
+                handle.generation,
+                before_first_turn,
+                tracker,
+            );
         } else {
             self.pending_launches
                 .clear_readiness(&pending::PendingLaunchTarget::Main);
@@ -474,7 +494,10 @@ impl BrainPanelState {
         self.main_requests.enqueue(generation, payload)
     }
 
-    pub(crate) fn pop_next_main_request(&mut self, generation: u64) -> Option<requests::MainRequest> {
+    pub(crate) fn pop_next_main_request(
+        &mut self,
+        generation: u64,
+    ) -> Option<requests::MainRequest> {
         self.main_requests.pop_next_for_generation(generation)
     }
 
@@ -524,7 +547,13 @@ impl BrainPanelState {
                 || self
                     .admissions
                     .find_by_tab(BrainTab::Main)
-                    .is_some_and(|entry| entry.phase != admission::AdmissionPhase::Starting)
+                    .is_some_and(|entry| {
+                        !matches!(
+                            entry.phase,
+                            admission::AdmissionPhase::Starting
+                                | admission::AdmissionPhase::Stopped
+                        )
+                    })
                 || matches!(
                     self.main_history,
                     crate::tui::app_manual_session::MainHistoryState::Reserved(_)
@@ -899,7 +928,12 @@ impl BrainPanelState {
         controller: AgentController,
         resumed_session_id: Option<String>,
     ) -> Result<SessionTabId, ManualSessionTabIdExhausted> {
-        self.add_manual_session_at(record, controller, resumed_session_id, std::time::Instant::now())
+        self.add_manual_session_at(
+            record,
+            controller,
+            resumed_session_id,
+            std::time::Instant::now(),
+        )
     }
 
     #[cfg(test)]
@@ -1059,6 +1093,9 @@ impl BrainPanelState {
     ) -> anyhow::Result<()> {
         if let Some(handle) = self.admissions.handle_for_tab(BrainTab::Session(id)) {
             let _ = self.admissions.rename(handle, record.name.as_str());
+        }
+        if self.active_phase(BrainTab::Session(id)) == Some(admission::AdmissionPhase::Stopped) {
+            return Ok(());
         }
         self.session_tabs.rename_manual_session(id, record)
     }
@@ -1224,10 +1261,15 @@ impl BrainPanelState {
         }
     }
 
-    pub(crate) fn remove_skill_session(&mut self, id: SessionTabId) -> Option<RemovedSkillSession> {
+    pub(crate) fn detach_skill_session(&mut self, id: SessionTabId) -> Option<RemovedSkillSession> {
         let removed = self.session_tabs.remove_skill_session(id)?;
         self.pending_launches
             .cancel_target(&pending::PendingLaunchTarget::Skill(removed.key));
+        Some(removed)
+    }
+
+    pub(crate) fn remove_skill_session(&mut self, id: SessionTabId) -> Option<RemovedSkillSession> {
+        let removed = self.detach_skill_session(id)?;
         if let Some(handle) = self.admissions.handle_for_tab(BrainTab::Session(id)) {
             self.admissions.remove(handle);
         }
@@ -1275,7 +1317,8 @@ impl BrainPanelState {
     }
 
     pub(crate) fn shutdown_controllers(&mut self) -> Vec<AgentError> {
-        let mut errors = Vec::new();
+        self.restore_refused_stops_for_shutdown();
+        let mut errors = self.shutdown_detached_refused_stops();
         let main_failed = self.main.as_mut().is_some_and(|controller| {
             let shutdown_err = controller.shutdown().err();
             let pending = controller.has_pending_cleanup();

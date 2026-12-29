@@ -91,12 +91,12 @@ fn runtime_palettes_receive_identical_user_tabs_and_exclude_receiver_rows() {
                 GlobalAction::CloseSession,
                 Some("^X"),
             ),
-            ("Retry failed session", GlobalAction::RetryFailedSession, None),
             (
-                "Focus Main",
-                GlobalAction::ShowMainBrainSession,
-                Some("⌥1"),
+                "Retry failed session",
+                GlobalAction::RetryFailedSession,
+                Some("↵ stopped tab"),
             ),
+            ("Focus Main", GlobalAction::ShowMainBrainSession, Some("⌥1")),
             (
                 "Show Atlas session",
                 GlobalAction::ShowSessionTab(atlas),
@@ -114,9 +114,10 @@ fn runtime_palettes_receive_identical_user_tabs_and_exclude_receiver_rows() {
             );
         }
         assert!(
-            rows.iter()
-                .any(|(label, _, shortcut)| label == "Show Receiver · SMS session"
-                    && *shortcut == Some("⌥4")),
+            rows.iter().any(
+                |(label, _, shortcut)| label == "Show Receiver · SMS session"
+                    && *shortcut == Some("⌥4")
+            ),
             "palette must list open receiver tabs with runtime slot hints: {rows:?}"
         );
         assert!(

@@ -67,7 +67,7 @@ impl ScriptedDeliveryExecution {
         self.state.lock().expect("scripted delivery state").starts
     }
 
-    fn cancellation_count(&self) -> usize {
+    pub(super) fn cancellation_count(&self) -> usize {
         self.state
             .lock()
             .expect("scripted delivery state")

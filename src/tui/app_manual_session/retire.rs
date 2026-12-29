@@ -15,6 +15,7 @@ pub(in crate::tui) enum MainRetireReason {
     #[allow(dead_code)] // Wired into Ctrl+X and Close picker in Task 19.
     ExplicitClose,
     NormalExit,
+    Refused,
     StartupFailed,
     RetryFresh,
 }
@@ -83,7 +84,9 @@ impl App {
             self.brain.disarm_resume_arrival();
             if matches!(
                 reason,
-                MainRetireReason::ExplicitClose | MainRetireReason::NormalExit
+                MainRetireReason::ExplicitClose
+                    | MainRetireReason::NormalExit
+                    | MainRetireReason::Refused
             ) && let Ok(rows) = self.services.manual_sessions(&scope)
             {
                 let has_saved_main = rows
@@ -92,8 +95,7 @@ impl App {
                 if !has_saved_main
                     && matches!(self.brain.main_history(), MainHistoryState::FirstAdoption)
                 {
-                    self.brain
-                        .set_main_history(MainHistoryState::ClosedUnbound);
+                    self.brain.set_main_history(MainHistoryState::ClosedUnbound);
                 }
             }
             self.reconcile_brain_after_change(&old_handles);
@@ -112,11 +114,12 @@ impl App {
                 if let Some(failed_controller) = self.brain.take_main_controller_only() {
                     self.brain.disarm_resume_arrival();
                     self.brain.set_deferred_main_retire(reason);
-                    self.brain.retain_failed_controller(RetainedFailedController {
-                        target: PendingLaunchTarget::Main,
-                        controller: failed_controller,
-                        manual_cleanup: None,
-                    });
+                    self.brain
+                        .retain_failed_controller(RetainedFailedController {
+                            target: PendingLaunchTarget::Main,
+                            controller: failed_controller,
+                            manual_cleanup: None,
+                        });
                 }
                 if let Some(error) = shutdown_err {
                     self.report_manual_launch_error(&error.into());
@@ -175,7 +178,9 @@ impl App {
         let retired_generation = main_handle.map_or(0, |h| h.generation);
 
         match reason {
-            MainRetireReason::ExplicitClose | MainRetireReason::NormalExit => {
+            MainRetireReason::ExplicitClose
+            | MainRetireReason::NormalExit
+            | MainRetireReason::Refused => {
                 match saved_main_res {
                     Ok(Some(mut record)) if locked_native.is_some() => {
                         if let Some(native_id) = locked_native
@@ -190,8 +195,7 @@ impl App {
                     }
                     Ok(_) => {
                         if matches!(self.brain.main_history(), MainHistoryState::FirstAdoption) {
-                            self.brain
-                                .set_main_history(MainHistoryState::ClosedUnbound);
+                            self.brain.set_main_history(MainHistoryState::ClosedUnbound);
                         }
                     }
                     Err(error) => {
@@ -222,6 +226,15 @@ impl App {
             }
         }
 
+        if reason == MainRetireReason::Refused {
+            let _ = self.brain.take_main_controller_only();
+            self.brain.clear_session();
+            self.brain.disarm_resume_arrival();
+            if let Some(handle) = main_handle {
+                self.brain.admissions_mut().mark_stopped(handle);
+            }
+            return true;
+        }
         self.brain.take_main();
         if let Some(handle) = main_handle {
             self.brain.admissions_mut().remove(handle);

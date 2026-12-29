@@ -180,4 +180,4 @@ fn actual_reserved_main_collision_names_the_owner_without_leaking_into_logs() {
     assert_eq!(owned_launches(&temporary).len(), 1);
 }
 
-mod recovery;
+pub(super) mod recovery;

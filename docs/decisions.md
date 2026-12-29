@@ -8374,3 +8374,9 @@ retaining the existing exact job, token, actor, channel, frontend and native-ses
 guards. Cancellation is checked before file effects; after that boundary the
 worker finishes the already-authorized cleanup. No new worker starts until its
 predecessor settles. This changes no launch authority or durable schema.
+
+### Refused-switch shutdown keeps controller custody off the event loop
+
+The refused switch uses the existing controller shutdown contract, including confirmed process-group exit and retained cleanup. A worker owns the complete controller slot while the visible admission is Closing. Keeping slot metadata together preserves the receiver's job and instance identity. A runtime check of handle, kind, Closing phase, and empty destination prevents a late completion from attaching to a replacement; stale slots keep their cleanup custody through orderly quit. The UI polls worker results; only orderly quit waits to recover this custody before normal shutdown. Receiver quit cancels absent-cleanup and both delivery workers before waiting, so a pending refused stop cannot bypass cancellation or allow unrelated cleanup to release a registration during quit. After confirmation, manual tabs preserve their saved conversation, skills offer close, and receivers follow normal child-exit recovery.
+
+A disconnected refusal-judgment worker is retried because it returned no verified record decision. This deliberately differs from the plan's sample Unprotected fallback: a hook file alone never supplies authority to stop a launch. Ownership errors returned by a completed judgment still produce the Unprotected explanation.

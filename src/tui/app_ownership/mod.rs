@@ -1,6 +1,9 @@
 //! Keeps this TUI's launches and the machine's ownership record in agreement.
 
+mod refusal;
+mod stop;
 mod worker;
+pub(in crate::tui) use worker::in_background;
 
 pub(crate) use worker::OwnershipWork;
 
@@ -28,6 +31,21 @@ impl App {
         if let Some(text) = told {
             self.status.set_error(text);
         }
+        let watched: Vec<_> = self
+            .brain
+            .watched_launches()
+            .into_iter()
+            .filter_map(|(tab, launch)| {
+                self.brain
+                    .admissions()
+                    .handle_for_tab(tab)
+                    .map(|handle| (handle, launch))
+            })
+            .collect();
+        for stop in self.services.ownership_work().poll_refusals(&watched) {
+            self.stop_refused_launch(&stop);
+        }
+        self.finish_refused_stops();
     }
 
     /// Whether the receiver may start another job. A job that could not claim its

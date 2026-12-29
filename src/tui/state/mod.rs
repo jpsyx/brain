@@ -5,9 +5,9 @@ mod shell;
 mod status;
 mod tasks;
 
+pub(crate) use brain::admission::{AdmissionKind, AdmissionPhase, StoppedNote};
 #[cfg(test)]
 pub(crate) use brain::exhausted_tab_ids::{exhaust_session_tab_ids, exhaust_skill_session_tab_ids};
-pub(crate) use brain::admission::{AdmissionKind, AdmissionPhase};
 pub(crate) use brain::requests::{DELIVERY_UNCERTAIN, Submission, use_initial_prompt};
 pub(crate) use brain::retry::FailedSessionTarget;
 pub(crate) use brain::{

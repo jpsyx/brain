@@ -46,9 +46,7 @@ impl App {
             Ok(Some(existing_generation)) => {
                 let _ = self.select_brain_tab(BrainTab::Main);
                 if let Some(text) = payload
-                    && let Err(reason) = self
-                        .brain
-                        .enqueue_main_request(existing_generation, text)
+                    && let Err(reason) = self.brain.enqueue_main_request(existing_generation, text)
                 {
                     crate::logging::log(format!("pending main request rejected: {reason}"));
                     return false;
@@ -70,6 +68,7 @@ impl App {
             return false;
         }
         let initial_prompt = use_initial_prompt(true, payload).then(|| payload.unwrap_or_default());
+        self.brain.admissions_mut().mark_starting(BrainTab::Main);
         self.brain.begin_interactive_session_launch();
         match self.schedule_manual_launch(ManualLaunchTarget::Main, initial_prompt, true) {
             Ok(()) => {

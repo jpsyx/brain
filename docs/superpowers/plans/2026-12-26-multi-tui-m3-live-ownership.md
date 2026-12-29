@@ -8375,16 +8375,51 @@ impl AgentController {
 
 help-me-pick: implement L3 (hours=2 cause=known material=familiar stakes=high verified=yes)
 
+**Task 11 implementation adjustment (December 29, 0.125.10).** The actual
+Task 8 refusal format and Task 10 versioned receipt reader supersede the sample
+reader below. Refusal publication identity is rechecked under the hooks' shared
+lock when clearing an obsolete report. Record judgment and controller shutdown
+run off the UI thread, fenced by the exact watched launch and admission.
+The complete suspended slot stays in cleanup custody. Restoration checks its
+handle, kind, Closing phase, and vacant destination before attaching anything;
+a late result for a replaced or removed admission never overwrites current state.
+Orderly receiver quit cancels absent-cleanup and both delivery workers before
+waiting for pending refusal shutdown and ordinary cleanup. An unfinished shutdown
+keeps its slot, durable run, and files for retry/restart without bypassing cancellation.
+A disconnected judgment worker retries on a later tick because it has returned
+no verified decision. This intentionally replaces the sample's Unprotected
+fallback on disconnection; a completed ownership error still stops Unprotected.
+
+The continuation adds regressions for late restoration, failed cleanup custody,
+worker disconnection, and pending receiver quit. Email and SMS normal-exit and
+quit paths cover Claude, Codex, and pi. Main remains reserved through controller
+shutdown until the existing TUI-exit release. The architecture aggregate guard
+includes the new private refused-stop owner. The crate version is 0.125.10;
+the migration threshold stays 0.125.0. Verification follows this task's focused
+gates and the existing exact attachment-prompt exclusion, with no full suite,
+live provider matrix, actual install/update, or later task activation.
+
+**Task 11 completion (December 29).** Both cancellation regressions failed
+behaviorally before the fix: delivery cancellation was skipped, and an uncancelled
+absent-cleanup worker released its registration during quit. Both now pass.
+The final focused checks pass: ownership workers 10, refusals 38, receiver gate
+237, shortcut parity 10, and receiver-cleanup workers 4. Strict release all-target
+Clippy passes after resolving the five findings without suppressions. The prior
+controller, broader TUI, integration and architecture-boundary evidence is retained;
+the affected receiver gate was rerun, and the exact attachment exception and
+existing isolated-child helper ignore remain unchanged. Local-only commit gate G
+is complete at 0.125.10. No later task or full-milestone gate was activated.
+
 **Files:**
 - Create: `src/agent/controller/refusal.rs`, `src/tui/app_ownership/{refusal,stop}.rs`, `src/tui/app_brain/tests/manual_session/refusal.rs`
 - Modify: `src/agent/controller/mod.rs`, `src/tui/app_ownership/{mod,worker}.rs`, `src/tui/state/brain/admission.rs`, `src/tui/state/brain.rs`, `src/tui/state/mod.rs`, `src/tui/app_manual_session/{retire,lifecycle,admit,attach}.rs`, `src/tui/app_skill_session/lifecycle.rs`, `src/tui/app_brain/launch/session.rs`, `src/tui/app_actions/sessions.rs`, `src/tui/handlers/input.rs`, `src/tui/draw/{mod,brain_panel}.rs`, `src/tasks/shortcuts/table.rs`, `src/tui/action/global.rs`, `docs/{keybindings,features,integrations,glossary}.md`
-- Test: `src/tui/app_brain/tests/manual_session.rs`, `src/tui/app_brain/tests/manual_session/palette.rs`
+- Test: `src/tui/app_brain/tests/manual_session.rs`, `src/tui/app_brain/tests/manual_session/{palette,refusal}.rs`, `src/tui/app_brain/tests/manual_session/refusal/{parity,worker}.rs`, `src/tui/app_brain/tests/{receiver_cleanup_worker,receiver_durable_delivery}.rs`, `src/agent/controller/refusal_tests.rs`, `src/tui/app_ownership/refusal/tests.rs`, `tests/tui_state_aggregates_architecture/support/constants.rs`
 
 **Provides:** `AdmissionPhase::Stopped`, `StoppedNote`, `AdmissionRegistry::{set_note, mark_stopped, mark_starting}`, `Stop`, `App::{reopen_stopped_tab, reopen_any_stopped_tab}`.
 
 A stopped tab has no agent. Its conversation stays with this TUI in the workspace database, exactly as for a closed Main today, so closing, quitting and restarting need no new rule.
 
-- [ ] **Step 1: Write the failing tests of the decision.** Create both files, tests first:
+- [x] **Step 1: Write the failing tests of the decision.** Create both files, tests first:
 
 **File `src/agent/controller/refusal.rs`**
 
@@ -8735,7 +8770,7 @@ Add `pub(crate) mod refusal;` to the controller, and `mod refusal;`, `mod stop;`
     }
 ```
 
-- [ ] **Step 2: Write the failing tests of the tab.** Add `mod refusal;` to `src/tui/app_brain/tests/manual_session.rs`, make `tick_until` in its `ownership.rs` `pub(super)`, and create `src/tui/app_brain/tests/manual_session/refusal.rs`:
+- [x] **Step 2: Write the failing tests of the tab.** Add `mod refusal;` to `src/tui/app_brain/tests/manual_session.rs`, make `tick_until` in its `ownership.rs` `pub(super)`, and create `src/tui/app_brain/tests/manual_session/refusal.rs`:
 
 ```rust
 use std::os::unix::fs::PermissionsExt as _;
@@ -8981,9 +9016,9 @@ fn a_refused_receiver_run_ends_like_any_other_exit() {
 }
 ```
 
-- [ ] **Step 3: See them fail.** Run `runtest --lib tui::app_brain::tests::manual_session::refusal` and `runtest --lib ownership::refusal`. Expected: no `AdmissionPhase::Stopped`, `StoppedNote` or `poll_refusals`.
+- [x] **Step 3: See them fail.** Run `runtest --lib tui::app_brain::tests::manual_session::refusal` and `runtest --lib ownership::refusal`. Expected: no `AdmissionPhase::Stopped`, `StoppedNote` or `poll_refusals`.
 
-- [ ] **Step 4: Give a tab the stopped phase.** In `admission.rs`, with `StoppedNote` also exported from `src/tui/state/mod.rs`:
+- [x] **Step 4: Give a tab the stopped phase.** In `admission.rs`, with `StoppedNote` also exported from `src/tui/state/mod.rs`:
 
 ```rust
 pub(crate) enum AdmissionPhase {
@@ -9034,7 +9069,7 @@ pub(crate) struct StoppedNote {
     }
 ```
 
-- [ ] **Step 5: Stop through the existing close paths.** Each one gets a way to keep its tab:
+- [x] **Step 5: Stop through the existing close paths.** Each one gets a way to keep its tab:
 
   - **Main.** `MainRetireReason::Refused` joins `ExplicitClose | NormalExit` in both matches of `retire.rs`, so Main's conversation is reserved as after a close. Before `self.brain.take_main()` at the end of `finalize_main_retirement`:
 
@@ -9080,7 +9115,7 @@ pub(crate) struct StoppedNote {
   - `owned_manual_session_ids` in `brain.rs`: Main counts as owned when its phase is neither `Starting` nor `Stopped`. A stopped Main with a saved conversation is `Reserved` and already counts.
   - `BrainPanelState::rename_manual_session` returns `Ok(())` after renaming the admission when the tab is `Stopped`, because no controller is attached.
 
-- [ ] **Step 6: Write `src/tui/app_ownership/stop.rs`:**
+- [x] **Step 6: Write `src/tui/app_ownership/stop.rs`:**
 
 ```rust
 //! Stopping a launch that may not have its conversation, and going back.
@@ -9207,7 +9242,7 @@ impl App {
 
 A failed reopen follows the rules of any saved tab that cannot start: the tab goes, the message says why, and **Retry failed session** has it.
 
-- [ ] **Step 7: Start again from a stopped tab.**
+- [x] **Step 7: Start again from a stopped tab.**
 
   - `open_or_focus_brain`: `self.brain.admissions_mut().mark_starting(BrainTab::Main);` right before `begin_interactive_session_launch()`. A message for Main then reopens it as well.
   - `attach_additional_manual_controller`: its first branch becomes `if let Some(id) = tab_id.filter(|id| self.brain.active_controller(BrainTab::Session(*id)).is_some())`. A tab without a controller then takes the second branch, which attaches to the same tab.
@@ -9227,7 +9262,7 @@ A failed reopen follows the rules of any saved tab that cannot start: the tab go
 
   - `src/tasks/shortcuts/table.rs`: a row in the group of the other brain-panel keys with keys `Enter`, "Reopen the previous conversation of a stopped session" and `commands: &[Global(GlobalAction::RetryFailedSession)]`. `GlobalAction::RetryFailedSession.shortcut()` returns `Some("↵ stopped tab")`. Update its row in `src/tui/app_brain/tests/manual_session/palette.rs`.
 
-- [ ] **Step 8: Draw it.** `BrainPanelContext` gets `stopped: Option<StoppedNote>`, filled in `src/tui/draw/mod.rs` from the selected admission when its phase is `Stopped`. In `draw_brain`, after the `starting` branch:
+- [x] **Step 8: Draw it.** `BrainPanelContext` gets `stopped: Option<StoppedNote>`, filled in `src/tui/draw/mod.rs` from the selected admission when its phase is `Stopped`. In `draw_brain`, after the `starting` branch:
 
 ```rust
     } else if let Some(note) = &context.stopped {
@@ -9254,11 +9289,11 @@ And in the footer, before `None if alive`:
         }
 ```
 
-- [ ] **Step 9: See them pass.** Run the Step 3 commands, then `runtest --lib tui::`, `runtest --lib tasks::shortcuts` and `runtest --test tui_construction_boundary --test tui_overlay_architecture`.
+- [x] **Step 9: See them pass.** Run the Step 3 commands, then `runtest --lib tui::`, `runtest --lib tasks::shortcuts` and `runtest --test tui_construction_boundary --test tui_overlay_architecture`.
 
-- [ ] **Step 10: Document.** Keybindings: Enter in a stopped tab. Features: what happens when a tab switches into a conversation that is open elsewhere, for each kind of tab, and the messages. Integrations: `binding-refused.json`. Glossary: *stopped tab*.
+- [x] **Step 10: Document.** Keybindings: Enter in a stopped tab. Features: what happens when a tab switches into a conversation that is open elsewhere, for each kind of tab, and the messages. Integrations: `binding-refused.json`. Glossary: *stopped tab*.
 
-- [ ] **Step 11: Commit** with gate G. Version 0.125.2. Subject: `feat(tui): stop a tab that switched into an owned conversation (v0.125.2)`.
+- [x] **Step 11: Commit** with gate G. Version 0.125.10. Subject: `feat(tui): stop a tab that switched into an owned conversation (v0.125.10)`.
 
 ### Task 12: Control protocol 4
 

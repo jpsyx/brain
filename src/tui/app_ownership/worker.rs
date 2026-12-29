@@ -16,6 +16,7 @@ const MAINTENANCE: Duration = Duration::from_secs(30);
 /// Nothing starts in this TUI until `recovery` is `None`.
 pub(crate) struct OwnershipWork {
     ownership: Option<Ownership>,
+    refusals: super::refusal::Refusals,
     recovery: Option<Receiver<()>>,
     maintenance: Option<Receiver<Result<(), RecordError>>>,
     reaping: Option<Receiver<()>>,
@@ -37,6 +38,7 @@ impl OwnershipWork {
         });
         Self {
             ownership,
+            refusals: super::refusal::Refusals::default(),
             recovery,
             maintenance: None,
             reaping: None,
@@ -44,6 +46,13 @@ impl OwnershipWork {
             broken: false,
             told: false,
         }
+    }
+
+    pub(super) fn poll_refusals(
+        &mut self,
+        launches: &[(crate::tui::model::SessionHandle, WatchedLaunch)],
+    ) -> Vec<super::refusal::CheckedStop> {
+        self.refusals.poll(self.ownership.as_ref(), launches)
     }
 
     /// Whether this TUI can still claim. One look at the file system, which sees a
@@ -156,7 +165,7 @@ impl OwnershipWork {
 
 /// Run `work` on its own thread. A thread that cannot start reads as one that
 /// ended without a result.
-pub(super) fn in_background<T: Send + 'static>(
+pub(in crate::tui) fn in_background<T: Send + 'static>(
     name: &str,
     work: impl FnOnce() -> T + Send + 'static,
 ) -> Receiver<T> {
@@ -189,9 +198,10 @@ fn report(result: Result<Vec<(Owner, Settled)>, RecordError>) {
 
 #[cfg(test)]
 impl OwnershipWork {
-    pub(crate) const fn recovered_for_test(ownership: Option<Ownership>) -> Self {
+    pub(crate) fn recovered_for_test(ownership: Option<Ownership>) -> Self {
         Self {
             ownership,
+            refusals: super::refusal::Refusals::default(),
             recovery: None,
             maintenance: None,
             reaping: None,

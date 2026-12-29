@@ -88,6 +88,7 @@ pub(crate) struct RetainedFailedController {
 /// stops cleanly or when a transient SQLite failure clears on retry.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum AdditionalRetireKind {
+    KeepTab,
     /// Interactive explicit close / normal exit: delete mapping and unlock.
     Close,
     /// Bulk preserve or failed startup release: unlock while keeping mapping.

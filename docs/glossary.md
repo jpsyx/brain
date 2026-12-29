@@ -162,3 +162,7 @@ ownership to clear. It is held by `BrainPanelState` and has no running tab yet.
 | **protected** | A claim that cannot be cleared yet, because nothing proves its agent stopped. | `ownership::decision::Unproven` |
 | **guard** | A small Brain process that leads an agent's process group. It is how Brain recognizes an agent and stops it. | `src/ownership/` |
 | **lost record** | This boot had an ownership record, and the file at its path is not that one. | `src/ownership/` |
+
+## Stopped tab
+
+An admitted brain-panel tab whose agent Brain stopped after a refused conversation switch. The tab shows why and keeps its identity and title. A stopped manual tab can reopen its saved conversation with Enter or **Retry failed session**; a stopped skill tab offers only close. A receiver run follows its ordinary exit policy instead of becoming a stopped tab. `Closing` means shutdown or retained cleanup has not yet finished.
