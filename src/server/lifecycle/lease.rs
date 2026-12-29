@@ -7,6 +7,7 @@ use std::time::{Duration, Instant};
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
 use uuid::Uuid;
 
+use crate::ownership::model::TuiId;
 use crate::workspace::{WorkspaceId, WorkspaceName};
 
 /// How often a live TUI sends a heartbeat to the shared process.
@@ -202,6 +203,11 @@ impl Error for IngressIdError {}
 /// The live registration one TUI gives the shared process.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct WorkspaceLease {
+    /// The registered TUI. `None` for a background lease.
+    pub tui_id: Option<TuiId>,
+    /// Its TUI is quitting: the lease stays, new messages do not reach it.
+    pub draining: bool,
+
     /// Opaque registration identity, regenerated for every TUI attachment.
     pub lease_id: LeaseId,
     /// Stable machine registry identity for the workspace.
@@ -216,6 +222,19 @@ pub struct WorkspaceLease {
     pub receiver_enabled: bool,
     /// Monotonic deadline after which this lease is stale.
     pub expires_at: Instant,
+}
+
+/// One registered TUI, without its lease, ingress or path.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct LiveTui {
+    pub tui_id: TuiId,
+    pub workspace_id: WorkspaceId,
+    pub workspace_name: String,
+    pub tui_pid: u32,
+    pub receiver_enabled: bool,
+    /// Whether the server gives this TUI new messages.
+    pub accepting: bool,
 }
 
 /// Routing availability for one ingress at one monotonic instant.

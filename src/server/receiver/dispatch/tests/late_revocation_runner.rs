@@ -71,11 +71,13 @@ fn run_late_revocation(revocation: LateRevocation) {
         })
         .expect("machine registry");
     let _guard = crate::tui::singleton::Guard::acquire(&workspace).expect("TUI singleton");
+    let (_live, ownership) = own_tui(fixture.path(), workspace_id, workspace_name.as_str());
     let now = Instant::now();
     let generation = ServerGeneration::new();
     let lease_id = LeaseId::new();
     let mut server = ControlServer::new(generation, store.clone(), fixture.path().to_path_buf());
     let registration = LeaseRegistration {
+        tui_id: Some(ownership.tui_id()),
         generation,
         lease_id,
         workspace_id,
@@ -101,9 +103,8 @@ fn run_late_revocation(revocation: LateRevocation) {
         .finish_workspace_route(&ticket, context, now)
         .expect("resolved route");
     let control = Arc::new(Mutex::new(server));
-    let body = format!(
-        "Body=late+disable&From=%2B12125550100&MessageSid={provider_id}&To=%2B13105550100"
-    );
+    let body =
+        format!("Body=late+disable&From=%2B12125550100&MessageSid={provider_id}&To=%2B13105550100");
     let fields = BTreeMap::from([
         ("Body".to_owned(), "late disable".to_owned()),
         ("From".to_owned(), "+12125550100".to_owned()),
@@ -268,6 +269,19 @@ fn run_late_revocation(revocation: LateRevocation) {
                 .unwrap_or_else(std::sync::PoisonError::into_inner)
                 .apply(
                     ControlRequest::Unregister {
+                        generation,
+                        lease_id,
+                    },
+                    Instant::now(),
+                );
+            assert!(matches!(response, ControlResponse::Accepted { .. }));
+        }
+        LateRevocation::StopIngress => {
+            let response = control
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .apply(
+                    ControlRequest::StopIngress {
                         generation,
                         lease_id,
                     },

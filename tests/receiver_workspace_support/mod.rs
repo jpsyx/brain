@@ -1,3 +1,6 @@
+#[path = "../support/live_tui.rs"]
+mod live_tui;
+
 #[path = "../support/workspace_startup_support.rs"]
 mod startup;
 

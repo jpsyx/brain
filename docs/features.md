@@ -2266,7 +2266,10 @@ registers before launching its agent through one bounded handshake. If the
 selected generation exits before registration, the handshake re-enters election
 and registers against the winner; authoritative identity rejection is not
 retried. Registration compares the normalized TUI-resolved root to the reopened
-registry and verifies the live singleton before accepting the lease. A retry
+registry and verifies the live singleton before accepting the lease. It also
+requires the named TUI in this boot's ownership record, with matching workspace
+and process and a held live lock. The server reads this record without changing
+conversation ownership. A retry
 after an accepted response is lost succeeds only when generation, lease,
 workspace identity, ingress, root, PID, receiver intent, heartbeat, and expiry
 authority are unchanged; competing
@@ -2275,7 +2278,13 @@ once per second, re-elects and re-registers after a missing or stale generation,
 and unregisters on orderly shutdown. Two workspaces may
 hold leases concurrently; the last orderly exit shuts the shared process down.
 
-The shared control protocol carries an exact version in every snapshot. During
+The shared control protocol carries exact version 4 in every snapshot. Its
+registered-TUI listing contains identity, workspace name/ID, PID, receiver intent
+and accepting state, without lease capabilities, ingress IDs or paths. A list
+that exceeds one frame is marked omitted. Stopping ingress keeps a lease alive
+while refusing new receiver messages; it cannot be undone by a heartbeat or a
+replayed registration. A TUI that loses its ownership record keeps renewing an
+existing lease but cannot elect or join a replacement server. During
 an upgrade, a new TUI waits within the existing bounded startup handshake for
 older live TUIs to close. If they remain, startup reports a themed instruction
 to close every Brain TUI and restart Brain; it never falls back to the removed

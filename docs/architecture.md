@@ -3086,7 +3086,11 @@ consumer, or agent launcher.
   only until that same deadline, without spawning an unjoinable connector.
   `client.rs` carries the deadline through connect, write, and read, and
   performs a bounded connect/elect/register handshake for startup and recovery.
-  `status.rs` owns non-electing process and exact-workspace inspection. Receiver
+  `client/lease.rs` owns lease mutations. `status.rs` owns non-electing
+  process, exact-workspace and registered-TUI inspection. Control protocol 4
+  adds a typed `tui_id`, `StopIngress` and `LiveTuis`. The latter lists only TUI
+  identity, workspace identity/name, PID, receiver intent and accepting state;
+  an oversized list is omitted as a whole at the 16 KiB frame boundary. Receiver
   status reads the process record once, then obtains live lease count and exact
   receiver state from one generation-bound response. Both status requests use
   immutable lease projections, so they never prune TTLs or advance lifecycle
@@ -3103,11 +3107,19 @@ consumer, or agent launcher.
   returns only the ingress from that workspace's exact live accepted registration.
   `server.rs` copies validation capabilities under the state mutex, reopens registry plus
   manifest identity, compares the TUI-resolved root without retaining it,
-  verifies the live singleton without that mutex, then
+  verifies the live singleton and reads this boot's ownership record without
+  that mutex. The named TUI must match the workspace and PID and hold its live
+  lock. The server never creates or changes the ownership record and never
+  decides conversation ownership. It then
   rechecks generation and deadline before creating a lease. An
   exact replay of an already-accepted registration is idempotent, while any
   competing lease or changed identity remains rejected. `heartbeat.rs` renews or generation-safely
   re-elects and re-registers after a crash through an injected scheduling seam.
+  Its production clock requires the original ownership record before entering
+  recovery. Record loss preserves an existing lease but prevents another
+  election or registration. `StopIngress` retains the lease, revokes pending
+  receiver admissions and advances routing authority once; heartbeat and replay
+  cannot make a draining lease accept messages again.
 - `server/security.rs` owns pure Twilio HMAC, Resend/Svix HMAC, and the ordered
   authenticate-then-resolve decision for enabled portable identities.
 - `server/lifecycle/` owns the shared-process boundary. `paths.rs` places
@@ -3996,3 +4008,5 @@ pi and delegated receiver bridges accept the same grant version.
 - **Change log (2026-12-29, 0.125.10):** Connected Task 11 refusal handling. `agent/controller/refusal.rs` reads the actual hook report and compares publication identity under the shared hook lock. `tui/app_ownership/refusal.rs` performs record checks off-thread and fences results by launch identity, receipt, report, and admission; `stop.rs` applies role-specific stopped-tab and reopen behavior. `tui/state/brain/stopping.rs` retains complete suspended controller slots and performs shutdown off-thread, keeping cleanup retry custody and restoring receiver metadata for its existing exit policy. Restoration checks the exact handle, kind, Closing phase, and vacant destination before mutation; stale slots remain retained for orderly cleanup. Receiver quit first cancels absent-cleanup, answer-delivery, and start-notice workers, then waits for pending refusal shutdown before file cleanup. Cancellation remains unconditional when unfinished shutdown defers cleanup. A disconnected judgment worker retries on a later tick without granting the file stop authority. `AdmissionPhase::Stopped` and `StoppedNote` retain the tab without an agent. Existing Retry failed session is also the stopped manual tab's Enter action.
 
 - **Change log (2026-12-29, 0.125.12):** Refusal polling returns an unsuppressed candidate. The UI acknowledges suppression only after its publication/admission/controller checks and a successful transfer into retained shutdown custody. A report replaced or removed between poll and application, including a new publication with identical payload, remains eligible for another record-checked judgment. This preserves the existing role-neutral shutdown and cleanup retry path.
+
+- **Change log (2026-12-29, 0.125.13):** Task 12 advances shared control to protocol 4 with read-only ownership validation, private registered-TUI projections and draining leases. Epoch 5 and its 0.125.0 threshold remain unchanged.

@@ -7,7 +7,7 @@ use anyhow::{Context as _, Result};
 use super::{
     ControlRequest, ControlResponse, ServerClient, ServerSnapshot, client::REQUEST_TIMEOUT,
 };
-use crate::server::lifecycle::{IngressId, ProcessRecord, ServerGeneration, pid_alive};
+use crate::server::lifecycle::{IngressId, LiveTui, ProcessRecord, ServerGeneration, pid_alive};
 use crate::workspace::WorkspaceId;
 
 #[derive(Debug)]
@@ -46,6 +46,25 @@ pub struct WorkspaceStatusSnapshot {
 }
 
 impl ServerClient {
+    /// The registered TUIs, and whether the list was too long to send.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error when the server is gone or has been replaced.
+    pub fn live_tuis(&self, generation: ServerGeneration) -> Result<(Vec<LiveTui>, bool)> {
+        match self.request(&ControlRequest::LiveTuis { generation })? {
+            ControlResponse::LiveTuis {
+                generation: response_generation,
+                tuis,
+                omitted,
+            } if response_generation == generation => Ok((tuis, omitted)),
+            ControlResponse::StaleGeneration => {
+                anyhow::bail!("shared brain server generation changed while listing TUIs")
+            }
+            response => anyhow::bail!("unexpected shared-server TUI list: {response:?}"),
+        }
+    }
+
     /// Connect to the published generation without electing or spawning.
     ///
     /// # Errors

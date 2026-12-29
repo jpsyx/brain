@@ -18,3 +18,5 @@ pub use protocol::{
 pub use server::{ControlListener, ControlServer};
 pub use status::WorkspaceStatusSnapshot;
 pub(crate) use status::{ProtocolMismatch, is_protocol_mismatch};
+
+pub use crate::server::lifecycle::LiveTui;

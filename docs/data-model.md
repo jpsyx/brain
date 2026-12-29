@@ -3651,3 +3651,13 @@ This adds no schema or activation change.
 `AdmissionPhase::Stopped` represents an admitted tab whose refused-switch controller has confirmed shutdown. `StoppedNote` carries its explanation and whether the saved manual conversation can reopen. `Closing` remains distinct while shutdown or retained cleanup is pending. The note belongs to the exact `SessionHandle`; attaching the next live controller clears it. No workspace or ownership database schema changes.
 
 A checked refusal is a candidate until the UI accepts its current publication, exact launch, and admission and transfers the controller into shutdown custody. Only that accepted transfer suppresses further judgments for the launch; a rejected candidate leaves subsequent current reports eligible. A refused-stop worker owns the complete suspended controller slot and its captured admission. Manual and skill slots return only to finalize the same admission; receiver slots return with their original job and instance metadata for normal exit handling. Restoration requires the captured handle and kind, a Closing admission, and an empty controller destination. A replaced or missing admission keeps its old complete slot for cleanup without attaching it to the replacement. Failed shutdown retains custody, and orderly quit waits for that custody before receiver file cleanup and the existing controller and lock cleanup.
+
+### Registered TUI leases (Task 12, 0.125.13)
+
+Control protocol 4 adds an optional typed `TuiId` to registration: mandatory for
+live TUIs and absent for browser-only habits leases. `WorkspaceLease` retains
+that identity and a `draining` bit. Draining keeps lease lifetime and persisted
+receiver intent independent from accepting new messages. `LiveTui` exposes
+TUI/workspace identity, canonical workspace name, PID, receiver intent and
+accepting state; it carries no lease ID, ingress ID or root. No ownership or
+workspace schema changes. Epoch 5 still starts at 0.125.0.

@@ -17,3 +17,8 @@ fn disable_enable_aba_after_final_revalidation_cancels_before_durable_admission(
 fn watchdog_expiry_after_final_revalidation_cancels_before_durable_admission() {
     run_late_revocation(LateRevocation::Expire);
 }
+
+#[test]
+fn stop_ingress_after_final_revalidation_cancels_before_durable_admission() {
+    run_late_revocation(LateRevocation::StopIngress);
+}

@@ -5,6 +5,7 @@ pub(super) fn provider_id(revocation: LateRevocation) -> &'static str {
     match revocation {
         LateRevocation::Disable => "SM-late-disable",
         LateRevocation::Unregister => "SM-late-unregister",
+        LateRevocation::StopIngress => "SM-late-stop-ingress",
         LateRevocation::DisableEnableAba => "SM-late-aba",
         LateRevocation::Expire => "SM-late-expire",
         LateRevocation::RouteLookupThenExpire => "SM-route-prune-expire",
@@ -61,4 +62,39 @@ pub(super) fn tcp_pair() -> (TcpStream, TcpStream) {
         .expect("connect request client");
     let (server, _) = listener.accept().expect("accept request client");
     (client, server)
+}
+
+pub(super) fn own_tui(
+    home: &std::path::Path,
+    workspace_id: WorkspaceId,
+    name: &str,
+) -> (
+    crate::startup_migration::live::LiveGuard,
+    crate::ownership::handle::Ownership,
+) {
+    let live =
+        crate::startup_migration::live::LiveGuard::register_tui(home, workspace_id, name).unwrap();
+    let computer = crate::ownership::handle::Home::new(
+        home.to_path_buf(),
+        crate::startup_migration::live::lock_held,
+    )
+    .unwrap();
+    let ownership = crate::ownership::handle::Ownership::register(
+        computer,
+        crate::ownership::model::TuiRow {
+            tui_id: crate::ownership::model::TuiId::new(),
+            workspace_id: workspace_id.to_string(),
+            workspace_name: name.to_owned(),
+            brain_version: env!("CARGO_PKG_VERSION").to_owned(),
+            process: crate::ownership::model::AgentProcess {
+                pid: std::process::id(),
+                started: None,
+            },
+            live_lock: live.lock_name().to_owned(),
+            started_at: 1,
+            superseded: false,
+        },
+    )
+    .unwrap();
+    (live, ownership)
 }

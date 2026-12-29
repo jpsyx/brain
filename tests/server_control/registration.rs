@@ -1,4 +1,4 @@
-use super::support::{ControlFixture, generation, workspace_id};
+use super::support::{ControlFixture, generation, own_tui, workspace_id};
 use brain::server::control::{ControlRequest, ControlResponse, ControlServer};
 use brain::workspace::WorkspaceManifest;
 use std::time::Instant;
@@ -93,4 +93,36 @@ fn registration_accepts_the_live_tui_singleton_without_a_workspace_endpoint() {
             ..
         }
     ));
+}
+
+#[test]
+fn registration_needs_a_running_tui_in_the_ownership_record() {
+    let fixture = ControlFixture::new();
+    let home = fixture.temporary.path();
+    let mut server = ControlServer::new(generation(), fixture.registry_store(), home.to_path_buf());
+    let mut register = |tui_id| {
+        let mut registration = fixture.registration();
+        registration.tui_id = tui_id;
+        match server.apply(ControlRequest::Register(registration), Instant::now()) {
+            ControlResponse::Rejected { message } => message,
+            response => format!("{response:?}"),
+        }
+    };
+    assert!(register(None).contains("names no TUI"));
+    let unknown = Some(brain::ownership::model::TuiId::new());
+    assert!(register(unknown).contains("not in the ownership record"));
+    let elsewhere = own_tui(home, brain::workspace::WorkspaceId::new(), "family");
+    assert!(register(Some(elsewhere.id)).contains("another workspace or process"));
+    let ended = own_tui(home, workspace_id(), "personal");
+    let id = ended.id;
+    drop(ended);
+    assert!(register(Some(id)).contains("has ended"));
+    let record_path = &fixture.owned.ownership.record_file().path;
+    let before = std::fs::read(record_path).unwrap();
+    assert!(register(Some(fixture.owned.id)).contains("Accepted"));
+    assert_eq!(std::fs::read(record_path).unwrap(), before);
+    // Without this boot's record no lease is given, not even to that TUI.
+    std::fs::remove_file(&fixture.owned.ownership.record_file().path).unwrap();
+    assert!(register(Some(fixture.owned.id)).contains("lost its record"));
+    assert!(!record_path.exists());
 }

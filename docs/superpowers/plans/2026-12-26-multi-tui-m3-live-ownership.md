@@ -9304,9 +9304,11 @@ help-me-pick: implement L3 (hours=2 cause=known material=familiar stakes=high ve
 - Modify: `src/ownership/model.rs`, `src/server/control/{mod,protocol,client,heartbeat,status,server}.rs`, `src/server/control/server/{registration,shared_request}.rs`, `src/server/lifecycle/{mod,lease}.rs`, `src/server/lifecycle/table.rs`, `src/server/lifecycle/table/{mutation,status,transition}.rs`, `src/tui/runtime/builder.rs`, `src/command/server/habits.rs`, `src/startup_migration/compat.rs`, `docs/{architecture,integrations,features,decisions}.md`
 - Test: `src/server/lifecycle/table/tests/registration.rs`, `src/server/control/server/tests.rs`, `src/server/receiver/dispatch/tests/late_revocation_{support,runner,runner_support}.rs`, `src/server/receiver/dispatch/tests/late_revocation_sections/control_revocation.rs`, `tests/server_control/{codec,registration,support}.rs`, `tests/server_lifecycle/support.rs`, `tests/receiver_workspace_support/{fixture_support.rs,dual_fixture/server.rs}`, `tests/habits_workspace_routing/{support,takeover}.rs`, `tests/startup_migration/session_grant.rs`
 
+**Implementation status (2026-12-29):** Implemented at 0.125.13 from accepted 0.125.12. Task 12 focused scopes and strict Clippy pass. Epoch 5 and the 0.125.0 ownership threshold are unchanged. The generation-bound TUI-list client also rejects a response from a replacement generation. The receiver crash-recovery control required clearing the runner's separate `XDG_CONFIG_HOME`, matching the fixture's initial process environment; its focused rerun passed without a product change. Unit reviews remain with the coordinator.
+
 **Provides:** `LeaseRegistration::tui_id`, `ControlRequest::{StopIngress, LiveTuis}`, `ControlResponse::LiveTuis`, `LiveTui`, `ServerClient::{stop_ingress, live_tuis}`, `HeartbeatWorker::start_owned`, and `own_tui` for the integration tests.
 
-- [ ] **Step 1: Give the test fixtures a TUI in the record.** `tests/support/live_tui.rs`:
+- [x] **Step 1: Give the test fixtures a TUI in the record.** `tests/support/live_tui.rs`:
 
 ```rust
 //! A running TUI in the ownership record, for tests that register with a server.
@@ -9363,7 +9365,7 @@ Every fixture that acquires a TUI singleton also keeps an `OwnedTui` for the sam
 
 The background registration in `takeover.rs` and the one in `codec.rs` use `tui_id: None`. `late_revocation_runner.rs` is inside the crate and has the same few lines as `own_tui` with `crate::` paths.
 
-- [ ] **Step 2: Write the failing tests.** Append to `src/server/lifecycle/table/tests/registration.rs`:
+- [x] **Step 2: Write the failing tests.** Append to `src/server/lifecycle/table/tests/registration.rs`:
 
 ```rust
 #[test]
@@ -9595,9 +9597,9 @@ fn a_tui_that_may_not_register_never_starts_another_server() {
 
 Set the protocol pin in `compat.rs` to `4`.
 
-- [ ] **Step 3: See them fail.** Run `runtest --lib server::` and `runtest --test server_control --test server_lifecycle`. Expected: no field `tui_id`, no `stop_ingress`, no `LiveTuis`, no `may_register`.
+- [x] **Step 3: See them fail.** Run `runtest --lib server::` and `runtest --test server_control --test server_lifecycle`. Expected: no field `tui_id`, no `stop_ingress`, no `LiveTuis`, no `may_register`.
 
-- [ ] **Step 4: Extend the protocol.** In `protocol.rs`, `CONTROL_PROTOCOL_VERSION` becomes `4`, `LeaseRegistration` gets the first item below, and the two enums and `generation()` get the others:
+- [x] **Step 4: Extend the protocol.** In `protocol.rs`, `CONTROL_PROTOCOL_VERSION` becomes `4`, `LeaseRegistration` gets the first item below, and the two enums and `generation()` get the others:
 
 ```rust
     /// This run of the TUI, as the ownership record lists it. `None` for the
@@ -9660,7 +9662,7 @@ pub struct LiveTui {
     pub draining: bool,
 ```
 
-- [ ] **Step 5: Extend the lease table.** `mutation.rs`:
+- [x] **Step 5: Extend the lease table.** `mutation.rs`:
 
 ```rust
     /// Stop accepting messages for a lease that is about to end.
@@ -9714,7 +9716,7 @@ pub struct LiveTui {
 
 In `availability` the accepting arm becomes `Some(lease) if lease.receiver_enabled && !lease.draining`. `same_registration` also compares `tui_id`.
 
-- [ ] **Step 6: Answer the two requests.** `src/server/control/server/live_tuis.rs`, declared in `server.rs` like the other children:
+- [x] **Step 6: Answer the two requests.** `src/server/control/server/live_tuis.rs`, declared in `server.rs` like the other children:
 
 ```rust
 //! What a registered TUI may change besides its lease, and who is registered.
@@ -9778,7 +9780,7 @@ In `server.rs`, `ControlOutcome` gets `LiveTuis(Vec<LiveTui>)`, and:
 
 In `shared_request.rs`, the arm that collects admissions to revoke becomes `ControlRequest::Unregister { lease_id, .. } | ControlRequest::StopIngress { lease_id, .. }`, so waiting for them stays outside the mutex.
 
-- [ ] **Step 7: Check a registration against the record.** In `registration.rs`, right after `validate_live_tui(..)?`, `let tui_id = validate_owned_tui(runtime_home, registration)?;`, and the lease gets `tui_id: Some(tui_id), draining: false`. The background lease gets `None` and `false`.
+- [x] **Step 7: Check a registration against the record.** In `registration.rs`, right after `validate_live_tui(..)?`, `let tui_id = validate_owned_tui(runtime_home, registration)?;`, and the lease gets `tui_id: Some(tui_id), draining: false`. The background lease gets `None` and `false`.
 
 ```rust
 /// The ownership record lists this TUI, and it still runs.
@@ -9808,7 +9810,7 @@ fn validate_owned_tui(runtime_home: &Path, registration: &LeaseRegistration) -> 
 }
 ```
 
-- [ ] **Step 8: Use it from the TUI.** `client.rs` and `status.rs`:
+- [x] **Step 8: Use it from the TUI.** `client.rs` and `status.rs`:
 
 ```rust
     /// Keep the lease, but take no more messages.
@@ -9891,11 +9893,11 @@ impl HeartbeatClock for OwnedClock {
     }
 ```
 
-- [ ] **Step 9: See them pass.** Run the Step 3 commands, then `runtest --test server_lifecycle --test habits_workspace_routing --test receiver_workspace_isolation --test server_workspace_routing --test startup_migration` and `runtest --lib startup_migration::compat`.
+- [x] **Step 9: See them pass.** Run the Step 3 commands, then `runtest --test server_lifecycle --test habits_workspace_routing --test receiver_workspace_isolation --test server_workspace_routing --test startup_migration` and `runtest --lib startup_migration::compat`.
 
-- [ ] **Step 10: Document.** Architecture and integrations: protocol 4, what a registration is checked against, and that the server never decides who owns a conversation. Features: replace the protocol 3 wording at "The shared control protocol carries an exact version". Decisions: why the server only reads the record, and why a TUI without it takes no new lease.
+- [x] **Step 10: Document.** Architecture and integrations: protocol 4, what a registration is checked against, and that the server never decides who owns a conversation. Features: replace the protocol 3 wording at "The shared control protocol carries an exact version". Decisions: why the server only reads the record, and why a TUI without it takes no new lease.
 
-- [ ] **Step 11: Commit** with gate G. Version 0.125.3. Subject: `feat(server): register TUIs by identity with control protocol 4 (v0.125.3)`.
+- [x] **Step 11: Commit** with gate G. Version 0.125.13. Subject: `feat(server): register TUIs by identity with control protocol 4 (v0.125.13)`.
 
 ### Task 13: The receiver waits for the server, and a quit keeps its lease until agents have stopped
 

@@ -9,6 +9,8 @@ use crate::workspace::{
 
 pub(super) fn lease(expires_at: Instant) -> WorkspaceLease {
     WorkspaceLease {
+        tui_id: None,
+        draining: false,
         lease_id: LeaseId::parse("91a0cfc2-7427-49d5-a2f1-258f985cd7e5").unwrap(),
         workspace_id: workspace_id(),
         canonical_name: WorkspaceName::parse("personal").unwrap(),

@@ -136,6 +136,8 @@ fn lease(
     now: Instant,
 ) -> WorkspaceLease {
     WorkspaceLease {
+        tui_id: None,
+        draining: false,
         lease_id: brain::server::lifecycle::LeaseId::new(),
         workspace_id: workspace_id(id),
         canonical_name: name,

@@ -7,9 +7,11 @@ pub(super) fn register(
     generation: brain::server::lifecycle::ServerGeneration,
     workspace: &WorkspaceContext,
     ingress_id: brain::server::IngressId,
+    tui_id: brain::ownership::model::TuiId,
 ) -> brain::server::control::HeartbeatWorker {
     let lease_id = brain::server::lifecycle::LeaseId::new();
     let registration = brain::server::control::LeaseRegistration {
+        tui_id: Some(tui_id),
         generation,
         lease_id,
         workspace_id: workspace.id(),

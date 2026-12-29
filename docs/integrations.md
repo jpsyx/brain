@@ -973,8 +973,8 @@ A live-process transport, protocol, or replacement-generation failure is
 reported. Process and workspace status use immutable lease views; watchdog
 ticks provide periodic pruning and guarantee final crashed-lease shutdown when
 no traffic arrives. Ordinary registration, heartbeat, enablement, unregister,
-ingress lookup, routing, and availability transitions also opportunistically
-discard expired leases. Status probes never prune or advance lifecycle state.
+ingress lookup, routing, and availability transitions filter expired leases
+without removing them. Status probes never prune or advance lifecycle state.
 
 The externally observable lifetime is exact. Personal and family TUIs can hold
 two leases in the same generation and receive messages through their own
@@ -993,8 +993,8 @@ consumes through EOF and rejects trailing frames, so a slow byte stream cannot
 extend the budget one syscall at a time. Connect uses a safe nonblocking Unix
 socket plus bounded readiness polling; it creates no connector worker that can
 outlive the caller's deadline.
-Register, heartbeat, receiver-enable refresh, and unregister requests carry the
-target process generation; stale generations are rejected before lease state
+Register, heartbeat, receiver-enable refresh, stop-ingress, TUI listing, and
+unregister requests carry the target process generation; stale generations are rejected before lease state
 can change. The read-only workspace-ingress lookup is also generation-bound and
 returns a value only for the exact requested live workspace lease. Snapshot is
 read-only and returns only the exact protocol version, generation, and
@@ -1007,10 +1007,15 @@ registration and changes no lease state. Registration supplies the TUI-resolved 
 normalized comparison. The process reloads the machine registry, requires the
 exact canonical name and workspace UUID, reopens that record's portable
 manifest, and verifies its workspace and ingress UUIDs. It then requires a
-matching live TUI singleton PID within the same control-request deadline. The
+matching live TUI singleton PID within the same control-request deadline.
+Protocol 4 also requires `tui_id` to identify a row in this boot's current
+ownership record with the same workspace and PID and a held live lock. These
+checks stay outside the lease mutex. The server opens that record read-only;
+conversation claims remain the ownership module's authority. Browser-only
+habits registrations have no TUI identity and keep their existing lifetime. The
 root does not select stored state. Receiver intent comes from the registry record rather
 than the TUI. If an accepted response is lost, retrying the exact same
-generation, lease, workspace identity, ingress, root, and PID is accepted
+generation, lease, TUI identity, workspace identity, ingress, root, and PID is accepted
 idempotently and renews the lease deadline. A competing lease or changed
 identity is still rejected.
 
@@ -1105,6 +1110,14 @@ workers. A startup error drops and unregisters the lease.
 The worker sends one heartbeat per second. Missing transport, a stale
 generation, or a lost lease triggers bounded election/reuse and re-registration;
 concurrent TUIs use the same election path so only one replacement wins.
+Production recovery first checks the TUI's original ownership record. If it is
+lost, the worker makes no election or registration attempt; an
+existing accepted lease can still be renewed. `StopIngress` retains its lease
+and receiver intent but makes it non-accepting, revoking in-flight receiver
+admissions before acknowledgement. Replay and heartbeat preserve draining.
+`LiveTuis` exposes only TUI/workspace identity, workspace name, PID and receiver
+and accepting flags. Background leases are absent. Listings exceeding the
+16 KiB control frame return an empty list with `omitted: true`.
 The runtime tick drains health events before skill-session, receiver, sync, and
 triage work. Orderly exit stops the worker and unregisters before agent
 shutdown, periodic-puller and watcher drop, session-lock release, terminal
@@ -2921,7 +2934,7 @@ recovery claims its exact known native ID under the persisted frontend. Claude
 and pi fresh interactive launches claim their supplied ID; Codex waits for native
 binding. Neutral fixtures may still omit ownership. Grant 2 carries the
 record identity for native hook events. Brain 0.125.0 requires compatibility
-epoch 5 and retains control protocol 3.
+epoch 5. Brain 0.125.13 advances the control protocol to 4 within that epoch.
 
 TUI registration validates stored ownership rows and claim storage in the same
 immediate transaction that inserts the TUI, before acquiring the server lease.

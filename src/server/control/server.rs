@@ -7,7 +7,9 @@ use std::time::{Duration, Instant};
 use anyhow::{Context, Result};
 
 use super::{ControlRequest, ControlResponse, ServerSnapshot};
-use crate::server::lifecycle::{LeaseAction, LeaseTable, ServerDecision, ServerGeneration};
+use crate::server::lifecycle::{
+    LeaseAction, LeaseTable, LiveTui, ServerDecision, ServerGeneration,
+};
 use crate::workspace::RegistryStore;
 
 pub use listener::ControlListener;
@@ -77,6 +79,7 @@ impl ControlServer {
         }
 
         match self.apply_current(request, now, deadline) {
+            Ok(ControlOutcome::LiveTuis(tuis)) => live_tuis::response(self.generation, tuis),
             Ok(ControlOutcome::Decision(decision)) => self.decision_response(decision),
             Ok(ControlOutcome::Snapshot(snapshot)) => ControlResponse::Snapshot(snapshot),
             Ok(ControlOutcome::WorkspaceIngress(route)) => {
@@ -120,6 +123,10 @@ impl ControlServer {
         deadline: Instant,
     ) -> Result<ControlOutcome> {
         let outcome = match request {
+            ControlRequest::StopIngress { lease_id, .. } => {
+                ControlOutcome::Decision(self.stop_ingress(lease_id, now, deadline)?)
+            }
+            ControlRequest::LiveTuis { .. } => ControlOutcome::LiveTuis(self.leases.live_tuis(now)),
             ControlRequest::Register(registration) => {
                 let lease = self.validate_registration(&registration, now, deadline)?;
                 let decision = self.leases.apply(LeaseAction::Register { lease, now })?;
@@ -248,6 +255,7 @@ impl ControlServer {
 }
 
 enum ControlOutcome {
+    LiveTuis(Vec<LiveTui>),
     Decision(ServerDecision),
     Snapshot(ServerSnapshot),
     WorkspaceIngress(Option<(crate::server::IngressId, crate::server::lifecycle::LeaseId)>),
@@ -256,6 +264,8 @@ enum ControlOutcome {
 
 #[path = "server/listener.rs"]
 mod listener;
+#[path = "server/live_tuis.rs"]
+mod live_tuis;
 #[path = "server/receiver_authority.rs"]
 mod receiver_authority;
 #[path = "server/registration.rs"]

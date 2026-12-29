@@ -81,6 +81,7 @@ fn open_habits(context: &crate::workspace::CommandContext) -> Result<()> {
                 env!("CARGO_PKG_VERSION"),
             )?;
             let registration = crate::server::control::LeaseRegistration {
+                tui_id: None,
                 generation: record.generation,
                 lease_id: crate::server::lifecycle::LeaseId::new(),
                 workspace_id: context.workspace.id(),

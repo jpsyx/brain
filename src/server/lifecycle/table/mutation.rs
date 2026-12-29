@@ -9,6 +9,28 @@ use crate::server::lifecycle::table::transition::{
 use crate::server::lifecycle::{LeaseId, LeaseTiming, WorkspaceLease};
 
 impl LeaseTable {
+    /// Stop accepting messages for a lease that is about to end.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`LeaseError::LeaseNotLive`] when the lease is missing or expired.
+    pub fn stop_ingress(&mut self, lease_id: LeaseId, now: Instant) -> Result<(), LeaseError> {
+        let lease = self
+            .live
+            .values_mut()
+            .find(|lease| lease.lease_id == lease_id && lease.expires_at > now)
+            .ok_or(LeaseError::LeaseNotLive { lease_id })?;
+        if lease.draining {
+            return Ok(());
+        }
+        let workspace_id = lease.workspace_id;
+        // A new revision cancels messages that are already being checked.
+        let next_revision = next_authority_revision(&self.authority_revisions, workspace_id)?;
+        lease.draining = true;
+        self.authority_revisions.insert(workspace_id, next_revision);
+        Ok(())
+    }
+
     /// Register one verified TUI lease.
     ///
     /// A duplicate lease or ingress collision is rejected. Expiry removal is

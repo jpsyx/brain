@@ -1,3 +1,4 @@
+use super::live_tui::{OwnedTui, own_tui};
 use std::collections::{BTreeMap, BTreeSet};
 use std::time::{Duration, Instant};
 
@@ -11,7 +12,9 @@ pub struct DualWorkspaceReceiverFixture {
     home: tempfile::TempDir,
     pub personal: WorkspaceContext,
     pub family: WorkspaceContext,
+    personal_owned: Option<OwnedTui>,
     personal_guard: Option<brain::tui::singleton::Guard>,
+    family_owned: Option<OwnedTui>,
     family_guard: Option<brain::tui::singleton::Guard>,
     client: brain::server::control::ServerClient,
     personal_heartbeat: Option<brain::server::control::HeartbeatWorker>,
@@ -78,14 +81,30 @@ impl DualWorkspaceReceiverFixture {
             client.connect_existing().ok()
         });
         handoff.cleanup().unwrap();
-        let personal_heartbeat = register(&client, generation, &personal, personal_ingress);
-        let family_heartbeat = register(&client, generation, &family, family_ingress);
+        let personal_owned = own_tui(home.path(), personal.id(), "personal");
+        let personal_heartbeat = register(
+            &client,
+            generation,
+            &personal,
+            personal_ingress,
+            personal_owned.id,
+        );
+        let family_owned = own_tui(home.path(), family.id(), "family");
+        let family_heartbeat = register(
+            &client,
+            generation,
+            &family,
+            family_ingress,
+            family_owned.id,
+        );
 
         Self {
             home,
             personal,
             family,
+            personal_owned: Some(personal_owned),
             personal_guard: Some(personal_guard),
+            family_owned: Some(family_owned),
             family_guard: Some(family_guard),
             client,
             personal_heartbeat: Some(personal_heartbeat),
@@ -183,6 +202,7 @@ impl DualWorkspaceReceiverFixture {
             self.family_registered = false;
         }
         self.family_guard.take();
+        self.family_owned.take();
     }
 
     pub fn close_personal_tui(&mut self) {
@@ -196,6 +216,7 @@ impl DualWorkspaceReceiverFixture {
             self.personal_registered = false;
         }
         self.personal_guard.take();
+        self.personal_owned.take();
     }
 
     pub fn server_snapshot(&self) -> brain::server::control::ServerSnapshot {

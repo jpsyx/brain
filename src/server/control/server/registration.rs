@@ -7,6 +7,7 @@ use std::time::Instant;
 use anyhow::{Context, Result};
 
 use super::ControlServer;
+use crate::ownership::model::TuiId;
 use crate::server::control::LeaseRegistration;
 use crate::server::lifecycle::{LEASE_TTL, WorkspaceLease};
 use crate::workspace::{RegistryStore, WorkspaceManifest, WorkspaceName};
@@ -66,10 +67,13 @@ pub(super) fn validate_registration_with(
     let runtime_paths =
         crate::workspace::WorkspacePaths::new(runtime_home, registration.workspace_id);
     validate_live_tui(&runtime_paths, registration.tui_pid)?;
+    let tui_id = validate_owned_tui(runtime_home, registration)?;
     let expires_at = now
         .checked_add(LEASE_TTL)
         .context("lease expiry exceeds the monotonic clock range")?;
     Ok(WorkspaceLease {
+        tui_id: Some(tui_id),
+        draining: false,
         lease_id: registration.lease_id,
         workspace_id: registration.workspace_id,
         canonical_name: WorkspaceName::parse(&registration.canonical_name)?,
@@ -103,6 +107,8 @@ pub(super) fn validate_background_with(
         anyhow::bail!("workspace ingress UUID does not match its manifest");
     }
     Ok(WorkspaceLease {
+        tui_id: None,
+        draining: false,
         lease_id: registration.lease_id,
         workspace_id: registration.workspace_id,
         canonical_name: WorkspaceName::parse(&registration.canonical_name)?,
@@ -126,4 +132,30 @@ fn validate_live_tui(
         anyhow::bail!("workspace TUI singleton does not match a live process");
     }
     Ok(())
+}
+
+/// The ownership record lists this TUI, and it still runs.
+fn validate_owned_tui(runtime_home: &Path, registration: &LeaseRegistration) -> Result<TuiId> {
+    const UNKNOWN: &str = "this TUI is not in the ownership record";
+    let tui_id = registration
+        .tui_id
+        .context("this registration names no TUI")?;
+    let boot_id = crate::ownership::process::boot_id().context("reading the boot ID")?;
+    let record = crate::ownership::schema::Record::open_read_only(runtime_home, &boot_id)?
+        .context(UNKNOWN)?;
+    let tui = record
+        .contents()?
+        .tuis
+        .into_iter()
+        .find(|tui| tui.tui_id == tui_id)
+        .context(UNKNOWN)?;
+    if tui.workspace_id != registration.workspace_id.to_string()
+        || tui.process.pid != registration.tui_pid
+    {
+        anyhow::bail!("the ownership record lists this TUI with another workspace or process");
+    }
+    if crate::startup_migration::live::lock_held(runtime_home, &tui.live_lock) != Some(true) {
+        anyhow::bail!("this TUI has ended");
+    }
+    Ok(tui_id)
 }

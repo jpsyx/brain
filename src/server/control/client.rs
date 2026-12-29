@@ -12,10 +12,11 @@ use anyhow::{Context, Result};
 
 use super::{ControlRequest, ControlResponse, LeaseRegistration, codec};
 use crate::server::lifecycle::{
-    LeaseId, ProcessRecord, ServerDecision, ServerGeneration, ServerPaths,
+    ProcessRecord, ServerDecision, ServerGeneration, ServerPaths,
     connect_or_elect_until_with_publication_hook,
 };
-use crate::workspace::WorkspaceId;
+#[path = "client/lease.rs"]
+mod lease;
 
 /// Maximum time one local request may spend reading or writing its frame.
 pub const REQUEST_TIMEOUT: Duration = Duration::from_secs(2);
@@ -154,74 +155,6 @@ impl ServerClient {
                 anyhow::bail!("shared brain server registration deadline elapsed");
             }
         }
-    }
-
-    /// Renew one lease against its current process generation.
-    ///
-    /// # Errors
-    ///
-    /// Returns an error when transport or lease validation fails.
-    pub fn heartbeat(
-        &self,
-        generation: ServerGeneration,
-        lease_id: LeaseId,
-    ) -> Result<ServerDecision> {
-        response_decision(self.request(&ControlRequest::Heartbeat {
-            generation,
-            lease_id,
-        })?)
-    }
-
-    /// Reload persistent receiver intent into one live workspace lease.
-    ///
-    /// # Errors
-    ///
-    /// Returns an error when no shared process exists or rejects the refresh.
-    pub fn refresh_enabled(&self, workspace_id: WorkspaceId) -> Result<ServerDecision> {
-        let generation = self.connect_existing()?.generation;
-        self.refresh_enabled_generation(generation, workspace_id)
-    }
-
-    /// Reload persistent receiver intent against an already observed process.
-    ///
-    /// # Errors
-    ///
-    /// Returns an error when the generation is stale or rejects the refresh.
-    pub fn refresh_enabled_generation(
-        &self,
-        generation: ServerGeneration,
-        workspace_id: WorkspaceId,
-    ) -> Result<ServerDecision> {
-        response_decision(self.request(&ControlRequest::RefreshEnabled {
-            generation,
-            workspace_id,
-        })?)
-    }
-
-    /// Unregister one lease against an explicit generation.
-    ///
-    /// # Errors
-    ///
-    /// Returns an error when transport or lease validation fails.
-    pub fn unregister_generation(
-        &self,
-        generation: ServerGeneration,
-        lease_id: LeaseId,
-    ) -> Result<ServerDecision> {
-        response_decision(self.request(&ControlRequest::Unregister {
-            generation,
-            lease_id,
-        })?)
-    }
-
-    /// Unregister one lease from the currently published generation.
-    ///
-    /// # Errors
-    ///
-    /// Returns an error when connection or unregister fails.
-    pub fn unregister(&self, lease_id: LeaseId) -> Result<ServerDecision> {
-        let generation = self.connect_existing()?.generation;
-        self.unregister_generation(generation, lease_id)
     }
 
     /// Exchange one bounded newline-delimited request and response.
@@ -385,6 +318,9 @@ fn response_decision(response: ControlResponse) -> Result<ServerDecision> {
                 "shared-server control client rejected detail={message}"
             ));
             anyhow::bail!("shared brain server rejected request: {message}")
+        }
+        ControlResponse::LiveTuis { .. } => {
+            anyhow::bail!("unexpected shared-server TUI list response")
         }
         ControlResponse::Snapshot(_) => anyhow::bail!("unexpected shared-server snapshot response"),
         ControlResponse::WorkspaceIngress { .. } => {

@@ -206,6 +206,8 @@ fn lease(
     enabled: bool,
 ) -> WorkspaceLease {
     WorkspaceLease {
+        tui_id: None,
+        draining: false,
         lease_id: id,
         workspace_id: WorkspaceId::parse(workspace).unwrap(),
         canonical_name: WorkspaceName::parse(name).unwrap(),

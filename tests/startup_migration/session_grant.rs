@@ -111,7 +111,7 @@ fn pending_record_emits_minimum_settler_epoch_for_epoch_three_deferrals() {
 }
 
 #[test]
-fn control_protocol_v3_wire_fence_rejects_unversioned_v2_register_and_allows_snapshot() {
+fn control_protocol_v4_wire_fence_rejects_older_registers_and_allows_snapshot() {
     let tmp = tempfile::tempdir().unwrap();
     let paths = ServerPaths::from_home(tmp.path());
     std::fs::create_dir_all(paths.directory()).unwrap();
@@ -151,7 +151,7 @@ fn control_protocol_v3_wire_fence_rejects_unversioned_v2_register_and_allows_sna
     let resp = send_raw(&v2_register);
     assert!(
         matches!(resp, ControlResponse::Rejected { .. }),
-        "raw unversioned v2 register must be rejected on v3 wire, got: {resp:?}"
+        "raw unversioned v2 register must be rejected on v4 wire, got: {resp:?}"
     );
 
     // 2. Versioned frame claiming protocol_version=2 is REJECTED.
@@ -166,7 +166,18 @@ fn control_protocol_v3_wire_fence_rejects_unversioned_v2_register_and_allows_sna
         "protocol_version=2 frame must be rejected, got: {resp_wrong:?}"
     );
 
-    // 3. Read-only Snapshot frame succeeds and reports CONTROL_PROTOCOL_VERSION (3) with 0 leases.
+    // A 0.124 TUI speaks version 3 and must not get a lease.
+    let v3_register = json!({
+        "protocol_version": 3,
+        "request": serde_json::from_str::<serde_json::Value>(&v2_register).unwrap(),
+    })
+    .to_string();
+    assert!(matches!(
+        send_raw(&v3_register),
+        ControlResponse::Rejected { message } if message.contains("incompatible server control protocol 3")
+    ));
+
+    // 3. Read-only Snapshot frame succeeds and reports CONTROL_PROTOCOL_VERSION (4) with 0 leases.
     let snap = send_raw(r#"{"action":"snapshot"}"#);
     match snap {
         ControlResponse::Snapshot(snapshot) => {

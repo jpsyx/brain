@@ -29,7 +29,8 @@ pub(super) fn preserve_authority(
 }
 
 pub(super) fn same_registration(existing: &WorkspaceLease, replay: &WorkspaceLease) -> bool {
-    existing.lease_id == replay.lease_id
+    existing.tui_id == replay.tui_id
+        && existing.lease_id == replay.lease_id
         && existing.workspace_id == replay.workspace_id
         && existing.canonical_name == replay.canonical_name
         && existing.ingress_id == replay.ingress_id

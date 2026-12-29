@@ -81,6 +81,7 @@ pub(in crate::tui) fn load_startup_config(
 
 fn register_server_lease(
     command_context: &crate::workspace::CommandContext,
+    ownership: &crate::ownership::handle::Ownership,
 ) -> Result<HeartbeatWorker> {
     let client = crate::server::control::ServerClient::default();
     let manifest = crate::workspace::WorkspaceManifest::load(
@@ -88,6 +89,7 @@ fn register_server_lease(
         env!("CARGO_PKG_VERSION"),
     )?;
     let mut registration = crate::server::control::LeaseRegistration {
+        tui_id: Some(ownership.tui_id()),
         generation: crate::server::lifecycle::ServerGeneration::new(),
         lease_id: crate::server::lifecycle::LeaseId::new(),
         workspace_id: command_context.workspace.id(),
@@ -97,7 +99,11 @@ fn register_server_lease(
         resolved_root: command_context.workspace.root().to_path_buf(),
     };
     client.connect_and_register(&mut registration)?;
-    Ok(HeartbeatWorker::start(client, registration))
+    Ok(HeartbeatWorker::start_owned(
+        client,
+        registration,
+        ownership.clone(),
+    ))
 }
 
 pub(super) struct RuntimeBuilder {
@@ -134,7 +140,8 @@ impl RuntimeBuilder {
             Ok(ownership)
         })?;
         let runtime = super::ownership::complete_startup(&ownership, |ownership| {
-            let server_lease = timed_stage("start_server_lease", || self.start_server_lease())?;
+            let server_lease =
+                timed_stage("start_server_lease", || self.start_server_lease(&ownership))?;
             let startup_resources = StartupResources::new(server_lease);
             let prepared = startup_resources
                 .prepare(|server_lease| self.prepare_runtime(server_lease, &ownership))?;
@@ -235,8 +242,11 @@ impl RuntimeBuilder {
         Ok(singleton)
     }
 
-    fn start_server_lease(&mut self) -> Result<HeartbeatWorker> {
-        let lease = register_server_lease(&self.launch()?.command_context)?;
+    fn start_server_lease(
+        &mut self,
+        ownership: &crate::ownership::handle::Ownership,
+    ) -> Result<HeartbeatWorker> {
+        let lease = register_server_lease(&self.launch()?.command_context, ownership)?;
         self.lifecycle
             .record_acquired(AcquisitionStage::ServerLease)?;
         Ok(lease)

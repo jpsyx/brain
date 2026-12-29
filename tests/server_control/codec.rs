@@ -9,6 +9,7 @@ use std::time::{Duration, Instant};
 #[test]
 fn register_request_round_trips_as_newline_delimited_json() {
     let request = ControlRequest::Register(LeaseRegistration {
+        tui_id: None,
         generation: generation(),
         lease_id: super::support::lease_id(),
         workspace_id: super::support::workspace_id(),

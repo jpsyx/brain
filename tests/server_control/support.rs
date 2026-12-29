@@ -1,6 +1,10 @@
+#[path = "../support/live_tui.rs"]
+mod live_tui;
 use brain::server::control::LeaseRegistration;
 use brain::server::lifecycle::{IngressId, LeaseId, ServerGeneration};
 use brain::workspace::{RegistryStore, WorkspaceId, WorkspaceManifest};
+use live_tui::OwnedTui;
+pub(super) use live_tui::own_tui;
 use std::path::PathBuf;
 
 pub(super) fn generation() -> ServerGeneration {
@@ -27,6 +31,7 @@ pub(super) struct ControlFixture {
     pub(super) temporary: tempfile::TempDir,
     pub(super) root: PathBuf,
     pub(super) ingress_id: IngressId,
+    pub(super) owned: OwnedTui,
     _guard: brain::tui::singleton::Guard,
 }
 
@@ -65,7 +70,9 @@ impl ControlFixture {
         )
         .expect("workspace context");
         let guard = brain::tui::singleton::Guard::acquire(&workspace).expect("TUI singleton");
+        let owned = own_tui(temporary.path(), workspace_id(), "personal");
         Self {
+            owned,
             temporary,
             root,
             ingress_id: manifest.receiver_ingress_id().into(),
@@ -79,6 +86,7 @@ impl ControlFixture {
 
     pub(super) fn registration(&self) -> LeaseRegistration {
         LeaseRegistration {
+            tui_id: Some(self.owned.id),
             generation: generation(),
             lease_id: lease_id(),
             workspace_id: workspace_id(),

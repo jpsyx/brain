@@ -201,7 +201,7 @@ impl LeaseTable {
             .values()
             .find(|lease| lease.ingress_id == ingress_id && lease.expires_at > now)
         {
-            Some(lease) if lease.receiver_enabled => {
+            Some(lease) if lease.receiver_enabled && !lease.draining => {
                 WorkspaceAvailability::Accepting(lease.clone())
             }
             Some(_) => WorkspaceAvailability::Disabled,

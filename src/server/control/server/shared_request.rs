@@ -136,7 +136,8 @@ impl ControlServer {
                     server.admissions_for_workspace(*workspace_id)
                 }
                 _ => match &request {
-                    ControlRequest::Unregister { lease_id, .. } => {
+                    ControlRequest::Unregister { lease_id, .. }
+                    | ControlRequest::StopIngress { lease_id, .. } => {
                         server.admissions_for_lease(*lease_id)
                     }
                     _ => Vec::new(),

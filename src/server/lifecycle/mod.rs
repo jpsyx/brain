@@ -18,7 +18,7 @@ pub use election::{
 };
 pub use lease::{
     HEARTBEAT_INTERVAL, IngressId, IngressIdError, LEASE_TTL, LeaseId, LeaseIdError, LeaseTiming,
-    WorkspaceAvailability, WorkspaceLease,
+    LiveTui, WorkspaceAvailability, WorkspaceLease,
 };
 pub use paths::ServerPaths;
 #[cfg(not(test))]

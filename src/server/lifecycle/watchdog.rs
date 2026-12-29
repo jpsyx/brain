@@ -58,6 +58,8 @@ mod tests {
         leases
             .register(
                 WorkspaceLease {
+                    tui_id: None,
+                    draining: false,
                     lease_id: LeaseId::new(),
                     workspace_id: WorkspaceId::new(),
                     canonical_name: WorkspaceName::parse("personal").unwrap(),

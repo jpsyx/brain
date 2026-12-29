@@ -8380,3 +8380,18 @@ predecessor settles. This changes no launch authority or durable schema.
 The refused switch uses the existing controller shutdown contract, including confirmed process-group exit and retained cleanup. A worker owns the complete controller slot while the visible admission is Closing. Keeping slot metadata together preserves the receiver's job and instance identity. A runtime check of handle, kind, Closing phase, and empty destination prevents a late completion from attaching to a replacement; stale slots keep their cleanup custody through orderly quit. The UI polls worker results; only orderly quit waits to recover this custody before normal shutdown. Receiver quit cancels absent-cleanup and both delivery workers before waiting, so a pending refused stop cannot bypass cancellation or allow unrelated cleanup to release a registration during quit. After confirmation, manual tabs preserve their saved conversation, skills offer close, and receivers follow normal child-exit recovery.
 
 A disconnected refusal-judgment worker is retried because it returned no verified record decision. This deliberately differs from the plan's sample Unprotected fallback: a hook file alone never supplies authority to stop a launch. Ownership errors returned by a completed judgment still produce the Unprotected explanation.
+
+## Protocol 4 reads ownership without assigning it (2026-12-29)
+
+A server lease governs receiver reachability; the machine ownership record
+protects conversations independently of server lifetime. Registration therefore
+reads the current boot record and verifies the exact TUI/workspace/PID plus live
+lock, without inserting, recovering or releasing any ownership rows. Lost or
+unreadable evidence refuses registration. The production heartbeat worker
+checks its original record before entering recovery, so a TUI that lost it
+cannot elect a replacement server only to have its registration refused.
+Existing heartbeats remain valid. `StopIngress` advances receiver authority and
+revokes pending admission while keeping the lease alive. Its draining state
+survives replay, heartbeat and receiver-intent refresh until unregister/expiry.
+The content-free TUI listing omits all entries when it cannot fit one frame,
+rather than exposing partial status as a complete view.

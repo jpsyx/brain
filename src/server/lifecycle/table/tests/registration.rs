@@ -353,6 +353,8 @@ fn lease(
     enabled: bool,
 ) -> WorkspaceLease {
     WorkspaceLease {
+        tui_id: None,
+        draining: false,
         lease_id: id,
         workspace_id: WorkspaceId::parse(workspace).unwrap(),
         canonical_name: WorkspaceName::parse(name).unwrap(),
@@ -374,4 +376,38 @@ fn ingress(value: &str) -> IngressId {
 }
 fn lease_id(last: u128) -> LeaseId {
     LeaseId::parse(&format!("00000000-0000-0000-0000-{last:012x}")).unwrap()
+}
+
+#[test]
+fn a_stopped_ingress_keeps_its_lease_but_takes_no_messages() {
+    let now = Instant::now();
+    let mut table = LeaseTable::default();
+    let mut registered = lease("family", FAMILY_ID, FAMILY_INGRESS, lease_id(1), now, true);
+    registered.tui_id = Some(crate::ownership::model::TuiId::new());
+    table.register(registered.clone(), now).unwrap();
+    let before = table.authority_revision(family_id());
+
+    table.stop_ingress(lease_id(1), now).unwrap();
+    let stopped = table.authority_revision(family_id());
+    assert_ne!(stopped, before);
+    // Repeating it, a heartbeat and a replayed registration change nothing.
+    table.stop_ingress(lease_id(1), now).unwrap();
+    table
+        .heartbeat(lease_id(1), now, LeaseTiming::PRODUCTION)
+        .unwrap();
+    table.register(registered, now).unwrap();
+    assert_eq!(table.authority_revision(family_id()), stopped);
+    assert_eq!(
+        table.availability(ingress(FAMILY_INGRESS), now),
+        WorkspaceAvailability::Disabled
+    );
+    let listed = table.live_tuis(now);
+    assert_eq!(
+        (listed[0].receiver_enabled, listed[0].accepting),
+        (true, false)
+    );
+    assert!(matches!(
+        table.stop_ingress(lease_id(2), now),
+        Err(LeaseError::LeaseNotLive { .. })
+    ));
 }

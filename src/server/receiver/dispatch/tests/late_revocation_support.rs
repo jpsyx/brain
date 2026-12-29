@@ -20,6 +20,7 @@ const PERSONAL_ID: &str = "8ccd7c41-1b6e-4a3c-b91e-1b0117b77a2b";
 enum LateRevocation {
     Disable,
     Unregister,
+    StopIngress,
     DisableEnableAba,
     Expire,
     RouteLookupThenExpire,
@@ -28,4 +29,3 @@ enum LateRevocation {
     ExpireWhileCommitWaitsForControl,
     CommitLinearizesUnderControl,
 }
-

@@ -20,3 +20,6 @@ fn process_fixture_permit_bounds_concurrent_server_scenarios() {
     assert!(permits.try_acquire().is_some());
     drop(second);
 }
+
+#[path = "server_lifecycle/owned_recovery.rs"]
+mod owned_recovery;

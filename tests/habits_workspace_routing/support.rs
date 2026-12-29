@@ -1,3 +1,6 @@
+#[path = "../support/live_tui.rs"]
+pub(super) mod live_tui;
+use live_tui::{OwnedTui, own_tui};
 #[path = "../support/workspace_startup_support.rs"]
 mod startup;
 
@@ -35,7 +38,9 @@ pub(super) struct ServerFixture {
     pub(super) generation: ServerGeneration,
     pub(super) family_lease: LeaseId,
     pub(super) personal_lease: LeaseId,
+    _personal_owned: OwnedTui,
     _personal_guard: brain::tui::singleton::Guard,
+    _family_owned: OwnedTui,
     _family_guard: brain::tui::singleton::Guard,
     _personal_heartbeat: brain::server::control::HeartbeatWorker,
     _family_heartbeat: brain::server::control::HeartbeatWorker,
@@ -109,6 +114,8 @@ impl ServerFixture {
         let family_guard =
             brain::tui::singleton::Guard::acquire(&family_workspace).expect("family TUI");
 
+        let personal_owned = own_tui(home.path(), personal_workspace.id(), "personal");
+        let family_owned = own_tui(home.path(), family_workspace.id(), "family");
         let paths = ServerPaths::from_home(home.path());
         let generation = ServerGeneration::new();
         let election = ElectionGuard::try_acquire(&paths, generation)
@@ -139,6 +146,7 @@ impl ServerFixture {
             personal_ingress,
             personal_lease,
             generation,
+            Some(personal_owned.id),
         );
         wait_for_registration(&client, &personal_registration);
         let personal_heartbeat =
@@ -147,8 +155,13 @@ impl ServerFixture {
             .connect_existing()
             .expect("discover registered shared server");
         handoff.cleanup().expect("finish election handoff");
-        let family_registration =
-            registration(&family_workspace, family_ingress, family_lease, generation);
+        let family_registration = registration(
+            &family_workspace,
+            family_ingress,
+            family_lease,
+            generation,
+            Some(family_owned.id),
+        );
         client
             .register_generation(&family_registration)
             .expect("register family TUI");
@@ -166,7 +179,9 @@ impl ServerFixture {
             generation,
             family_lease,
             personal_lease,
+            _personal_owned: personal_owned,
             _personal_guard: personal_guard,
+            _family_owned: family_owned,
             _family_guard: family_guard,
             _personal_heartbeat: personal_heartbeat,
             _family_heartbeat: family_heartbeat,
@@ -283,8 +298,10 @@ pub(super) fn registration(
     ingress_id: IngressId,
     lease_id: LeaseId,
     generation: ServerGeneration,
+    tui_id: Option<brain::ownership::model::TuiId>,
 ) -> LeaseRegistration {
     LeaseRegistration {
+        tui_id,
         generation,
         lease_id,
         workspace_id: workspace.id(),

@@ -1,9 +1,12 @@
 #[path = "../support/workspace_startup_support.rs"]
 mod startup;
 
+#[path = "../support/live_tui.rs"]
+mod live_tui;
 use brain::server::control::{LeaseRegistration, ServerClient};
 use brain::server::lifecycle::{ElectionGuard, IngressId, LeaseId, ServerGeneration, ServerPaths};
 use brain::workspace::{WorkspaceId, WorkspaceName};
+use live_tui::{OwnedTui, own_tui};
 use std::process::{Child, Command, Stdio};
 use std::time::{Duration, Instant};
 
@@ -82,6 +85,7 @@ pub(super) struct LiveTui {
     ingress_id: IngressId,
     pub(super) lease_id: LeaseId,
     root: std::path::PathBuf,
+    owned: OwnedTui,
     _guard: brain::tui::singleton::Guard,
 }
 
@@ -106,7 +110,9 @@ impl LiveTui {
         )
         .expect("workspace context");
         let guard = brain::tui::singleton::Guard::acquire(&workspace).expect("TUI singleton");
+        let owned = own_tui(home, workspace_id, name);
         Self {
+            owned,
             workspace_id,
             canonical_name,
             ingress_id: IngressId::parse(ingress_id).expect("valid ingress ID"),
@@ -118,6 +124,7 @@ impl LiveTui {
 
     pub(super) fn registration(&self, generation: ServerGeneration) -> LeaseRegistration {
         LeaseRegistration {
+            tui_id: Some(self.owned.id),
             generation,
             lease_id: self.lease_id,
             workspace_id: self.workspace_id,

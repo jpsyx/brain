@@ -11,6 +11,7 @@ use brain::server::lifecycle::{ElectionGuard, IngressId, LeaseId, ServerGenerati
 use brain::workspace::{MachineRegistry, RegistryStore, WorkspaceName, WorkspaceRecord};
 use tempfile::TempDir;
 
+use super::support::live_tui::{OwnedTui, own_tui};
 use super::support::{
     FAMILY_ID, registration, request, wait_for_registration, workspace, workspace_id,
     write_workspace,
@@ -68,6 +69,7 @@ struct BackgroundFixture {
 
 /// The TUI-side artifacts a live registration is validated against.
 struct TuiRegistration {
+    _owned: OwnedTui,
     _guard: brain::tui::singleton::Guard,
 }
 
@@ -121,6 +123,7 @@ impl BackgroundFixture {
         let handoff = election.handoff();
         let client = ServerClient::new(paths);
         let background = LeaseRegistration {
+            tui_id: None,
             generation,
             lease_id: LeaseId::parse(BACKGROUND_LEASE).expect("background lease"),
             workspace_id: workspace_id(FAMILY_ID),
@@ -151,14 +154,19 @@ impl BackgroundFixture {
     fn register_tui(&self) -> TuiRegistration {
         let workspace = workspace(self.home.path(), "family", FAMILY_ID, &self.root);
         let guard = brain::tui::singleton::Guard::acquire(&workspace).expect("family TUI");
+        let owned = own_tui(self.home.path(), workspace.id(), "family");
         let tui = registration(
             &workspace,
             self.ingress,
             LeaseId::parse(TUI_LEASE).expect("TUI lease"),
             self.generation,
+            Some(owned.id),
         );
         wait_for_registration(&self.client, &tui);
-        TuiRegistration { _guard: guard }
+        TuiRegistration {
+            _guard: guard,
+            _owned: owned,
+        }
     }
 
     fn get(&self, capability: LeaseId, suffix: &str) -> String {

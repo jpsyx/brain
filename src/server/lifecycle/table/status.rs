@@ -3,6 +3,7 @@
 use std::time::Instant;
 
 use super::LeaseTable;
+use crate::server::lifecycle::LiveTui;
 use crate::workspace::WorkspaceId;
 
 /// Non-mutating projection of process and exact-workspace lease state.
@@ -13,6 +14,28 @@ pub(crate) struct LeaseStatusView {
 }
 
 impl LeaseTable {
+    /// Every registered TUI. A background lease has none.
+    #[must_use]
+    pub(crate) fn live_tuis(&self, now: Instant) -> Vec<LiveTui> {
+        let mut tuis = self
+            .live
+            .values()
+            .filter(|lease| lease.expires_at > now)
+            .filter_map(|lease| {
+                Some(LiveTui {
+                    tui_id: lease.tui_id?,
+                    workspace_id: lease.workspace_id,
+                    workspace_name: lease.canonical_name.to_string(),
+                    tui_pid: lease.tui_pid,
+                    receiver_enabled: lease.receiver_enabled,
+                    accepting: lease.receiver_enabled && !lease.draining,
+                })
+            })
+            .collect::<Vec<_>>();
+        tuis.sort_by(|left, right| left.workspace_name.cmp(&right.workspace_name));
+        tuis
+    }
+
     /// Observe unexpired leases without pruning or advancing lifecycle state.
     #[must_use]
     pub(crate) fn status_view(&self, workspace_id: WorkspaceId, now: Instant) -> LeaseStatusView {

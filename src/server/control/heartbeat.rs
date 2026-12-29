@@ -7,6 +7,7 @@ use std::thread::{self, JoinHandle};
 use anyhow::{Context, Result};
 
 use super::{ControlRequest, ControlResponse, LeaseRegistration, ServerClient};
+use crate::ownership::handle::Ownership;
 use crate::server::lifecycle::{HEARTBEAT_INTERVAL, IngressId, ServerGeneration};
 
 /// Injected heartbeat schedule and recovery boundary.
@@ -16,6 +17,11 @@ use crate::server::lifecycle::{HEARTBEAT_INTERVAL, IngressId, ServerGeneration};
 pub trait HeartbeatClock: Send + 'static {
     /// Wait until the next heartbeat is due, or return `false` after stop.
     fn wait_for_tick(&mut self, stop: &Receiver<()>) -> bool;
+
+    /// Whether this TUI may take a new lease when its server is gone.
+    fn may_register(&self) -> bool {
+        true
+    }
 
     /// Synchronization seam immediately before entering server recovery.
     fn recovery_boundary(&mut self) {}
@@ -29,6 +35,21 @@ impl HeartbeatClock for IntervalHeartbeatClock {
             stop.recv_timeout(HEARTBEAT_INTERVAL),
             Err(mpsc::RecvTimeoutError::Timeout)
         )
+    }
+}
+
+/// Production schedule of a TUI in the ownership record. Without the record
+/// nothing says what this computer protects, so a TUI that lost it takes no new
+/// lease. It keeps the lease it has.
+struct OwnedClock(Ownership);
+
+impl HeartbeatClock for OwnedClock {
+    fn wait_for_tick(&mut self, stop: &Receiver<()>) -> bool {
+        IntervalHeartbeatClock.wait_for_tick(stop)
+    }
+
+    fn may_register(&self) -> bool {
+        self.0.record_file().require_current().is_ok()
     }
 }
 
@@ -73,6 +94,16 @@ pub struct HeartbeatWorker {
 }
 
 impl HeartbeatWorker {
+    /// `start` for a TUI that is in the ownership record.
+    #[must_use]
+    pub(crate) fn start_owned(
+        client: ServerClient,
+        registration: LeaseRegistration,
+        ownership: Ownership,
+    ) -> Self {
+        Self::start_with_clock(client, registration, OwnedClock(ownership))
+    }
+
     /// Start renewing an already accepted registration.
     #[must_use]
     pub fn start(client: ServerClient, registration: LeaseRegistration) -> Self {
@@ -116,6 +147,9 @@ impl HeartbeatWorker {
                         Err(error) => crate::logging::format_error_chain(error.as_ref()),
                     };
                     crate::logging::log(format!("shared-server heartbeat failed detail={detail}"));
+                }
+                if !clock.may_register() {
+                    continue;
                 }
                 clock.recovery_boundary();
                 match recover(&worker_client, &mut worker_registration) {
@@ -208,4 +242,20 @@ fn recover(
         .connect_and_register(registration)
         .context("recovering and re-registering the shared brain server")?;
     Ok(record.generation)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn a_tui_that_lost_its_record_may_not_register_again() {
+        use crate::ownership::test_support as owned;
+
+        let home = tempfile::tempdir().unwrap();
+        let ownership = owned::ownership(home.path(), "brain", true, std::process::id());
+        let clock = OwnedClock(ownership.clone());
+        assert!(clock.may_register());
+        std::fs::remove_file(&ownership.record_file().path).unwrap();
+        assert!(!clock.may_register());
+    }
 }

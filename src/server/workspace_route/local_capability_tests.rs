@@ -46,6 +46,8 @@ fn a_capability_that_never_owned_the_ingress_is_not_found() {
 
 fn lease(id: LeaseId, now: Instant) -> WorkspaceLease {
     WorkspaceLease {
+        tui_id: None,
+        draining: false,
         lease_id: id,
         workspace_id: WorkspaceId::parse(FAMILY_ID).unwrap(),
         canonical_name: WorkspaceName::parse("family").unwrap(),

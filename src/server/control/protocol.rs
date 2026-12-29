@@ -2,6 +2,8 @@
 
 use std::path::PathBuf;
 
+use crate::ownership::model::TuiId;
+use crate::server::lifecycle::LiveTui;
 use serde::{Deserialize, Serialize};
 
 use crate::server::lifecycle::{IngressId, LeaseId, ServerGeneration};
@@ -11,6 +13,10 @@ use crate::workspace::WorkspaceId;
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct LeaseRegistration {
+    /// This run of the TUI, as the ownership record lists it. `None` for the
+    /// browser-only habits lease.
+    pub tui_id: Option<TuiId>,
+
     /// Shared-server generation this registration targets.
     pub generation: ServerGeneration,
     /// Fresh identity for this TUI lifetime.
@@ -28,7 +34,7 @@ pub struct LeaseRegistration {
 }
 
 /// Current machine-local shared-server control protocol.
-pub const CONTROL_PROTOCOL_VERSION: u16 = 3;
+pub const CONTROL_PROTOCOL_VERSION: u16 = 4;
 
 /// Wire-level framing for local control requests (D51).
 ///
@@ -56,6 +62,19 @@ pub(super) enum SnapshotWireRequest {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "action", rename_all = "kebab-case", deny_unknown_fields)]
 pub enum ControlRequest {
+    /// Keep a lease, but accept no more messages for its workspace.
+    StopIngress {
+        /// Target process generation.
+        generation: ServerGeneration,
+        /// Lease that stops accepting.
+        lease_id: LeaseId,
+    },
+    /// List the registered TUIs.
+    LiveTuis {
+        /// Target process generation.
+        generation: ServerGeneration,
+    },
+
     /// Keep the shared server alive for a browser-only habits session.
     BackgroundStart(LeaseRegistration),
     /// Register a newly ready TUI.
@@ -105,7 +124,9 @@ impl ControlRequest {
             Self::Register(registration) | Self::BackgroundStart(registration) => {
                 Some(registration.generation)
             }
-            Self::Heartbeat { generation, .. }
+            Self::StopIngress { generation, .. }
+            | Self::LiveTuis { generation }
+            | Self::Heartbeat { generation, .. }
             | Self::RefreshEnabled { generation, .. }
             | Self::Unregister { generation, .. }
             | Self::WorkspaceIngress { generation, .. }
@@ -134,6 +155,16 @@ pub struct ServerSnapshot {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "result", rename_all = "kebab-case", deny_unknown_fields)]
 pub enum ControlResponse {
+    /// Every registered TUI, in workspace-name order.
+    LiveTuis {
+        /// Current process generation.
+        generation: ServerGeneration,
+        /// Empty when `omitted`.
+        tuis: Vec<LiveTui>,
+        /// The list did not fit in one frame.
+        omitted: bool,
+    },
+
     /// The mutation was accepted.
     Accepted {
         /// Current process generation.

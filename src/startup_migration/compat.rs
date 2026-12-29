@@ -122,7 +122,7 @@ mod tests {
     fn runtime_compat_epoch_matches_pinned_subsystem_contract_versions() {
         assert_eq!(
             crate::server::control::CONTROL_PROTOCOL_VERSION,
-            3,
+            4,
             "control protocol changed; verify live coexistence and bump RUNTIME_COMPAT_EPOCH if breaking"
         );
         assert_eq!(

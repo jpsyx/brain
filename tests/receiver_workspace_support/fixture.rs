@@ -1,3 +1,4 @@
+use super::live_tui::{OwnedTui, own_tui};
 use std::collections::{BTreeMap, BTreeSet};
 use std::io::{Read as _, Write as _};
 use std::net::TcpStream;
@@ -23,6 +24,7 @@ pub struct SharedReceiverFixture {
     home: tempfile::TempDir,
     pub workspace: WorkspaceContext,
     pub ingress: brain::server::IngressId,
+    owned: OwnedTui,
     _guard: brain::tui::singleton::Guard,
     client: brain::server::control::ServerClient,
     generation: brain::server::lifecycle::ServerGeneration,
@@ -35,6 +37,7 @@ pub struct SharedReceiverFixture {
 
 struct AnchorLease {
     heartbeat: brain::server::control::HeartbeatWorker,
+    _owned: OwnedTui,
     _guard: brain::tui::singleton::Guard,
 }
 
@@ -133,17 +136,21 @@ impl SharedReceiverFixture {
             client.connect_existing().ok()
         });
         handoff.cleanup().unwrap();
-        let heartbeat = register_workspace(&client, generation, &workspace, ingress);
+        let owned = own_tui(home.path(), workspace.id(), workspace.name().as_str());
+        let heartbeat = register_workspace(&client, generation, &workspace, ingress, owned.id);
         let anchor = anchor_workspace.map(|workspace| {
             let guard = brain::tui::singleton::Guard::acquire(&workspace).unwrap();
+            let owned = own_tui(home.path(), workspace.id(), workspace.name().as_str());
             let heartbeat = register_workspace(
                 &client,
                 generation,
                 &workspace,
                 brain::server::workspace_ingress(&workspace).unwrap(),
+                owned.id,
             );
             AnchorLease {
                 heartbeat,
+                _owned: owned,
                 _guard: guard,
             }
         });
@@ -151,6 +158,7 @@ impl SharedReceiverFixture {
             home,
             workspace,
             ingress,
+            owned,
             _guard: guard,
             client,
             generation,
@@ -206,6 +214,7 @@ impl SharedReceiverFixture {
             self.generation,
             &self.workspace,
             self.ingress,
+            self.owned.id,
         ));
         self.target_registered = true;
     }
