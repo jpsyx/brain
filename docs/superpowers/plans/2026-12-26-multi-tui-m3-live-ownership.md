@@ -4069,6 +4069,26 @@ help-me-pick: implement L3 (hours=2 cause=known material=familiar stakes=high ve
 
 **Provides:** `Ownership::{recover,maintain,protects,judge_refusal,rename,release_reserved_main,leave}`, `Scope`, `Held`, `RefusalVerdict`, `Target`, `Released`, `Reason`, `StuckSession`, `address()`, `Home::{stuck,release,clear_all}`.
 
+**Task 5 review repair contract (December 29).** The implemented APIs supersede
+this task's sample signatures: `maintain` takes a receipt-reader callback and
+snapshots its own launches before calling it; `settle_rotation` takes the owning
+TUI, expected launch snapshot, and a `BindingReceipt` carrying the hook's binding
+revision. `add_claim` advances the revision even for an already-held ID.
+`Judge::settle` takes a `SettlementStore` and rechecks record/owner identity after
+slow probes immediately before guard stop I/O. Uncertain process lists are
+observations with unverified ownership; changed group evidence suppresses them,
+and their messages never suggest termination.
+
+Tasks 8 and 10 must carry the binding revision captured inside the hook's claim
+transaction through receipt publication, final binding, and maintenance. Never
+synthesize it after reading a receipt. Final binding must compare that revision
+before releasing old claims; receipts without this proof must be ignored for
+cleanup. Task 8's skill path binds before writing its receipt, while its manual
+path writes the receipt before final binding, so both crash orders need tests.
+The receipt readers, including lost-record fallback, must recognize the new
+fields without treating an unversioned receipt as cleanup authority. These are
+integration requirements, not hook or TUI changes implemented by Task 5.
+
 The last two test files hold the two rules that fail closed. `evidence_tests.rs` chooses what the system answers, so no test waits for a real reused ID. `lost_record_tests.rs` deletes or replaces the record while live, leftover and uncertain launches exist, then tries everything a process can do to get a conversation.
 
 - [ ] **Step 1: Write the failing tests.** Add both modules and the four test modules, then `plan_file` the test files.

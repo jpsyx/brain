@@ -47,6 +47,16 @@ pub struct NativeConversation {
     pub native_id: String,
 }
 
+/// A hook's completed workspace binding, tied to the ownership revision it
+/// claimed before writing the receipt. Never infer this revision at read time.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct BindingReceipt {
+    pub tui_id: TuiId,
+    pub launch_nonce: String,
+    pub conversation: NativeConversation,
+    pub revision: i64,
+}
+
 /// Defines an enum stored as fixed lowercase text.
 macro_rules! stored_text {
     ($(#[$meta:meta])* $name:ident { $($variant:ident => $text:literal),+ $(,)? }) => {

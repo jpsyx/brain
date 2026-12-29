@@ -188,7 +188,7 @@ fn evidence_is_read_again_before_a_conversation_is_cleared() {
     let facts = Facts::new(&[GroupEvidence::Empty, present(SAME_SECOND)]);
     let computer = left_behind(&home, Some(SAME_SECOND), &facts);
     assert!(matches!(release(&computer), Released::Unidentified(_)));
-    assert_eq!(facts.asked.load(Ordering::SeqCst), 2);
+    assert!(facts.asked.load(Ordering::SeqCst) >= 2);
     assert!(is_recorded(&home));
 }
 
@@ -209,4 +209,56 @@ fn a_guard_that_ends_during_the_stop_proves_nothing_by_itself() {
     let refused = computer.release(&target, &mut |_| true).unwrap();
     assert!(matches!(refused, Released::Unidentified(_)), "{refused:?}");
     assert!(is_recorded(&home));
+}
+
+#[test]
+fn changed_group_evidence_discards_the_process_list() {
+    for (recorded, before) in [
+        (
+            Some(SAME_SECOND),
+            GroupEvidence::Present {
+                leader: Observed::Missing,
+            },
+        ),
+        (Some(SAME_SECOND), present(SAME_SECOND)),
+        (None, present(SAME_SECOND)),
+    ] {
+        let home = tempfile::tempdir().unwrap();
+        let facts = Facts::new(&[
+            before.clone(),
+            before,
+            present("Sat Dec 26 10:00:01 2026"),
+            GroupEvidence::Empty,
+        ]);
+        let computer = left_behind(&home, recorded, &facts);
+
+        let result = release(&computer);
+
+        assert_eq!(result, Released::Unreadable);
+        assert!(!result.message().contains("stranger"));
+        assert!(is_recorded(&home));
+        assert!(!computer.guards().stop("old").exists());
+        assert_eq!(
+            release(&computer),
+            Released::Cleared,
+            "fresh stopped proof permits retry"
+        );
+    }
+}
+
+#[test]
+fn unproven_process_messages_never_advise_termination() {
+    for result in [
+        Released::ChildrenRemain(vec![(PID, "stranger".to_owned())]),
+        Released::Unidentified(vec![(PID, "stranger".to_owned())]),
+    ] {
+        let message = result.message().to_lowercase();
+        assert!(!message.contains("end them"), "{message}");
+        assert!(!message.contains("end it"), "{message}");
+        assert!(!message.contains("kill"), "{message}");
+        assert!(
+            message.contains("again"),
+            "a fresh proof should permit retry: {message}"
+        );
+    }
 }

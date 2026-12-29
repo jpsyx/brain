@@ -8110,9 +8110,11 @@ without an override:
   whole-second start times (and Linux hundredths), a reused process ID can carry
   the same start time as the dead agent. Brain never signals or clears such a
   process (`Unproven::Unidentified`); `Home::release` lists the remaining
-  process group members so the user can inspect or end them manually, or restart
-  the computer, then run release again once the group is empty or carries a
-  different start time.
+  process group members only when group evidence agrees before and after the
+  listing. These are unverified observations, never verified termination
+  targets. Changed evidence suppresses the list and asks for a retry. Fresh
+  proof of an empty group or a different start time still permits release;
+  restarting the computer remains the recovery when no proof is available.
 - **Read-only inspection first and re-checked settlement.** `Home::release`
   opens the record read-only so live, protected, absent, or user-declined
   targets never create or modify the database. Live or unproven TUIs are
@@ -8121,6 +8123,22 @@ without an override:
   `ReleaseDecision::Clear`, settlement uses `Reach::ClearStopped` so an agent
   can never be stopped without confirmation, and `Judge::settle` re-reads
   process evidence before deleting the row at its exact `revision`.
+- **Stop authorization is checked after slow probes.** The shared
+  `Judge::settle` boundary rechecks the original record and the complete owner
+  snapshot immediately before guard stop I/O. Release, refusal, claim, and both
+  sweep paths use the same `SettlementStore` contract. Lost or changed evidence
+  sends no stop request. No transaction or ownership mutex spans a process
+  probe or the guard wait; only the guard signals its own process group.
+- **A receipt proves one binding attempt, not merely a conversation name.**
+  `Ownership::maintain` snapshots only its TUI's launches before invoking the
+  receipt reader. `Record::settle_rotation` requires the owning TUI and matching
+  nonce, frontend, and receipt/snapshot/current revision in its transaction.
+  `add_claim` advances revision even for an already-held ID. This rejects both
+  rotation during a receipt read and a receipt already stale before that read,
+  including reacquisition of an earlier ID. Missing transition proof retains
+  claims. The later hook implementation must capture this revision in its claim
+  transaction and carry it through receipt publication and final binding;
+  filling it with the current revision after reading a receipt is unsafe.
 - **Selections keep the complete owner identity.** `Home::stuck` constructs
   each selection target from the recorded native ID or full launch nonce.
   Display addresses still abbreviate an unnamed launch to eight nonce

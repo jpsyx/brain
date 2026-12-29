@@ -206,10 +206,7 @@ impl Ownership {
             }
             ClaimDecision::StopThenDecideAgain => {
                 self.0.file.require_current()?;
-                let settled =
-                    judge.settle(found, Reach::StopIdentified, &mut |nonce, revision| {
-                        self.with_record(|record| record.clear(nonce, revision))
-                    })?;
+                let settled = judge.settle(found, Reach::StopIdentified, &mut self.clone())?;
                 match settled {
                     Settled::Protected(why) => Err(protected(found, why)),
                     Settled::StillRunning => Err(protected(found, Unproven::Unreadable)),

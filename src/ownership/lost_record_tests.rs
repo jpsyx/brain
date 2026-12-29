@@ -37,7 +37,7 @@ fn nobody_can_claim(home: &Path, registered: &[&Ownership]) {
     for other in registered {
         assert!(refuses(&main_of(other, "again")));
         assert!(is_lost(&other.record_file().require_current()));
-        assert!(is_lost(&other.maintain(&[])));
+        assert!(is_lost(&other.maintain(|_| None)));
         assert!(is_lost(
             &other.recover(Reach::StopIdentified, Scope::Machine)
         ));

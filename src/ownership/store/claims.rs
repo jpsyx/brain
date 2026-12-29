@@ -84,6 +84,15 @@ impl Record {
                 return Ok(ClaimOutcome::Changed);
             }
             let granted = insert_claim(&transaction, conversation, nonce)?;
+            if granted {
+                // Even an already-held ID can begin a new binding attempt.
+                // Invalidate receipts from every earlier attempt before I/O.
+                transaction.execute(
+                    "UPDATE launches SET revision = revision + 1, updated_at = ?2
+                     WHERE launch_nonce = ?1",
+                    params![nonce, now()],
+                )?;
+            }
             transaction.commit()?;
             Ok(if granted {
                 ClaimOutcome::Granted

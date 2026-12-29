@@ -26,9 +26,13 @@ mod race_tests;
 #[cfg(test)]
 mod release_tests;
 #[cfg(test)]
+mod rotation_tests;
+#[cfg(test)]
 mod schema_tests;
 #[cfg(test)]
 mod service_tests;
+#[cfg(test)]
+mod stop_boundary_tests;
 #[cfg(test)]
 mod store_tests;
 #[cfg(test)]

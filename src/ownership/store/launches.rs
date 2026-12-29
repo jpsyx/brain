@@ -3,7 +3,7 @@
 use rusqlite::{TransactionBehavior, params};
 
 use super::{claims::delete_launch, now};
-use crate::ownership::model::{LaunchState, NativeConversation, TuiId};
+use crate::ownership::model::{BindingReceipt, LaunchRow, LaunchState, TuiId};
 use crate::ownership::schema::{Record, RecordError};
 
 impl Record {
@@ -91,13 +91,24 @@ impl Record {
         })
     }
 
-    /// Finish a rotation the start hook could not: the launch now runs `bound`,
-    /// so its previous conversation is free.
+    /// Finish a rotation only with its owning TUI's snapshot and a receipt
+    /// naming that same binding revision. A delayed receipt never frees a claim.
     pub fn settle_rotation(
         &mut self,
-        nonce: &str,
-        bound: &NativeConversation,
+        tui: TuiId,
+        expected: &LaunchRow,
+        receipt: &BindingReceipt,
     ) -> Result<bool, RecordError> {
+        if expected.tui_id != tui
+            || receipt.tui_id != tui
+            || receipt.launch_nonce != expected.launch_nonce
+            || receipt.revision != expected.revision
+            || receipt.conversation.frontend != expected.frontend
+        {
+            return Ok(false);
+        }
+        let nonce = &expected.launch_nonce;
+        let bound = &receipt.conversation;
         self.checked_mut(|conn| {
             let transaction = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
             let settled = transaction.execute(
@@ -105,9 +116,17 @@ impl Record {
                  AND frontend = ?3
                  AND native_id = (SELECT native_id FROM launches WHERE launch_nonce = ?1)
                  AND native_id != ?2
+                 AND EXISTS (SELECT 1 FROM launches WHERE launch_nonce = ?1
+                             AND tui_id = ?4 AND revision = ?5 AND frontend = ?3)
                  AND EXISTS (SELECT 1 FROM claims AS held WHERE held.launch_nonce = ?1
                              AND held.frontend = ?3 AND held.native_id = ?2)",
-                params![nonce, bound.native_id, bound.frontend.as_str()],
+                params![
+                    nonce,
+                    bound.native_id,
+                    bound.frontend.as_str(),
+                    tui.to_string(),
+                    expected.revision
+                ],
             )? == 1;
             if settled {
                 transaction.execute(

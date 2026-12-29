@@ -10,6 +10,11 @@ of this text found two rules that could free a conversation without proof: how a
 [identified and stopped](#proof-that-an-agent-stopped). Both now fail closed. No
 decision below changed.
 
+**Clarified on December 29, 2026, after Task 5 review.** Binding receipts must
+carry the revision of their intended transition, settlement verifies ownership
+again after slow probes, and process listings never identify termination targets.
+These corrections preserve G2 and H1's proof requirement.
+
 The baseline is Brain 0.124.0 at `84c030d6eae08921dafed849c4f281f8cd7c74c9`. See
 the [multi-TUI roadmap](/docs/superpowers/plans/2026-12-16-multi-tui-roadmap.md),
 the [M1 launch contract](/docs/superpowers/specs/2026-12-17-multi-tui-m1-prompt-free-trust-design.md)
@@ -222,6 +227,17 @@ restarts the decision.
 | Another launch, TUI gone, neither proven | Refuse: protected |
 | Unknown, because the record is [lost](#a-lost-record) or damaged | Refuse |
 
+**Interrupted binding evidence.** A receipt carries its owning TUI, launch nonce,
+frontend/native ID, and the launch revision reserved by the successful claim
+transaction before any workspace or receipt write. Every new binding attempt,
+even for an already-held ID, advances that revision. Final binding compares it
+before releasing the previous claim, then advances it again. Maintenance takes
+an owned launch snapshot before reading the receipt and requires the receipt,
+snapshot, and current revision to agree atomically. Legacy receipts without
+this evidence preserve claims; a reader never invents a revision from current
+state. This applies whether receipt publication precedes or follows final
+binding, including the skill hook's bind-before-receipt path.
+
 **Lock order.** The workspace database first, the ownership record second. Code
 that holds an ownership transaction never opens or waits for a workspace
 database. A crash between two steps leaves an extra claim on the same launch.
@@ -323,6 +339,10 @@ Stopping means asking the agent's guard, which uses the stages of a normal quit:
 hang up, terminate, kill, with the same waits. Brain then needs **Stopped** before
 it clears the claim. If the guard ends and that is not proven, the claim stays.
 
+Immediately before guard stop I/O, after the final slow probe, every caller
+rechecks the original record and the current launch against the owner snapshot.
+A lost record or changed launch authorizes no stop request.
+
 All probes and waits run on workers, never on the UI thread or inside a
 transaction. Restored tabs show **Starting…** while recovery runs.
 
@@ -390,8 +410,10 @@ or if only some of its child processes remain.
 
 - The conversation stays protected. Other conversations are not affected.
 - When child processes remain, or a process that may be the agent has its ID,
-  `brain server release` lists them. Brain does not stop them. Once they have
-  ended, the release succeeds.
+  `brain server release` lists observations only while group evidence remains
+  unchanged across the listing. Their ownership remains unverified: Brain does
+  not stop them or suggest terminating them. Changed evidence suppresses the
+  list. Fresh stopped evidence on a later retry permits release.
 - When no process ID was recorded, **restarting the computer is the only
   supported recovery.** There is no force option.
 - A [lost record](#a-lost-record) stops every new launch on the computer until a
@@ -541,8 +563,8 @@ brain server release [<frontend> <session-id>] [--yes]
 | Its TUI is live or not proven gone | Refuse, name the workspace and tab | 1 |
 | Agent proven stopped | Clear it | 0 |
 | Agent running, its guard lives | Ask to stop it. `--yes` skips the question. Stop, prove, clear. | 0, or 1 if it would not stop |
-| Child processes remain, leader gone | Refuse, list their process IDs and command names | 1 |
-| A process has the agent's ID, and nothing proves that it is the agent | Refuse, name it, and say that ending it or restarting the computer clears the conversation | 1 |
+| Child processes remain, leader gone | Refuse; list observed process IDs and names only when group evidence is stable, marking ownership unverified | 1 |
+| A process has the agent's ID, and nothing proves that it is the agent | Refuse; show stable observations as unverified, suggest retry after fresh stopped proof or a computer restart, and give no termination instruction | 1 |
 | No process ID was recorded | Refuse, and say that restarting the computer clears it | 1 |
 | The record is lost or damaged | Refuse with its message | 1 |
 

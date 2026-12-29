@@ -236,13 +236,28 @@ fn a_finished_rotation_frees_only_the_previous_conversation() {
     record
         .claim(&launch(&mine, "one"), Some(&old), Expected::Free)
         .unwrap();
+    let snapshot = record.launch("one").unwrap().unwrap().launch;
+    let mut bound = super::model::BindingReceipt {
+        tui_id: mine.tui_id,
+        launch_nonce: "one".to_owned(),
+        conversation: new.clone(),
+        revision: snapshot.revision,
+    };
     assert!(
-        !record.settle_rotation("one", &new).unwrap(),
+        !record
+            .settle_rotation(mine.tui_id, &snapshot, &bound)
+            .unwrap(),
         "new is not claimed yet"
     );
     record.add_claim(&new, "one").unwrap();
     record.add_claim(&nested, "one").unwrap();
-    assert!(record.settle_rotation("one", &new).unwrap());
+    let snapshot = record.launch("one").unwrap().unwrap().launch;
+    bound.revision = snapshot.revision;
+    assert!(
+        record
+            .settle_rotation(mine.tui_id, &snapshot, &bound)
+            .unwrap()
+    );
     assert!(record.owner_of(&old).unwrap().is_none());
     assert_eq!(
         record

@@ -3,7 +3,7 @@
 
 use super::decision::TuiLife;
 use super::handle::Ownership;
-use super::model::{LaunchState, NativeConversation, Owner};
+use super::model::{BindingReceipt, LaunchState, NativeConversation, Owner};
 use super::recovery::{Reach, Settled, sweep};
 use super::schema::{Record, RecordError};
 
@@ -52,11 +52,20 @@ impl Ownership {
         })
     }
 
-    /// Every 30 seconds and after a server reconnect. `bound` holds the
-    /// conversation each own launch last reported.
-    pub fn maintain(&self, bound: &[(String, NativeConversation)]) -> Result<(), RecordError> {
-        for (nonce, conversation) in bound {
-            self.with_record(|record| record.settle_rotation(nonce, conversation))?;
+    /// Every 30 seconds and after a server reconnect. Read each own launch's
+    /// receipt after taking its snapshot, with no transaction or mutex held.
+    /// Missing, unreadable, or unversioned receipts must return `None`.
+    pub fn maintain(
+        &self,
+        mut read_bound: impl FnMut(&str) -> Option<BindingReceipt>,
+    ) -> Result<(), RecordError> {
+        let owners = self.with_record(|record| record.contents())?.owners;
+        let tui = self.tui_id();
+        for owner in owners.iter().filter(|owner| owner.launch.tui_id == tui) {
+            let launch = &owner.launch;
+            if let Some(bound) = read_bound(&launch.launch_nonce) {
+                self.with_record(|record| record.settle_rotation(tui, launch, &bound))?;
+            }
         }
         self.recover(Reach::ClearStopped, Scope::Machine)?;
         Ok(())
@@ -97,9 +106,7 @@ impl Ownership {
             });
         }
         self.record_file().require_current()?;
-        let settled = judge.settle(&owner, Reach::StopIdentified, &mut |nonce, revision| {
-            self.with_record(|record| record.clear(nonce, revision))
-        })?;
+        let settled = judge.settle(&owner, Reach::StopIdentified, &mut self.clone())?;
         Ok(match settled {
             Settled::Cleared => RefusalVerdict::LeftBehind,
             Settled::Changed => match self.with_record(|record| record.owner_of(conversation))? {

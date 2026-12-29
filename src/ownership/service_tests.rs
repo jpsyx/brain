@@ -1,5 +1,5 @@
 use super::handle::Ownership;
-use super::model::{NativeConversation, SessionRole};
+use super::model::{BindingReceipt, NativeConversation, SessionRole};
 use super::recovery::{Reach, Settled};
 use super::schema::Record;
 use super::service::{Held, RefusalVerdict, Scope};
@@ -99,8 +99,13 @@ fn maintenance_finishes_an_interrupted_rotation() {
     // The hook claimed the new conversation, then its process ended.
     let mut record = Record::open(home.path(), BOOT).unwrap();
     record.add_claim(&conversation("b"), "tab").unwrap();
-    mine.maintain(&[("tab".to_owned(), conversation("b"))])
-        .unwrap();
+    let bound = BindingReceipt {
+        tui_id: mine.tui_id(),
+        launch_nonce: "tab".to_owned(),
+        conversation: conversation("b"),
+        revision: record.launch("tab").unwrap().unwrap().launch.revision,
+    };
+    mine.maintain(|_| Some(bound.clone())).unwrap();
     assert!(record.owner_of(&conversation("a")).unwrap().is_none());
     let owner = record.owner_of(&conversation("b")).unwrap().unwrap();
     assert_eq!(owner.launch.native_id.as_deref(), Some("b"));

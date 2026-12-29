@@ -3,7 +3,9 @@
 
 use serde::Serialize;
 
-use super::decision::{AgentLife, ReleaseDecision, TuiLife, Unproven, release_decision};
+use super::decision::{
+    AgentLife, ReleaseDecision, TuiLife, Unproven, agent_life, release_decision,
+};
 use super::handle::Home;
 use super::model::{NativeConversation, Owner};
 use super::recovery::{Judge, Reach, Settled, sweep};
@@ -161,13 +163,10 @@ impl Released {
                 format!("This conversation is open in {workspace}, tab {title}. Close it there.")
             }
             Self::StillRunning => "The agent did not stop. Try again.".to_owned(),
-            Self::ChildrenRemain(processes) => format!(
-                "Some of its processes may still be running: {}. End them, then run this again.",
-                list(processes)
-            ),
-            Self::Unidentified(processes) => format!(
-                "Brain cannot tell whether {} belongs to this agent, so it did not stop it. If it \
-                 does, end it and run this again. Restarting this computer clears it too.",
+            Self::ChildrenRemain(processes) | Self::Unidentified(processes) => format!(
+                "Processes observed in the recorded group, with unverified ownership: {}. \
+                 Brain did not stop them. Try again once the agent's processes have ended, \
+                 or restart this computer.",
                 list(processes)
             ),
             Self::NeedsRestart => "Brain cannot tell whether this agent stopped, because its TUI \
@@ -262,9 +261,7 @@ impl Home {
         if record.file.identity != file.identity {
             return Err(RecordError::Lost);
         }
-        let settled = judge.settle(&owner, reach, &mut |nonce, revision| {
-            record.clear(nonce, revision)
-        })?;
+        let settled = judge.settle(&owner, reach, &mut record)?;
         Ok(match settled {
             Settled::Cleared => {
                 record.remove_idle_tui(owner.tui.tui_id)?;
@@ -313,11 +310,30 @@ fn protected(why: Unproven, judge: &Judge<'_>, owner: &Owner) -> Released {
     let Some(agent) = &owner.launch.agent else {
         return Released::NeedsRestart;
     };
-    let members = || judge.probe.members(agent.pid).unwrap_or_default();
     match why {
-        Unproven::NoProcessRecorded => Released::NeedsRestart,
-        Unproven::ChildrenRemain => Released::ChildrenRemain(members()),
-        Unproven::Unidentified => Released::Unidentified(members()),
-        Unproven::Unreadable => Released::Unreadable,
+        Unproven::NoProcessRecorded => return Released::NeedsRestart,
+        Unproven::Unreadable => return Released::Unreadable,
+        Unproven::ChildrenRemain | Unproven::Unidentified => {}
+    }
+    let evidence = || {
+        let guarded = judge.guards.is_held(&owner.launch.launch_nonce);
+        let group = judge.probe.group(agent.pid);
+        let life = agent_life(owner.launch.state, Some(agent), guarded, &group);
+        (group, life)
+    };
+    let before = evidence();
+    if before.1 != AgentLife::Unproven(why) {
+        return Released::Unreadable;
+    }
+    let Some(members) = judge.probe.members(agent.pid) else {
+        return Released::Unreadable;
+    };
+    if evidence() != before {
+        return Released::Unreadable;
+    }
+    match why {
+        Unproven::ChildrenRemain => Released::ChildrenRemain(members),
+        Unproven::Unidentified => Released::Unidentified(members),
+        Unproven::NoProcessRecorded | Unproven::Unreadable => Released::Unreadable,
     }
 }

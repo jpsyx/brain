@@ -7,6 +7,7 @@ use super::decision::{
     AgentLife, GroupEvidence, Observed, TuiLife, Unproven, agent_life, tui_life,
 };
 use super::guard::Guards;
+use super::handle::Ownership;
 use super::model::{LaunchState, Owner, TuiRow};
 use super::process::ProcessProbe;
 use super::schema::{Record, RecordError};
@@ -33,6 +34,33 @@ pub enum Settled {
     Protected(Unproven),
     /// The record moved on since it was read.
     Changed,
+}
+
+/// Short record operations. Implementations release their locks before returning
+/// so settlement can probe and wait between calls.
+pub trait SettlementStore {
+    fn current(&mut self, owner: &Owner) -> Result<bool, RecordError>;
+    fn clear(&mut self, owner: &Owner) -> Result<bool, RecordError>;
+}
+
+impl SettlementStore for Record {
+    fn current(&mut self, owner: &Owner) -> Result<bool, RecordError> {
+        Ok(self.launch(&owner.launch.launch_nonce)?.as_ref() == Some(owner))
+    }
+
+    fn clear(&mut self, owner: &Owner) -> Result<bool, RecordError> {
+        self.clear(&owner.launch.launch_nonce, owner.launch.revision)
+    }
+}
+
+impl SettlementStore for Ownership {
+    fn current(&mut self, owner: &Owner) -> Result<bool, RecordError> {
+        self.with_record(|record| record.current(owner))
+    }
+
+    fn clear(&mut self, owner: &Owner) -> Result<bool, RecordError> {
+        self.with_record(|record| SettlementStore::clear(record, owner))
+    }
 }
 
 /// Judges launches with real evidence. Never call it on the UI thread or while
@@ -74,13 +102,13 @@ impl Judge<'_> {
         agent_life(launch.state, Some(agent), guarded, &group)
     }
 
-    /// Clear `owner` once its agent is proven stopped. `clear` is called only
-    /// for the short write, so no lock is held while this waits.
+    /// Clear `owner` once its agent is proven stopped. Record operations are
+    /// separate from probes and waits, including the final check before stop I/O.
     pub fn settle(
         &self,
         owner: &Owner,
         reach: Reach,
-        clear: &mut dyn FnMut(&str, i64) -> Result<bool, RecordError>,
+        store: &mut impl SettlementStore,
     ) -> Result<Settled, RecordError> {
         if self.tui(&owner.tui) != TuiLife::Gone {
             return Ok(Settled::InUse);
@@ -90,11 +118,14 @@ impl Judge<'_> {
             if reach == Reach::ClearStopped {
                 return Ok(Settled::StillRunning);
             }
+            if !store.current(owner)? {
+                return Ok(Settled::Changed);
+            }
             life = self.stop(owner);
         }
         match life {
             AgentLife::Stopped => {
-                if !clear(&owner.launch.launch_nonce, owner.launch.revision)? {
+                if !store.clear(owner)? {
                     return Ok(Settled::Changed);
                 }
                 self.guards.remove(&owner.launch.launch_nonce);
@@ -140,9 +171,7 @@ pub fn sweep(
     let mut results = Vec::new();
     for owner in contents.owners.into_iter().filter(include) {
         record.file.require_current()?;
-        let settled = judge.settle(&owner, reach, &mut |nonce, revision| {
-            record.clear(nonce, revision)
-        })?;
+        let settled = judge.settle(&owner, reach, record)?;
         results.push((owner, settled));
     }
     for tui in &contents.tuis {

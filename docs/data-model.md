@@ -3416,6 +3416,13 @@ and status readers:
 - **`NativeConversation`**: `{ frontend: AgentKind, native_id: String }`.
   `ownership::decision::claimable` filters out blank strings and
   `pending-receiver-` placeholders before a conversation can be claimed.
+- **`BindingReceipt`**: `{ tui_id, launch_nonce, conversation: NativeConversation,
+  revision }`, the hook's workspace-binding evidence. The revision is captured
+  in the claim/binding-intent transaction before workspace or receipt writes,
+  never filled in by a reader. `Ownership::maintain` takes an owned launch
+  snapshot before asking for this receipt. Settlement requires identical TUI,
+  nonce, frontend, and receipt/snapshot/current revisions; missing or old-format
+  receipt evidence preserves every claim.
 - **`SessionRole`**: launch purpose stored as fixed lowercase text: `main`,
   `additional`, `skill`, `email`, or `sms`.
 - **`LaunchState`**: launch lifecycle stage stored as fixed lowercase text:
@@ -3486,7 +3493,11 @@ conversation across all workspaces on this computer (schema `PRAGMA user_version
     `sms`), `frontend`, `native_id`, `state` (`claimed`, `spawning`, `running`,
     `stopping`, `reserved`), `agent_pid` (`NULL` or `> 1`), `agent_started`,
     `revision`, `created_at`, `updated_at`. Advancing to `reserved` clears
-    `agent_pid` and `agent_started`.
+    `agent_pid` and `agent_started`. Every successful additional claim attempt,
+    including an already-held ID, advances `revision` in the same transaction
+    so reacquiring an earlier conversation invalidates old binding receipts.
+    A completed rotation advances it again; concurrent lifecycle or title
+    changes can conservatively defer cleanup until fresh binding evidence.
   - `claims`: `frontend`, `native_id`, `launch_nonce` (FK to `launches`),
     `claimed_at`, with `PRIMARY KEY (frontend, native_id)` and index
     `claims_by_launch (launch_nonce)`.
