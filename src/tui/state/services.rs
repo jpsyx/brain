@@ -12,6 +12,7 @@ use crate::tui::shell::ShellRunner;
 use crate::workspace::{CommandContext, ReceiverAction};
 
 mod manual_sessions;
+mod ownership;
 mod receiver_delivery;
 mod receiver_recovery;
 mod receiver_start_notice;
@@ -19,6 +20,7 @@ mod removal;
 mod sync_engine;
 
 pub(crate) struct AppServicesInit {
+    pub(crate) ownership: Option<crate::ownership::handle::Ownership>,
     pub(crate) agenda_runner: Box<dyn ShellRunner>,
     pub(crate) open_runner: Box<dyn ShellRunner>,
     pub(crate) db: Db,
@@ -27,6 +29,7 @@ pub(crate) struct AppServicesInit {
 }
 
 pub(crate) struct AppServices {
+    ownership: crate::tui::app_ownership::OwnershipWork,
     removal: crate::tui::task_mutation::Coordinator,
     agenda_runner: Box<dyn ShellRunner>,
     open_runner: Box<dyn ShellRunner>,
@@ -48,6 +51,7 @@ impl AppServices {
         let receiver_delivery_execution = receiver_delivery::new_execution();
         let receiver_start_execution = receiver_delivery::new_execution();
         Self {
+            ownership: crate::tui::app_ownership::OwnershipWork::start(init.ownership),
             removal: crate::tui::task_mutation::Coordinator::default(),
             agenda_runner: init.agenda_runner,
             open_runner: init.open_runner,
@@ -340,23 +344,6 @@ impl AppServices {
         self.db.finish_receiver_answer_cleanup(cleanup)
     }
 
-    pub(crate) fn record_receiver_launch_retry(
-        &self,
-        job_id: crate::state::ReceiverJobId,
-        owner: &str,
-        observed_at_unix_ms: u64,
-        retry_at_unix_ms: u64,
-        failure: crate::state::ReceiverLaunchFailure,
-    ) -> Result<Option<crate::state::ReceiverLaunchRetryOutcome>> {
-        self.db.record_receiver_launch_retry(
-            job_id,
-            owner,
-            observed_at_unix_ms,
-            retry_at_unix_ms,
-            failure,
-        )
-    }
-
     #[must_use]
     pub(crate) fn monotonic_now(&self) -> std::time::Instant {
         self.receiver_sync_runtime.monotonic_now()
@@ -567,6 +554,7 @@ mod tests {
         let opener = RecordingRunner::default();
         let now = Instant::now();
         let services = AppServices::new(AppServicesInit {
+            ownership: None,
             agenda_runner: Box::new(agenda.clone()),
             open_runner: Box::new(opener.clone()),
             db: crate::state::Db::open_in_memory().expect("state db"),

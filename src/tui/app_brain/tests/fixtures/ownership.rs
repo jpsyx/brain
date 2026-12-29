@@ -22,6 +22,10 @@ pub(in crate::tui::app_brain::tests) fn attach_ownership(
         .unwrap();
     let ownership =
         crate::ownership::test_support::ownership(&home, "family", true, std::process::id());
+    app.services.set_ownership_work_for_test(
+        crate::tui::app_ownership::OwnershipWork::recovered_for_test(Some(ownership.clone())),
+    );
+    app.services.set_db_ownership_for_test(ownership.clone());
     app.context = app.context.with_ownership_for_test(ownership.clone());
     ownership
 }

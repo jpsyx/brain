@@ -9,6 +9,9 @@ impl App {
     pub(in crate::tui::app_brain::receiver) fn drain_preparing_receiver_for_test(&mut self) {
         let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
         while std::time::Instant::now() < deadline {
+            if !self.receiver_may_start() {
+                return;
+            }
             let run = self.receiver.take_durable_run();
             match run {
                 DurableReceiverRun::Probing(probe) => {
@@ -56,6 +59,11 @@ impl App {
         mut prep: crate::tui::receiver::PreparingReceiverRun,
         receiver_enabled: bool,
     ) {
+        if receiver_enabled && !self.receiver_may_start() {
+            self.receiver
+                .store_durable_run(DurableReceiverRun::Preparing(prep));
+            return;
+        }
         let handle = prep.handle;
         let gate = prep.authority.check(
             std::time::Instant::now(),

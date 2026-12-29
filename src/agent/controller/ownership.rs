@@ -101,6 +101,17 @@ pub(super) fn keep_running(
 }
 
 impl AgentController {
+    /// Snapshot the identity and private receipt location without reading it.
+    pub(crate) fn watched_launch(&self) -> Option<super::watch::WatchedLaunch> {
+        let bundle = self.active_bundle.as_ref()?;
+        Some(super::watch::WatchedLaunch {
+            tui_id: self.ownership.as_ref()?.tui_id(),
+            nonce: bundle.launch_nonce().to_owned(),
+            frontend: self.frontend.kind(),
+            lifecycle_dir: bundle.lifecycle_dir().to_path_buf(),
+        })
+    }
+
     /// Whether this controller still holds an unstopped post-spawn failed-shutdown
     /// bundle that blocks duplicate launches and DB release until `shutdown()` succeeds.
     #[must_use]

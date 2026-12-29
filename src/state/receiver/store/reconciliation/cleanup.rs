@@ -95,7 +95,7 @@ impl Db {
                 diag::log_rejected("recovery-cleanup", "guard");
                 return Ok(false);
             };
-            return Ok(pid > 0 && !(self.pid_alive)(pid));
+            return Ok(pid > 0 && self.lock_is_free(pid, None, instance));
         }
         let rotated_pids = rotated_stale::locked_pids(
             &self.conn,
@@ -106,9 +106,9 @@ impl Db {
             session_id,
         )?;
         if !rotated_pids.is_empty() {
-            let all_dead = rotated_pids
-                .into_iter()
-                .all(|pid| i32::try_from(pid).is_ok_and(|p| p > 0 && !(self.pid_alive)(p)));
+            let all_dead = rotated_pids.into_iter().all(|pid| {
+                i32::try_from(pid).is_ok_and(|p| p > 0 && self.lock_is_free(p, None, instance))
+            });
             if !all_dead {
                 diag::log_rejected("recovery-cleanup", "guard");
             }
@@ -127,7 +127,7 @@ impl Db {
             diag::log_rejected("recovery-cleanup", "guard");
             return Ok(false);
         };
-        Ok(pid > 0 && !(self.pid_alive)(pid))
+        Ok(pid > 0 && self.lock_is_free(pid, None, instance))
     }
 
     /// Acknowledge exact local cleanup for a due or terminal persisted recovery.

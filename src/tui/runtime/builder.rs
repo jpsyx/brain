@@ -298,7 +298,7 @@ impl RuntimeBuilder {
             crate::env::resolve_one(&command_context, crate::main_view::STARTUP_VIEW_ENV_VAR);
         let startup_destination =
             crate::main_view::startup_destination(configured.as_deref(), !all_tasks.is_empty());
-        let db = Db::open(&command_context.workspace)?;
+        let db = Db::open(&command_context.workspace)?.with_ownership(Some(ownership.clone()));
         let config = load_startup_config(&command_context.workspace)?;
         match crate::agent::SessionStore::reap_dead_locks(&db) {
             Ok(()) => crate::logging::log("session dead locks reaped"),

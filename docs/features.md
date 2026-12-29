@@ -3390,6 +3390,19 @@ Fresh Codex and receiver runs require usable claim storage even before their nat
 conversation ID is known. If a prepared launch loses its exact claim before spawn,
 Brain revokes its grant and starts no agent.
 
+At startup Brain settles proven leftovers from an ended TUI in this workspace
+before starting agents. Saved or newly requested manual and skill tabs show
+**Starting…** while their preparation runs alongside recovery. Ordinary and
+recovery receiver jobs wait too. Brain also clears claims proven stopped in
+other workspaces, without stopping those workspaces' running agents.
+Every 30 seconds, and after a server reconnect, a worker checks receipts and
+clears proven-stopped claims. If the ownership record is lost or damaged, the
+open TUI reports the problem once and starts no new work; queued messages wait
+and pending receiver preparations retain their cleanup resources. Existing
+agents and answer delivery continue. Restoring the exact original record lets
+checks recover; Brain never replaces a lost record during the same boot.
+
+
 Closing Main reserves its conversation until this TUI quits. Reopening resumes
 that exact conversation when its frontend evidence exists; starting fresh gives
 back the previous claim. A failed reopen gives back its failed machine claim

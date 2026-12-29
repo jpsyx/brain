@@ -14,6 +14,10 @@ impl App {
         mut probe: crate::tui::receiver::ProbingReceiverRun,
         receiver_enabled: bool,
     ) {
+        if receiver_enabled && !self.receiver_may_start() {
+            self.receiver.store_durable_run(DurableReceiverRun::Probing(probe));
+            return;
+        }
         let handle = probe.handle;
         let gate = probe.authority.check(
             std::time::Instant::now(),

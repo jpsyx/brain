@@ -7548,6 +7548,15 @@ help-me-pick: implement L3 (hours=2 cause=known material=familiar stakes=high ve
 - Modify: `src/state/{mod,database}.rs`, `src/state/receiver/store/reconciliation/cleanup.rs`, `src/agent/{mod.rs,controller/{mod,ownership}.rs}`, `src/tui/mod.rs`, `src/tui/runtime/{builder,tick}.rs`, `src/tui/state/{brain,services}.rs`, `src/tui/state/brain/sessions.rs`, `src/tui/app_state/construct.rs`, `src/tui/app_manual_session/pending.rs`, `src/tui/app_brain/receiver/dispatch.rs`, `docs/architecture.md`, `docs/data-model.md`, `docs/features.md`
 - Test: `src/state/tests_sections/session_store.rs`, `src/state/receiver/tests/reconciliation/cleanup.rs`, `src/tui/receiver/failure_tests.rs`, `src/tui/app_brain/tests/{fixtures,manual_session/ownership}.rs`, `tests/tui_state_aggregates_architecture/support/constants.rs`
 
+**Implementation adjustment (December 29).** Task 10 completes the existing
+M3 ownership behavior at patch 0.125.8; the migration threshold stays 0.125.0.
+The actual receipt reader carries Task 8's schema-1 TUI, nonce, frontend, native
+ID and captured positive revision into the Task 5 callback. Post-recovery lock
+reaping also runs on a worker, and pending ordinary/recovery preparations retain
+custody while record health blocks starts. A transient busy result cannot clear
+known record damage. `AppServices` keeps receiver retry forwarding in its
+existing `receiver_recovery` module to preserve the module-size boundary.
+
 **Provides:** `Db::with_ownership`, `Db::lock_is_free`, `WatchedLaunch`, `AgentController::watched_launch()`, `BrainPanelState::watched_launches()`, `OwnershipWork`, `App::receiver_may_start()`.
 
 A TUI prepares its saved tabs in parallel with recovery, as today, but starts no agent until recovery has ended. The tabs show **Starting…** in the meantime.
@@ -8352,7 +8361,7 @@ impl AgentController {
 
 - [ ] **Step 9: Document.** Architecture: the start order, the two recovery passes, the 30 second maintenance and what runs on which thread. Data model: `locked_pid` alone no longer means free. Features: tabs wait as **Starting…** while Brain settles what an ended TUI left behind, and what an open TUI does and says once the record is lost.
 
-- [ ] **Step 10: Commit** with gate G. Version 0.125.1. Subject: `feat(tui): settle what an ended TUI left before starting agents (v0.125.1)`.
+- [ ] **Step 10: Commit** with gate G. Version 0.125.8. Subject: `feat(tui): settle what an ended TUI left before starting agents (v0.125.8)`.
 
 ### Task 11: A refused switch stops the agent and keeps the tab
 

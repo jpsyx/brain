@@ -31,6 +31,7 @@ mod app_actions;
 mod app_brain;
 mod app_brain_tab;
 mod app_manual_session;
+pub(crate) mod app_ownership;
 mod app_skill_session;
 mod app_state;
 mod app_sync;

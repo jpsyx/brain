@@ -7,6 +7,7 @@ pub(crate) mod ownership;
 pub(crate) mod pending;
 pub(crate) mod preparation;
 pub(crate) mod readiness;
+pub(crate) mod watch;
 
 pub use exit::ChildExitObservation;
 

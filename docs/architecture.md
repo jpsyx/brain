@@ -2522,6 +2522,36 @@ the terminal, opens the state DB, builds the brain-search picker
 (`build_search`), and assembles
 one internal `AppInit` request. `App::new(AppInit)` initializes the
 lifetime-free shell model from that owned request.
+
+`AppServices` starts `app_ownership::OwnershipWork` with the same `Ownership`
+handle as the controllers and the workspace DB. A worker first recovers this
+workspace with `StopIdentified`, asking only the proven leftover agent's guard
+to stop it. A second pass uses `ClearStopped` across the machine and never stops
+another workspace's agent. Saved and newly requested manual/skill tabs prepare
+in parallel and remain **Starting…** until recovery and its follow-on workspace
+lock-reaping worker finish. Receiver dispatch waits before claiming ordinary or
+recovery work; already pending receiver probes/preparations keep their exact
+state and cleanup custody while the record is unusable.
+
+The first maintenance runs after recovery, then every 30 seconds; a recovered
+server heartbeat requests the next check immediately. The UI only snapshots
+launch identity/path metadata and polls bounded channels. The maintenance worker
+calls `Ownership::maintain` with a receipt-reader callback, so the service captures
+its owned launch snapshot before the private receipt is read. `WatchedLaunch`
+requires schema 1, the exact TUI/nonce/frontend/session identity and the hook's
+positive captured revision. It never substitutes today's record revision.
+Only a matching current revision can settle interrupted binding; the pass then
+clears proven-stopped machine-wide claims. Process probes, guard stop waits,
+receipt reads and post-recovery lock reaping stay off the event loop.
+
+A lost file is detected by the fast identity check before receiver starts; a
+damaged record is detected by checked claims or maintenance. Maintenance reports
+the lost/damaged diagnostic once and gates new work. A later busy check retains
+known damage until a successful check proves the record usable. Existing agents and answer
+delivery continue. No record is recreated for that boot. `state::protection`
+keeps a dead-PID session lock or receiver cleanup registration while another
+TUI's conversation/instance remains protected, including unreadable records.
+
 Before opening the state DB, `TerminalSession::acquire` opens `/dev/tty`, builds
 the ratatui terminal, and records raw mode, alternate screen, mouse capture,
 mouse-motion adjustment, optional keyboard enhancement, and cursor-restoration
@@ -2576,7 +2606,8 @@ launch, startup workers, and the lifecycle-completeness check all run inside tha
 boundary. Any fallible return therefore unwinds its newer resources and
 unregisters the server lease.
 
-One runtime tick coordinates the established order: settle manual-session exits
+One runtime tick first polls ownership recovery and maintenance, then coordinates
+the established order: settle manual-session exits
 and drain retained/deferred retirement cleanups (retire Main into reservation,
 close an established Additional session, or close a failed startup into
 `FailedSessionRegistry`) and refresh tasks if needed, drain heartbeat/server-health events, tick skill
@@ -3912,7 +3943,7 @@ opens, claiming, revision-guarded binding/rollback, and content-free refusal.
 The pending workspace transition contains the original versioned binding proof
 and a unique attempt ID, including same-conversation retries. Publication and
 compensation recheck the original grant and exact pending attempt under workspace
-authority; recovery preserves the original proof for later Task 10 maintenance.
+authority; recovery preserves the original proof for ownership maintenance.
 A separate private refusal-file lock serializes publication and removal of only
 the notice predating that Start; no database lock is acquired while holding it.
 Stop reconciles that proof under exact grant/workspace authority before ownership protection, keeping
@@ -3948,3 +3979,5 @@ pi and delegated receiver bridges accept the same grant version.
 - **Change log (2026-12-29, 0.125.7)** Migration 23 checks for conflicting
   SQLite readers and writers on the recovery connection before requesting
   any stops. It rechecks the original record after releasing the lock.
+
+- **Change log (2026-12-29, 0.125.8):** Connected workspace recovery, the machine clear pass, versioned receipt maintenance, worker lock reaping, health notices and start gates. Kept pending receiver preparation custody during record loss.

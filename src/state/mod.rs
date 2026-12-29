@@ -119,6 +119,7 @@ impl PanelSide {
 }
 
 pub struct Db {
+    ownership: Option<crate::ownership::handle::Ownership>,
     conn: Connection,
     workspace_id: String,
     clock: Clock,
@@ -175,3 +176,5 @@ pub use receiver::{
 };
 #[cfg(test)]
 mod tests;
+
+mod protection;

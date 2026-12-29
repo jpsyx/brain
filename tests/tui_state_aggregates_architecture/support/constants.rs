@@ -168,6 +168,7 @@ pub(crate) const BRAIN_FIELDS: &[&str] = &[
 ];
 
 pub(crate) const SERVICE_FIELDS: &[&str] = &[
+    "ownership",
     "removal",
     "agenda_runner",
     "open_runner",

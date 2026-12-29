@@ -12,6 +12,11 @@ impl App {
         mut prep: crate::tui::receiver::PreparingRecoveryRun,
         receiver_enabled: bool,
     ) {
+        if receiver_enabled && !self.receiver_may_start() {
+            self.receiver
+                .store_durable_run(DurableReceiverRun::RecoveryPreparing(prep));
+            return;
+        }
         let handle = prep.handle;
         let gate = prep.authority.check(
             std::time::Instant::now(),
@@ -83,5 +88,4 @@ impl App {
             self.continue_spawned_receiver_recovery(spawned);
         }
     }
-
 }

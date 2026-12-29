@@ -208,6 +208,7 @@ fn inbound(workspace: &WorkspaceContext, actor: &crate::actor::ActorContext) -> 
 
 fn services(db: Db) -> AppServices {
     AppServices::new(AppServicesInit {
+        ownership: None,
         agenda_runner: Box::new(NoopRunner),
         open_runner: Box::new(NoopRunner),
         db,

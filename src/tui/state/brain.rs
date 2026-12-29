@@ -1378,3 +1378,17 @@ impl BrainPanelState {
 
 #[cfg(test)]
 mod tests;
+
+impl BrainPanelState {
+    /// Every tab whose agent runs, with its launch.
+    pub(crate) fn watched_launches(&self) -> Vec<(BrainTab, crate::agent::WatchedLaunch)> {
+        let main = self.main.iter().map(|main| (BrainTab::Main, main));
+        let others = self
+            .session_tabs
+            .controllers()
+            .map(|(id, controller)| (BrainTab::Session(id), controller));
+        main.chain(others)
+            .filter_map(|(tab, controller)| Some((tab, controller.watched_launch()?)))
+            .collect()
+    }
+}

@@ -219,3 +219,33 @@ fn skills_synced_version_is_absent_then_round_trips() {
     db.set_skills_synced_version("0.19.0").unwrap();
     assert_eq!(db.skills_synced_version().as_deref(), Some("0.19.0"));
 }
+
+#[test]
+fn a_dead_lock_stays_while_the_ownership_record_protects_it() {
+    use crate::ownership::{model::SessionRole, test_support as owned};
+
+    let home = tempfile::tempdir().unwrap();
+    let dead = owned::ended(home.path(), "brain");
+    let mine = owned::ownership(home.path(), "brain", true, std::process::id());
+    let mut identity = owned::identity("nonce-1", "held", SessionRole::Additional);
+    identity.frontend = crate::agent::AgentKind::Claude;
+    identity.instance_id = Some("tab-of-the-dead".to_owned());
+    // Killed before the process ID was recorded: nothing proves it stopped.
+    let mut lease = dead.claim(identity).unwrap();
+    lease.mark_spawning().unwrap();
+    let db = Db::open_in_memory()
+        .unwrap()
+        .with_pid_alive(|_| false)
+        .with_ownership(Some(mine));
+    seed(&db, "held", "i1", Some(1), 100);
+    seed(&db, "same-tab", "tab-of-the-dead", Some(1), 200);
+    seed(&db, "free", "i3", Some(1), 300);
+    db.reap_dead_locks().unwrap();
+    assert_eq!(db.sessions_by_recency(&scope()), vec!["free"]);
+    lease.confirm_exit().unwrap();
+    db.reap_dead_locks().unwrap();
+    assert_eq!(
+        db.sessions_by_recency(&scope()),
+        vec!["free", "same-tab", "held"]
+    );
+}

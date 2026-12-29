@@ -66,6 +66,7 @@ impl Db {
             workspace_id: workspace_id.to_owned(),
             clock: system_clock,
             pid_alive: system_pid_alive,
+            ownership: None,
         };
         db.migrate(workspace_id, local_actor_id)?;
         Ok(db)
@@ -93,6 +94,7 @@ impl Db {
                     workspace_id: workspace_id.to_owned(),
                     clock: system_clock,
                     pid_alive: system_pid_alive,
+                    ownership: None,
                 });
             }
         }
@@ -110,6 +112,7 @@ impl Db {
             workspace_id: "8ccd7c41-1b6e-4a3c-b91e-1b0117b77a2b".to_owned(),
             clock: || 1_000_000,
             pid_alive: |_| true,
+            ownership: None,
         };
         db.migrate("8ccd7c41-1b6e-4a3c-b91e-1b0117b77a2b", "test-user")?;
         Ok(db)
@@ -307,7 +310,13 @@ impl Db {
         };
         let dead = locked
             .into_iter()
-            .filter(|(_, _, _, _, _, _, pid)| !(self.pid_alive)(i32::try_from(*pid).unwrap_or(0)))
+            .filter(|(kind, session, instance, _, _, _, pid)| {
+                self.lock_is_free(
+                    i32::try_from(*pid).unwrap_or(0),
+                    Some((kind, session)),
+                    instance,
+                )
+            })
             .collect::<Vec<_>>();
         if dead.is_empty() {
             return Ok(());

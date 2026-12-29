@@ -5,6 +5,23 @@ use anyhow::Result;
 use super::AppServices;
 
 impl AppServices {
+    pub(crate) fn record_receiver_launch_retry(
+        &self,
+        job_id: crate::state::ReceiverJobId,
+        owner: &str,
+        observed_at_unix_ms: u64,
+        retry_at_unix_ms: u64,
+        failure: crate::state::ReceiverLaunchFailure,
+    ) -> Result<Option<crate::state::ReceiverLaunchRetryOutcome>> {
+        self.db.record_receiver_launch_retry(
+            job_id,
+            owner,
+            observed_at_unix_ms,
+            retry_at_unix_ms,
+            failure,
+        )
+    }
+
     pub(crate) fn receiver_run_retains_cleanup_authority(
         &self,
         job_id: crate::state::ReceiverJobId,

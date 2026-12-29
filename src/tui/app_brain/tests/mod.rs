@@ -151,3 +151,5 @@ mod receiver_launch_identity;
 mod receiver_retention;
 mod review_catchup_fixes;
 mod selection_tests;
+
+mod ownership_gates;

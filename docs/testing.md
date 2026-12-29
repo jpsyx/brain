@@ -2526,3 +2526,19 @@ with Start's refusal removal using real file locks and explicit process signals.
 `test_pi_settlement.py` loads the real pi adapter under Node and Bun and invokes
 real Python hooks for successful empty-text turns, checking ownership protection,
 no answers, and duplicate suppression across manual, skill, and receiver roles.
+
+### M3 Task 10 recovery and maintenance
+
+Focused state tests keep dead-PID session locks and receiver cleanup registrations
+while ownership protects them. Worker tests use temporary ownership homes and
+fixture guards to prove workspace-only stops, a machine-wide clear-only pass,
+30-second scheduling, reconnect scheduling and one-time lost/damaged diagnostics.
+Receipt tests cover every frontend, exact versioned identity, private-file checks,
+manual receipt-before-bind recovery and stale skill bind-before-receipt recovery.
+TUI tests hold startup recovery explicitly, exercise manual/skill and receiver
+start gates, and retain pending ordinary/recovery preparations through record loss
+and restoration. The post-recovery lock reap completes on a worker before starts.
+The task gate runs focused state, agent and TUI tests, construction/aggregate/
+dependency/module boundaries and strict all-target Clippy. The existing exact
+attachment command-size baseline exception remains the sole broad-TUI exclusion.
+No live-provider matrix or full-suite gate is part of this task.

@@ -16,6 +16,9 @@ impl App {
     pub(in crate::tui) fn poll_pending_launches(&mut self) {
         self.brain.drain_retired_pending_workers();
         self.drain_retained_failed_controllers();
+        if !self.services.ownership_recovered() {
+            return;
+        }
         if self.brain.has_pending_launches() {
             for settled in self.brain.poll_pending_launches() {
                 if !self

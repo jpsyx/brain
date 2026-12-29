@@ -158,6 +158,7 @@ fn tick_log_companions(workspace_paths: &crate::workspace::WorkspacePaths) -> Up
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) enum RecurringStage {
+    TickOwnership,
     TickManualSessionsAndRefreshTasks,
     DrainServerHealthEvents,
     TickSkillSessions,
@@ -166,8 +167,9 @@ pub(super) enum RecurringStage {
     TickTriageGateAndRefreshTasks,
 }
 
-pub(super) const fn recurring_stages() -> [RecurringStage; 6] {
+pub(super) const fn recurring_stages() -> [RecurringStage; 7] {
     [
+        RecurringStage::TickOwnership,
         RecurringStage::TickManualSessionsAndRefreshTasks,
         RecurringStage::DrainServerHealthEvents,
         RecurringStage::TickSkillSessions,
@@ -185,6 +187,7 @@ pub(super) fn tick(app: &mut App, server_lease: &HeartbeatWorker) {
     app.tick_removal();
     for stage in recurring_stages() {
         match stage {
+            RecurringStage::TickOwnership => app.tick_ownership(),
             RecurringStage::TickManualSessionsAndRefreshTasks => {
                 app.tick_manual_sessions();
             }
@@ -192,6 +195,7 @@ pub(super) fn tick(app: &mut App, server_lease: &HeartbeatWorker) {
                 for event in server_lease.poll() {
                     match event {
                         HeartbeatEvent::Recovered(generation) => {
+                            app.services.ownership_work().run_soon();
                             crate::logging::log(format!(
                                 "shared server recovered at generation {generation}"
                             ));
@@ -279,6 +283,7 @@ mod tests {
         assert_eq!(
             recurring_stages(),
             [
+                RecurringStage::TickOwnership,
                 RecurringStage::TickManualSessionsAndRefreshTasks,
                 RecurringStage::DrainServerHealthEvents,
                 RecurringStage::TickSkillSessions,

@@ -224,3 +224,37 @@ fn assert_cleanup_acknowledgement_rejects_mismatch(mismatch: CleanupRegistration
         .expect("load retained mismatched cleanup resources");
     assert_eq!(retained, (1, Some(42)));
 }
+
+#[test]
+fn a_cleanup_waits_while_the_ownership_record_protects_its_instance() {
+    use crate::ownership::{model::SessionRole, test_support as owned};
+
+    let home = tempfile::tempdir().unwrap();
+    let dead = owned::ended(home.path(), "brain");
+    let mine = owned::ownership(home.path(), "brain", true, std::process::id());
+    let mut identity = owned::identity("nonce-1", "native-session", SessionRole::Email);
+    identity.instance_id = Some("ordinary-instance".to_owned());
+    let mut lease = dead.claim(identity).unwrap();
+    lease.mark_spawning().unwrap();
+    let fixture = accepted_run_in(
+        Db::open_in_memory()
+            .unwrap()
+            .with_pid_alive(|_| false)
+            .with_ownership(Some(mine)),
+        "protected-cleanup",
+    );
+    let effect = fixture
+        .db
+        .reconcile_next_receiver_job(301_400)
+        .unwrap()
+        .unwrap();
+    let stale = || {
+        fixture
+            .db
+            .receiver_cleanup_registration_is_stale(&effect)
+            .unwrap()
+    };
+    assert!(!stale());
+    lease.confirm_exit().unwrap();
+    assert!(stale());
+}

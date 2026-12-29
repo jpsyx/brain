@@ -1164,8 +1164,10 @@ Which session to run is decided by **saved manual mappings and scoped locks** in
 1. At ordinary command bootstrap brain resolves the local actor once. TUI
    startup first acquires the workspace singleton, then refreshes every
    registry-declared lifecycle artifact before opening or migrating the state DB,
-   reaps locks held by dead PIDs, and loads ordered manual-session mappings in
-   the exact frontend/workspace/actor/interactive scope. Main launches first,
+   reaps unprotected locks held by dead PIDs, and loads ordered manual-session mappings in
+   the exact frontend/workspace/actor/interactive scope. Ownership recovery and
+   a follow-on lock-reaping worker must finish before any agent starts. Manual
+   and skill preparation may proceed meanwhile. Main launches first,
    then Additional mappings in position order. A saved mapping can resume only
    its exact native ID. Main without a saved mapping walks
    `sessions_by_recency()` once, excluding IDs mapped to Additional sessions.
@@ -3054,3 +3056,14 @@ normal workspace and receiver completion authorization still controls answer
 publication. A conflicting turn publishes no answer. pi dispatch and delegated
 receiver observations also require grant schema 2. Hook helpers are duplicated
 because installed hooks are standalone files; a parity test keeps them equal.
+
+### Ownership maintenance receipt reader
+
+The TUI's worker reads `binding-receipt.json` only from its active controller
+bundles. It requires a private, single-link regular file of at most 8192 bytes
+and the hook's schema-1 proof: exact `tui_id`, `launch_nonce`, `frontend`,
+nonempty `session_id`, and positive integer `revision`. The revision is the
+claim transaction's value, including for interrupted manual publication before
+binding or skill publication after binding. `Ownership::maintain` snapshots
+before the callback and atomically validates that proof before releasing any
+previous claim. Claude, Codex and pi use this same reader and service path.

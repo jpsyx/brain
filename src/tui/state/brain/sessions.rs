@@ -189,6 +189,10 @@ pub(super) struct SessionTabs {
 }
 
 impl SessionTabs {
+    pub(super) fn controllers(&self) -> impl Iterator<Item = (SessionTabId, &AgentController)> {
+        self.tabs.iter().map(|tab| (tab.id, &tab.controller))
+    }
+
     fn attach_with_id(
         &mut self,
         id: SessionTabId,

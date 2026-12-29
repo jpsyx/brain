@@ -144,7 +144,7 @@ impl App {
         );
         let context = AppContext::new(AppContextInit {
             command: command_context,
-            ownership,
+            ownership: ownership.clone(),
             config,
             agent_kind,
             agent_command,
@@ -161,6 +161,7 @@ impl App {
             no_manual_sessions,
         });
         let services = AppServices::new(AppServicesInit {
+            ownership,
             agenda_runner,
             open_runner,
             db,

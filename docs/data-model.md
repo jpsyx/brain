@@ -2242,7 +2242,9 @@ journal for recovery. There is no second success-stamp file or global done marke
   established Main exit transitions Main into `MainHistoryState::Reserved`,
   retaining its mapping and exact `locked_pid` until TUI quit.
 - `SessionStore::reap_dead_locks` → on startup, free exact scoped rows whose PID is no
-  longer alive (`kill -0`), so a crashed shell doesn't strand its session.
+  longer alive (`kill -0`) and whose native conversation and instance are not
+  protected by another TUI in the ownership record. An unreadable record protects
+  every candidate. The post-recovery pass runs on a worker before new starts.
   Equal opaque IDs in other frontend/workspace/actor/channel scopes remain
   independent.
 
@@ -3605,7 +3607,9 @@ original grant under workspace authority. Recovery copies the original binding;
 readers must never substitute the record's current revision. A legacy receipt
 without this proof is workspace-lineage evidence only, never cleanup authority.
 The Rust `BindingReceipt` maps `session_id` to `conversation.native_id` for
-future Task 10 maintenance, with the other identity fields unchanged.
+ownership maintenance, with the other identity fields unchanged. The reader
+rejects unversioned, mismatched, shared, linked, oversized or malformed receipts;
+it passes the captured revision through unchanged.
 
 `binding-refused.json` is a private atomic JSON object containing only
 `launch_nonce`, `session_id`, and `reason` (`conflict` or `unavailable`). An
@@ -3622,3 +3626,13 @@ An unsafe immediate parent or record file permits only that exact receipt
 fallback, with no machine-record writes. When workspace open, setup, or transaction
 start fails, Stop may still protect the turn's ID or publish a refusal, but cannot promote pending proof or publish completion.
 No ownership or workspace database schema changes in Task 8.
+
+### Ownership maintenance in the TUI
+
+`OwnershipWork` owns separate completion channels for startup recovery, workspace
+lock reaping and periodic maintenance, plus the next monotonic deadline and the
+last record-health result. No durable schema changes. `AppServices` and `Db`
+share the current TUI's ownership handle. A dead `locked_pid` alone is never
+sufficient to release an owned lock or acknowledge stale receiver cleanup.
+A pending receiver retains its controller preparation and registration while
+record health blocks starts; running attempts keep their existing cleanup rules.

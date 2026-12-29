@@ -75,7 +75,9 @@ impl App {
             DurableReceiverRun::Preparing(prep) => {
                 self.poll_preparing_receiver_run(prep, receiver_enabled);
             }
-            DurableReceiverRun::RecoveryClaimed(claimed) if receiver_enabled => {
+            DurableReceiverRun::RecoveryClaimed(claimed)
+                if receiver_enabled && self.receiver_may_start() =>
+            {
                 self.launch_claimed_receiver_recovery(claimed);
             }
             DurableReceiverRun::RecoveryClaimed(claimed) => {
@@ -115,7 +117,7 @@ impl App {
                     self.continue_launch_cleanup_pending(pending);
                 }
             }
-            DurableReceiverRun::Idle if receiver_enabled => {
+            DurableReceiverRun::Idle if receiver_enabled && self.receiver_may_start() => {
                 if !self.claim_receiver_recovery_run() {
                     self.claim_receiver_run();
                 }
@@ -208,7 +210,7 @@ impl App {
             self.complete_receiver_new_session(claimed);
             return;
         }
-        if !self.receiver.is_enabled() {
+        if !self.receiver.is_enabled() || !self.receiver_may_start() {
             super::diag::note_edge("dispatch-enabled", "dispatch", "receiver-disabled");
             self.services
                 .cancel_receiver_attachment_stage(claimed.claim.job().id());
