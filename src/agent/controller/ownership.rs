@@ -1,0 +1,173 @@
+//! The controller's side of the ownership record.
+
+use super::{AgentController, bundle};
+
+use crate::agent::{AgentError, AgentKind, LaunchRequest, SessionPlan, registration};
+use crate::ownership::decision::Unproven;
+use crate::ownership::handle::{ClaimRefusal, LaunchIdentity, Ownership};
+use crate::ownership::lease::LaunchLease;
+use crate::ownership::release::address;
+use crate::ownership::schema::RecordError;
+
+impl From<RecordError> for AgentError {
+    fn from(error: RecordError) -> Self {
+        crate::logging::log(format!("ownership record failed: {error:?}"));
+        Self::OwnershipUnavailable(error.to_string())
+    }
+}
+
+impl From<ClaimRefusal> for AgentError {
+    fn from(refusal: ClaimRefusal) -> Self {
+        match refusal {
+            ClaimRefusal::Open { workspace, title } => Self::ConversationOpen { workspace, title },
+            ClaimRefusal::Protected { owner, why } => Self::ConversationProtected {
+                address: address(&owner),
+                restart: why == Unproven::NoProcessRecorded,
+            },
+            ClaimRefusal::Record(error) => error.into(),
+        }
+    }
+}
+
+/// The session ID the agent will really use, when that is known before it
+/// starts. A fresh receiver run has only a placeholder.
+pub(super) fn known_native_id(
+    kind: AgentKind,
+    plan: &SessionPlan,
+    receiver: bool,
+) -> Option<String> {
+    match plan {
+        SessionPlan::Resume(session) => Some(session.as_str().to_owned()),
+        SessionPlan::Fresh(session) if registration(kind).accepts_session_id() && !receiver => {
+            Some(session.as_str().to_owned())
+        }
+        SessionPlan::Fresh(_) => None,
+    }
+}
+
+/// Claim before the agent exists. `None` when this controller has no record.
+pub(super) fn claim_launch(
+    ownership: Option<&Ownership>,
+    kind: AgentKind,
+    request: &LaunchRequest,
+    instance_id: Option<&str>,
+    nonce: &str,
+) -> Result<Option<LaunchLease>, AgentError> {
+    let Some(ownership) = ownership else {
+        return Ok(None);
+    };
+    let Some((role, title)) = request.session_role() else {
+        return Err(AgentError::OwnershipUnavailable(
+            "Brain could not record what this session is for.".to_owned(),
+        ));
+    };
+    let receiver = request.actor().channel().as_str() != "interactive";
+    let lease = ownership.claim(LaunchIdentity {
+        nonce: nonce.to_owned(),
+        instance_id: instance_id.map(str::to_owned),
+        tab_title: title.to_owned(),
+        role,
+        frontend: kind,
+        native_id: known_native_id(kind, request.session_plan(), receiver),
+    })?;
+    Ok(Some(lease))
+}
+
+/// The agent never started or its whole group is confirmed stopped.
+pub(super) fn give_back(lease: &mut Option<LaunchLease>) {
+    if let Some(held) = lease.as_mut() {
+        match held.spawn_failed() {
+            Ok(()) | Err(RecordError::Damaged(_) | RecordError::Lost) => *lease = None,
+            Err(error) => {
+                crate::logging::log(format!("ownership claim was not given back: {error:?}"));
+            }
+        }
+    }
+}
+
+/// The agent exists, or may exist. From here only proof frees the conversation.
+pub(super) fn keep_running(
+    lease: Option<LaunchLease>,
+    child_pid: Option<u32>,
+) -> Option<LaunchLease> {
+    if let (Some(lease), Some(pid)) = (lease.as_ref(), child_pid)
+        && let Err(error) = lease.mark_running(pid)
+    {
+        crate::logging::log(format!(
+            "ownership record missed a started agent: {error:?}"
+        ));
+    }
+    lease
+}
+
+impl AgentController {
+    /// Whether this controller still holds an unstopped post-spawn failed-shutdown
+    /// bundle that blocks duplicate launches and DB release until `shutdown()` succeeds.
+    #[must_use]
+    pub(crate) fn has_pending_cleanup(&self) -> bool {
+        self.active_bundle
+            .as_ref()
+            .is_some_and(bundle::LaunchBundle::is_cleanup_pending)
+            || (self.active_lease.is_some() && self.active_bundle.is_none())
+    }
+
+    /// Shut down the active child through its transport.
+    pub fn shutdown(&mut self) -> Result<(), AgentError> {
+        if self.shutdown {
+            return Ok(());
+        }
+        let revoke_err = self
+            .active_bundle
+            .as_ref()
+            .and_then(|bundle| bundle.revoke_grant().err());
+        let frontend = self.frontend.kind().as_str();
+        let started = std::time::Instant::now();
+        if let Some(lease) = self.active_lease.as_ref()
+            && let Err(error) = lease.mark_stopping()
+        {
+            crate::logging::log(format!("ownership record missed a stop: {error:?}"));
+        }
+        let transport_result = self.transport.shutdown();
+        let elapsed_ms = started.elapsed().as_millis();
+        match &transport_result {
+            Ok(()) => crate::logging::log(format!(
+                "agent shutdown ok frontend={frontend} elapsed_ms={elapsed_ms}"
+            )),
+            Err(error) => crate::logging::log(format!(
+                "agent shutdown failed frontend={frontend} elapsed_ms={elapsed_ms} error={error}"
+            )),
+        }
+        if let Err(error) = transport_result {
+            if let Some(bundle) = self.active_bundle.as_mut() {
+                bundle.mark_cleanup_pending();
+            }
+            return Err(error);
+        }
+        if let Some(error) = revoke_err {
+            if let Some(bundle) = self.active_bundle.as_mut() {
+                bundle.mark_cleanup_pending();
+            }
+            return Err(error);
+        }
+        if let Some(bundle) = self.active_bundle.take()
+            && let Err(boxed) = bundle.confirm_exit_and_cleanup()
+        {
+            let (mut retained, error) = *boxed;
+            retained.mark_cleanup_pending();
+            self.active_bundle = Some(retained);
+            return Err(error);
+        }
+        if let Some(lease) = self.active_lease.as_mut() {
+            match lease.confirm_exit() {
+                Ok(())
+                | Err(
+                    crate::ownership::schema::RecordError::Damaged(_)
+                    | crate::ownership::schema::RecordError::Lost,
+                ) => self.active_lease = None,
+                Err(error) => return Err(error.into()),
+            }
+        }
+        self.shutdown = true;
+        Ok(())
+    }
+}

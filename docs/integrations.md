@@ -516,6 +516,25 @@ group signaling intact), and is the sole process that signals the group after
 its TUI ends. `LaunchSpec::guard` defaults to `None` for launches not yet
 attached to an ownership record.
 
+When a caller attaches `Ownership` to `AgentController`, its `LaunchRequest`
+also supplies the session role and tab title. The controller claims a known
+conversation before spawning, commits the uncertain spawning window, and passes
+that launch's guard to the transport. Fresh Claude/pi interactive IDs are known;
+fresh Codex and receiver IDs are learned from the start hook. The process ID
+recorded after spawning is the guard's, which leads the whole agent group.
+The ordinary TUI attaches ownership in a later M3 task; controllers without it
+continue to use the existing launch path.
+
+Spawn errors do not prove that no process started. The controller retains
+uncertain children, ownership leases, and launch bundles until shutdown confirms
+group exit, and retries bundle or transient record cleanup. A live owned lease
+also prevents a second spawn from replacing its controller. PTY observer setup
+failures retain the unreaped leader and group identity, close terminal handles
+that have no reader, and retry observation before shutdown signals the group.
+An observer error after proven group drain and a reap attempt never leaves a
+signal target behind. Main is reserved only after confirmed shutdown; other
+roles release their claims.
+
 Trusted `HookMetadata` lives on `LaunchRequest` and is merged into the explicit
 child environment by each functional adapter. The separate hook slot retained
 on `LaunchSpec` is reserved and empty; the PTY transport does not interpret it.

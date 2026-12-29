@@ -1023,6 +1023,28 @@ setup, and `controller/compatibility.rs` code consume that table instead of swit
 concrete frontends, so `doctor`, `ensure_available*`, `resume_candidate_exists*`,
 `can_resume_response_session`, and `Preparation::begin` enforce the same effective
 readiness.
+`controller/ownership.rs` connects optional machine-wide ownership to the
+controller. `Preparation::begin` claims the known conversation after creating
+its private bundle and before any transport spawn; it requires the request's
+`SessionRole` and title when ownership is enabled. The registry's
+`accepts_session_id` fact permits fresh Claude/pi claims; fresh Codex and
+receiver launches wait for their real native ID from the start hook. Resumed
+IDs are claimed for every frontend. `preparation/spawn.rs` commits `Spawning`,
+creates the guard lock, and passes the guard in `LaunchSpec` before issuing the
+grant or spawning. The recorded PID is the guard's process-group leader PID;
+start-time observation stays asynchronous. An unused prepared launch releases
+its claim. Existing controllers without ownership retain their neutral launch
+path; production TUI attachment is a later M3 task.
+
+Owned controllers reject a second spawn while their current lease is held.
+A transport spawn error can follow a partial spawn, so the controller asks
+`shutdown` for whole-group exit proof before releasing anything. Failed shutdown
+retains the lease, private bundle, and owner lock; bundle or transient record
+cleanup failures also remain retryable. Normal shutdown marks `Stopping`,
+confirms group exit and bundle cleanup, then releases the lease or reserves Main
+for this TUI. Lost/damaged records block new claims but do not hold an already
+stopped controller open. Reusing a stopped controller resets its shutdown latch.
+
 `PtyPane` implements `AgentTransport`. The main panel stores an
 `Option<AgentController>` because its controller may be unavailable; every live
 additional tab owns one `AgentController` directly. Keyboard, receiver,
@@ -2587,6 +2609,15 @@ profiles that could recreate filtered environment values.
 Real-PTY transport and shutdown/pinning regressions live in the owned
 `pty_pane/tests.rs` and `pty_pane/shutdown_tests.rs` children so
 the production modules remain focused on transport and teardown behavior.
+
+Observer attachment errors are handled by `pty_pane/observer.rs`. An error
+before any reap retains the child and its unreaped PID/PGID, while closing unused
+PTY handles because no reader was started. Shutdown retries the non-reaping
+observer before signaling and stays retryable if attachment still fails. The
+macOS fast-exit path is different: it attempts reaping only after group-empty
+proof, and a subsequent reap error never retains a signal target. This keeps
+controller ownership release dependent on actual group-exit proof even when
+PTY startup only partially succeeds.
 
 ### `session.rs`
 Compatibility launch planning: re-exported `agent::AgentKind`,

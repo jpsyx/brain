@@ -9,6 +9,8 @@
 //! PGID in the kernel so the OS cannot recycle them while descendants are being
 //! signaled and drained.
 
+pub(super) use super::observer::ObserverError;
+
 use std::{
     sync::{Arc, Condvar, Mutex},
     thread,
@@ -16,13 +18,13 @@ use std::{
 };
 
 use anyhow::Context as _;
+#[cfg(any(target_os = "macos", target_os = "linux", target_os = "android"))]
+use nix::sys::wait::WaitStatus;
 use nix::{
     errno::Errno,
     sys::signal::{Signal, killpg},
     unistd::Pid,
 };
-#[cfg(any(target_os = "macos", target_os = "linux", target_os = "android"))]
-use nix::sys::wait::WaitStatus;
 use portable_pty::{Child, ChildKiller, ExitStatus};
 
 use crate::agent::AgentError;
@@ -213,7 +215,7 @@ pub(super) fn start_leader_exit_observer(
     pgid: Pid,
     exit_status: Arc<ExitState>,
     child: &mut Box<dyn Child + Send + Sync>,
-) -> anyhow::Result<ObserverOutcome> {
+) -> Result<ObserverOutcome, ObserverError> {
     use nix::sys::event::{EventFilter, EventFlag, FilterFlag, KEvent, Kqueue};
 
     let kq = Kqueue::new().context("create kqueue for PTY leader observer")?;
@@ -261,7 +263,9 @@ pub(super) fn start_leader_exit_observer(
                                 break;
                             }
                             Err(error) => {
-                                crate::logging::log(format!("pty leader kqueue wait error={error}"));
+                                crate::logging::log(format!(
+                                    "pty leader kqueue wait error={error}"
+                                ));
                                 break;
                             }
                         }
@@ -280,7 +284,11 @@ pub(super) fn start_leader_exit_observer(
                 if ev.data() == Errno::ESRCH as isize {
                     return handle_fast_exit_before_attach(pgid, &exit_status, child);
                 }
-                anyhow::bail!("kqueue EVFILT_PROC attach failed errno={}", ev.data());
+                return Err(anyhow::anyhow!(
+                    "kqueue EVFILT_PROC attach failed errno={}",
+                    ev.data()
+                )
+                .into());
             }
             let exit = decode_kevent_exit(pgid, ev);
             record_leader_exit(&exit_status, exit);
@@ -290,9 +298,9 @@ pub(super) fn start_leader_exit_observer(
             })
         }
         Err(Errno::ESRCH) => handle_fast_exit_before_attach(pgid, &exit_status, child),
-        Err(error) => Err(anyhow::anyhow!(
-            "kqueue EVFILT_PROC registration failed: {error}"
-        )),
+        Err(error) => {
+            Err(anyhow::anyhow!("kqueue EVFILT_PROC registration failed: {error}").into())
+        }
     }
 }
 
@@ -338,13 +346,13 @@ fn handle_fast_exit_before_attach(
     pgid: Pid,
     exit_status: &ExitState,
     child: &mut Box<dyn Child + Send + Sync>,
-) -> anyhow::Result<ObserverOutcome> {
+) -> Result<ObserverOutcome, ObserverError> {
     if !process_group_has_live_members(pgid) {
         // Leader is already a zombie and ZERO live descendants remain in pgid:
         // reaping immediately recovers exact exit status with zero reuse risk.
-        let status = child
-            .wait()
-            .map_err(|error| anyhow::anyhow!("reap fast-exited PTY child: {error}"))?;
+        let status = child.wait().map_err(|error| {
+            ObserverError::Drained(anyhow::anyhow!("reap fast-exited PTY child: {error}"))
+        })?;
         record_leader_exit(exit_status, LeaderExit::from(status));
         return Ok(ObserverOutcome::AlreadyDrainedAndReaped);
     }
@@ -368,7 +376,7 @@ pub(super) fn start_leader_exit_observer(
     pgid: Pid,
     exit_status: Arc<ExitState>,
     _child: &mut Box<dyn Child + Send + Sync>,
-) -> anyhow::Result<ObserverOutcome> {
+) -> Result<ObserverOutcome, ObserverError> {
     use nix::sys::wait::{Id, WaitPidFlag, waitid};
 
     let reap_handoff = Arc::new(Mutex::new(ReapHandoff::default()));

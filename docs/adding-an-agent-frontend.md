@@ -166,9 +166,17 @@ when compatibility is genuinely declared by an installed artifact instead.
 
 `src/agent/registry.rs`: one `FrontendRegistration` with the kind, label,
 `<name>_cmd` command key, default command, constructor, `command_builder`,
-lifecycle installations, health checks, capability evidence, and the optional
-compatibility probe. Bump the array length. The registry is the only place that
+lifecycle installations, health checks, capability evidence, `accepts_session_id`,
+and the optional compatibility probe. Bump the array length. The registry is the only place that
 knows the set of frontends; everything downstream iterates it.
+
+`accepts_session_id` is true only if a fresh interactive launch actually uses
+the native ID supplied by Brain (Claude and pi); Codex chooses its own ID.
+The ownership-aware controller claims resumed IDs for every frontend, and fresh
+IDs only when that fact is true. Fresh receiver IDs remain placeholders. Every
+frontend must report the actual native session ID through its start hook so
+unknown IDs and later session rotations can be claimed and bound by the shared
+lifecycle protocol.
 
 ## 6. Selection surfaces
 

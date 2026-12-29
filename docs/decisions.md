@@ -8144,3 +8144,24 @@ without an override:
   Display addresses still abbreviate an unnamed launch to eight nonce
   characters, but a shared display prefix cannot make a selected launch
   ambiguous, and a native ID beginning with `launch:` stays a native ID.
+
+## M3 controller ownership and partial spawn cleanup (2026-12-29)
+
+The controller's optional machine ownership lease follows its private launch
+bundle from preparation through confirmed group exit. The frontend registry
+owns whether a fresh session accepts Brain's ID; controller logic never branches
+on provider names for that decision. Ordinary TUI attachment remains a later
+M3 step.
+
+A failed transport spawn is not proof of an empty group. The controller attempts
+shutdown, retains uncertain custody, and retries both bundle and record cleanup.
+An owned lease blocks replacement by another spawn, including when only its
+record release is pending. Resetting the shutdown latch on controller reuse
+prevents a later child from inheriting the previous child's completed shutdown.
+
+PTY observer failures distinguish an unobserved, unreaped child from the macOS
+fast-exit reap path after proven group drain. The first keeps the child/PGID and
+retries observation before signaling; unused PTY handles close because there is
+no reader to drain terminal output during exit. The second never retains a
+signal target after its reap attempt. This preserves group-exit proof without
+signaling a PID that may have been reaped or reused.

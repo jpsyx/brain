@@ -10,12 +10,15 @@ use std::{
 use crate::{
     actor::ActorContext,
     agent::{
-        AgentError, AgentFrontend, AgentTransport, LaunchRequest, LaunchSpec,
+        AgentError, AgentFrontend, LaunchRequest, LaunchSpec,
         controller::bundle::LaunchBundle,
         preflight::files::{VerifiedInputs, verify_workspace_files},
     },
+    ownership::{handle::Ownership, lease::LaunchLease},
     workspace::WorkspaceContext,
 };
+
+mod spawn;
 
 const RESERVED_LAUNCH_ENV: [&str; 3] = [
     "BRAIN_LIFECYCLE_DIR",
@@ -51,6 +54,7 @@ pub(crate) struct PreparedLaunch {
     pub(crate) spec: LaunchSpec,
     prepared_request: LaunchRequest,
     bundle: Option<LaunchBundle>,
+    lease: Option<LaunchLease>,
     pending_grant: Option<(Option<PathBuf>, super::bundle::grant::LaunchGrant)>,
     verified_inputs: Option<VerifiedInputs>,
     checked_command: Option<crate::agent::preflight::binding::CheckedCommand>,
@@ -70,6 +74,7 @@ impl Preparation {
         controller_actor: &ActorContext,
         frontend: &dyn AgentFrontend,
         request: &LaunchRequest,
+        ownership: Option<&Ownership>,
     ) -> Result<PreparedLaunch, AgentError> {
         validate_launch_context(controller_workspace, controller_actor, request)?;
         let budget = request
@@ -197,8 +202,22 @@ impl Preparation {
         let generation = prepared
             .launch_generation()
             .unwrap_or_else(super::bundle::grant::next_generation);
-        let launch_grant = super::bundle::grant::LaunchGrant::new(
-            super::bundle::grant::LaunchGrantIdentity {
+        let lease = match super::ownership::claim_launch(
+            ownership,
+            frontend.kind(),
+            &prepared,
+            instance_id.as_deref(),
+            bundle.launch_nonce(),
+        ) {
+            Ok(lease) => lease,
+            Err(error) => {
+                let _ = frontend.rollback_launch(&prepared);
+                let _ = bundle.cleanup_before_spawn();
+                return Err(error);
+            }
+        };
+        let launch_grant =
+            super::bundle::grant::LaunchGrant::new(super::bundle::grant::LaunchGrantIdentity {
                 launch_nonce: bundle.launch_nonce().to_owned(),
                 generation,
                 role: role.to_owned(),
@@ -207,12 +226,11 @@ impl Preparation {
                 channel: prepared.actor().channel().as_str().to_owned(),
                 frontend: frontend.kind().as_str().to_owned(),
                 owner_lock_id: bundle.owner_lock_id().to_owned(),
-            },
-        )
-        .with_instance_id(instance_id)
-        .with_pid(pid)
-        .with_expected_native_id(expected_native_id)
-        .with_response_id(response_id);
+            })
+            .with_instance_id(instance_id)
+            .with_pid(pid)
+            .with_expected_native_id(expected_native_id)
+            .with_response_id(response_id);
 
         // Expose controller-owned BRAIN_LIFECYCLE_DIR + BRAIN_LAUNCH_NONCE;
         // `grant.json` itself is written only at `Preparation::spawn` inside
@@ -244,146 +262,13 @@ impl Preparation {
             spec,
             prepared_request: prepared,
             bundle: Some(bundle),
+            lease,
             pending_grant: Some((state_db, launch_grant)),
             verified_inputs,
             checked_command,
             budget,
             cancel,
         })
-    }
-
-    /// Execute the spawn barrier, re-verifying workspace/file identities,
-    /// recording bundle ownership before and after `transport.spawn`, and
-    /// cleaning up ONLY this launch's own private bundle on pre-spawn error.
-    pub(crate) fn spawn(
-        mut prepared: PreparedLaunch,
-        frontend: &dyn AgentFrontend,
-        transport: &mut dyn AgentTransport,
-        active_bundle: &mut Option<LaunchBundle>,
-    ) -> Result<(), AgentError> {
-        if active_bundle
-            .as_ref()
-            .is_some_and(LaunchBundle::is_cleanup_pending)
-        {
-            let _ = frontend.rollback_launch(&prepared.prepared_request);
-            if let Some(bundle) = prepared.bundle.take() {
-                let _ = bundle.cleanup_before_spawn();
-            }
-            return Err(AgentError::Frontend(
-                "previous child cleanup is still pending; shut down the active child before spawning again"
-                    .to_owned(),
-            ));
-        }
-        if let Err(error) = ensure_preparation_active(prepared.budget, &prepared.cancel) {
-            let _ = frontend.rollback_launch(&prepared.prepared_request);
-            if let Some(bundle) = prepared.bundle.take() {
-                let _ = bundle.cleanup_before_spawn();
-            }
-            return Err(error);
-        }
-        if let Some(checked) = prepared.checked_command.as_ref()
-            && let Err(recheck_err) =
-                checked.recheck_fast(prepared.budget.effective_end(), &prepared.cancel)
-        {
-            let _ = frontend.rollback_launch(&prepared.prepared_request);
-            if let Some(bundle) = prepared.bundle.take() {
-                let _ = bundle.cleanup_before_spawn();
-            }
-            return Err(recheck_err);
-        }
-        if let Some(inputs) = prepared.verified_inputs.as_ref()
-            && let Err(verify_err) = inputs.recheck()
-        {
-            let cat = crate::agent::classify_stage_failure(
-                crate::agent::LaunchFailureStage::Integrity,
-            );
-            crate::logging::log(format!(
-                "pre-spawn workspace input recheck failed category={} detail={verify_err:?}",
-                cat.code()
-            ));
-            let _ = frontend.rollback_launch(&prepared.prepared_request);
-            if let Some(bundle) = prepared.bundle.take() {
-                let _ = bundle.cleanup_before_spawn();
-            }
-            return Err(AgentError::Frontend(format!(
-                "managed lifecycle inputs changed before spawn: {verify_err:?}"
-            )));
-        }
-        if let Some(bundle) = prepared.bundle.as_mut()
-            && let Err(mark_err) = bundle.mark_spawning()
-        {
-            let _ = frontend.rollback_launch(&prepared.prepared_request);
-            if let Some(bundle) = prepared.bundle.take() {
-                let _ = bundle.cleanup_before_spawn();
-            }
-            return Err(mark_err);
-        }
-        // Issue `grant.json` inside the pre-spawn immediate DB boundary (or
-        // `grant.lock` for untracked skills) right after DB ownership is acquired
-        // and immediately before `transport.spawn`.
-        if let (Some(bundle), Some((state_db, launch_grant))) =
-            (prepared.bundle.as_mut(), prepared.pending_grant.take())
-            && let Err(grant_err) = bundle.write_grant(state_db.as_deref(), &launch_grant)
-        {
-            let _ = frontend.rollback_launch(&prepared.prepared_request);
-            if let Some(bundle) = prepared.bundle.take() {
-                let _ = bundle.cleanup_before_spawn();
-            }
-            return Err(grant_err);
-        }
-        if let Err(spawn_error) = transport.spawn(&prepared.spec) {
-            let rollback = frontend.rollback_launch(&prepared.prepared_request);
-            if let Some(bundle) = prepared.bundle.take() {
-                let _ = bundle.revoke_grant();
-                let _ = bundle.cleanup_before_spawn();
-            }
-            return Err(match rollback {
-                Ok(()) => spawn_error,
-                Err(rollback_error) => AgentError::Frontend(format!(
-                    "{spawn_error}; launch rollback failed: {rollback_error}"
-                )),
-            });
-        }
-        if let Some(checked) = prepared.checked_command.as_ref()
-            && let Err(recheck_err) =
-                checked.recheck_fast(prepared.budget.effective_end(), &prepared.cancel)
-        {
-            if transport.shutdown().is_ok() {
-                let _ = frontend.rollback_launch(&prepared.prepared_request);
-                if let Some(bundle) = prepared.bundle.take()
-                    && let Err(boxed) = bundle.confirm_exit_and_cleanup()
-                {
-                    let (mut retained, _cleanup_err) = *boxed;
-                    retained.mark_cleanup_pending();
-                    *active_bundle = Some(retained);
-                }
-                return Err(recheck_err);
-            }
-            if let Some(mut bundle) = prepared.bundle.take() {
-                // Revoke grant.json immediately so the rogue child cannot publish,
-                // while retaining the bundle AND its exclusive kernel lock on
-                // `AgentController` until `shutdown()` confirms child exit.
-                let _ = bundle.revoke_grant();
-                let _ = bundle.mark_spawned(transport.child_pid());
-                bundle.mark_cleanup_pending();
-                *active_bundle = Some(bundle);
-            }
-            return Err(AgentError::Frontend(
-                "configured agent executable changed after spawn and child shutdown failed; child may still be running; retry cleanup before reusing this session"
-                    .to_owned(),
-            ));
-        }
-        if let Some(bundle) = prepared.bundle.as_mut()
-            && let Err(mark_err) = bundle.mark_spawned(transport.child_pid())
-        {
-            // Keep the live bundle and its exclusive kernel lock so an uncertain
-            // owner can never be reaped while the child may still be running.
-            crate::logging::log(format!(
-                "launch bundle mark_spawned failed (retaining owner lock): {mark_err}"
-            ));
-        }
-        *active_bundle = prepared.bundle.take();
-        Ok(())
     }
 }
 

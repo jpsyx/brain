@@ -3,6 +3,7 @@
 pub(crate) mod bundle;
 pub(crate) mod compatibility;
 pub(crate) mod exit;
+pub(crate) mod ownership;
 pub(crate) mod pending;
 pub(crate) mod preparation;
 pub(crate) mod readiness;
@@ -18,12 +19,14 @@ use crate::{
         AgentObservationResult, AgentSession, CompletionStrategy, InputSequence, LaunchRequest,
         LaunchSpec,
     },
+    ownership::{handle::Ownership, lease::LaunchLease},
     workspace::WorkspaceContext,
 };
 
 /// Transport implementation owned by a live agent panel.
 pub trait AgentTransport: Send {
-    /// Start a child from a complete frontend launch spec.
+    /// Start a child from a complete frontend launch spec. On error, retain
+    /// any partially started group so `shutdown` can still confirm its exit.
     fn spawn(&mut self, spec: &LaunchSpec) -> Result<(), AgentError>;
 
     /// Deliver an input sequence to the active frontend.
@@ -45,7 +48,7 @@ pub trait AgentTransport: Send {
         }
     }
 
-    /// End the active frontend child and confirm that the exact child exited.
+    /// End the active frontend and confirm that its whole process group exited.
     fn shutdown(&mut self) -> Result<(), AgentError>;
 
     /// Terminal screen exposed by transports that render an interactive pane.
@@ -83,6 +86,8 @@ pub struct AgentController {
     frontend: Box<dyn AgentFrontend>,
     transport: Box<dyn AgentTransport>,
     active_bundle: Option<bundle::LaunchBundle>,
+    ownership: Option<Ownership>,
+    active_lease: Option<LaunchLease>,
     shutdown: bool,
 }
 
@@ -151,8 +156,17 @@ impl AgentController {
             frontend,
             transport,
             active_bundle: None,
+            ownership: None,
+            active_lease: None,
             shutdown: false,
         }
+    }
+
+    /// Record this controller's launches in the machine's ownership record.
+    #[must_use]
+    pub fn with_ownership(mut self, ownership: Option<Ownership>) -> Self {
+        self.ownership = ownership;
+        self
     }
 
     /// Check that the selected frontend can service facade operations.
@@ -193,7 +207,13 @@ impl AgentController {
         &self,
         request: &LaunchRequest,
     ) -> Result<preparation::PreparedLaunch, AgentError> {
-        preparation::Preparation::begin(&self.workspace, &self.actor, &*self.frontend, request)
+        preparation::Preparation::begin(
+            &self.workspace,
+            &self.actor,
+            &*self.frontend,
+            request,
+            self.ownership.as_ref(),
+        )
     }
 
     /// Execute the fast spawn barrier for a previously prepared launch.
@@ -201,12 +221,17 @@ impl AgentController {
         &mut self,
         prepared: preparation::PreparedLaunch,
     ) -> Result<(), AgentError> {
-        preparation::Preparation::spawn(
+        let result = preparation::Preparation::spawn(
             prepared,
             &*self.frontend,
             &mut *self.transport,
             &mut self.active_bundle,
-        )
+            &mut self.active_lease,
+        );
+        if result.is_ok() || self.active_bundle.is_some() || self.active_lease.is_some() {
+            self.shutdown = false;
+        }
+        result
     }
 
     /// Build a frontend launch spec and start it through the transport.
@@ -388,60 +413,6 @@ impl AgentController {
     #[must_use]
     pub fn exit_observation(&self) -> ChildExitObservation {
         self.transport.exit_observation()
-    }
-
-    /// Whether this controller still holds an unstopped post-spawn failed-shutdown
-    /// bundle that blocks duplicate launches and DB release until `shutdown()` succeeds.
-    #[must_use]
-    pub(crate) fn has_pending_cleanup(&self) -> bool {
-        self.active_bundle
-            .as_ref()
-            .is_some_and(bundle::LaunchBundle::is_cleanup_pending)
-    }
-
-    /// Shut down the active child through its transport.
-    pub fn shutdown(&mut self) -> Result<(), AgentError> {
-        if self.shutdown {
-            return Ok(());
-        }
-        let revoke_err = self
-            .active_bundle
-            .as_ref()
-            .and_then(|bundle| bundle.revoke_grant().err());
-        let frontend = self.frontend.kind().as_str();
-        let started = std::time::Instant::now();
-        let transport_result = self.transport.shutdown();
-        let elapsed_ms = started.elapsed().as_millis();
-        match &transport_result {
-            Ok(()) => crate::logging::log(format!(
-                "agent shutdown ok frontend={frontend} elapsed_ms={elapsed_ms}"
-            )),
-            Err(error) => crate::logging::log(format!(
-                "agent shutdown failed frontend={frontend} elapsed_ms={elapsed_ms} error={error}"
-            )),
-        }
-        if let Err(error) = transport_result {
-            if let Some(bundle) = self.active_bundle.as_mut() {
-                bundle.mark_cleanup_pending();
-            }
-            return Err(error);
-        }
-        if let Some(error) = revoke_err {
-            if let Some(bundle) = self.active_bundle.as_mut() {
-                bundle.mark_cleanup_pending();
-            }
-            return Err(error);
-        }
-        if let Some(bundle) = self.active_bundle.take()
-            && let Err(boxed) = bundle.confirm_exit_and_cleanup()
-        {
-            let (mut retained, error) = *boxed;
-            retained.mark_cleanup_pending();
-            self.active_bundle = Some(retained);
-            return Err(error);
-        }
-        self.shutdown = true;
-        Ok(())
     }
 
     /// The selected frontend kind.

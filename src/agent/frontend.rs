@@ -10,7 +10,7 @@ use crate::{
         AgentObservationResult, AgentSession, CompletionStrategy, HookMetadata, InputSequence,
         SessionPlan,
     },
-    ownership::guard::AgentGuard,
+    ownership::{guard::AgentGuard, model::SessionRole},
     workspace::WorkspaceContext,
 };
 
@@ -48,6 +48,7 @@ pub struct LaunchRequest {
     workspace: Arc<WorkspaceContext>,
     actor: ActorContext,
     session_plan: SessionPlan,
+    session_role: Option<(SessionRole, String)>,
     initial_prompt: Option<String>,
     access_policy: AccessPolicy,
     channel: Channel,
@@ -103,6 +104,7 @@ impl LaunchRequest {
             workspace,
             actor,
             session_plan,
+            session_role: None,
             initial_prompt,
             access_policy,
             channel,
@@ -117,6 +119,19 @@ impl LaunchRequest {
             checked_command: None,
             launch_generation: None,
         }
+    }
+
+    /// Record the launch's role and tab title in machine-wide ownership.
+    #[must_use]
+    pub fn with_session_role(mut self, role: SessionRole, title: impl Into<String>) -> Self {
+        self.session_role = Some((role, title.into()));
+        self
+    }
+
+    pub(crate) fn session_role(&self) -> Option<(SessionRole, &str)> {
+        self.session_role
+            .as_ref()
+            .map(|(role, title)| (*role, title.as_str()))
     }
 
     /// Attach the authoritative launch generation allocated by the TUI's

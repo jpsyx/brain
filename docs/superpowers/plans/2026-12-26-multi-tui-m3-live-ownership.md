@@ -5180,6 +5180,20 @@ help-me-pick: implement L3 (hours=2 cause=known material=familiar stakes=high ve
 
 **Provides:** `AgentController::with_ownership(Option<Ownership>)`, `LaunchRequest::with_session_role(SessionRole, impl Into<String>)`, `FrontendRegistration::accepts_session_id()`, `AgentError::{ConversationOpen,ConversationProtected,OwnershipUnavailable}`. A controller without an `Ownership` behaves as today, which is what most unit tests use.
 
+**Task 6 implementation checkpoint (December 29).** Stage 1 uses version
+0.124.17, superseding this task's sample 0.124.9. The controller claims and
+passes guard custody without activating ordinary TUI ownership yet. The spawn
+barrier is split into `controller/preparation/spawn.rs`, and ownership shutdown
+lives with claim helpers in `controller/ownership.rs`. A spawn error is treated
+as possibly partial: group exit must be confirmed, and bundle/record release
+failures retain retry custody. Active leases block replacement launches, and
+reused controllers reset their shutdown latch. PTY observer failures are also
+covered: pre-reap errors retain the unreaped child/PGID and retry attachment;
+errors after group-empty proof and a reap attempt retain no signal target.
+These safety corrections supersede the sample's unconditional give-back on
+spawn error. The Task 5 receipt checkpoint remains for Tasks 8 and 10.
+
+
 - [ ] **Step 1: Write the failing tests.** Append `mod ownership;` to `src/agent/controller/tests.rs`, then `plan_file` this one:
 
 **File `src/agent/controller/tests/ownership.rs`**

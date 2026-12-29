@@ -1643,6 +1643,17 @@ nested siblings, proving every current and future split part enters the guard.
 | `ownership::{race_tests,test_support}` | Real-process, real-SQLite, and real-lock claiming, lease lifecycle, and recovery coverage: competing TUI races, stopping a dead TUI's guarded leftover agent without disturbing bystanders, crash-point preservation (pre-spawn claim clearing, unrecorded spawning and surviving-child protection), closed Main reservation and same-TUI transfer, asynchronous start-time recording, damaged and mid-sweep/pre-claim lost-record fail-closed handling, guard command assembly, unclaimable placeholder filtering, and `ended_pid` reaping a plain `/bin/sh -c "exit 0"` child without wrapping `Agent` or sending any signal. |
 | `ownership::{rotation_tests,stop_boundary_tests,evidence_tests,service_tests,release_tests,lost_record_tests}` | Task 5 upkeep and manual-release coverage. Simulated probes plus real temporary SQLite/lock files reproduce foreign-TUI settlement, receipts stale before or during reads, repeated binding intents, snapshot-before-reader ordering, record deletion/replacement at the final TUI probe across every stop caller, changed launch revisions, and process-group changes during member listing. No process is signaled by the new race fixtures. Diagnostic tests preserve retry after fresh stopped proof and forbid termination advice for unverified processes. |
 
+Task 6 adds focused controller ownership tests under
+`agent::controller::tests::ownership`: claim-before-spawn, guard handoff and PID,
+competing workspaces, unused preparation, Main reservation/reopen, missing roles,
+all three frontends' known-ID rules, uncertain/partial spawn custody, duplicate
+spawn refusal, bundle cleanup retry, transient record release retry, lost-record
+shutdown, and controller reuse. They use temporary homes and fixture children.
+`pty_pane::observer_failure_tests` injects observer-attach failure around a real
+PTY child, verifies unreaped group custody and shutdown retry, and proves that a
+reap error after group drain retains no signal target. The focused agent, PTY,
+and registry boundary suites cover this internal wiring before TUI activation.
+
 ### Phase 2 migration and convergence matrix
 
 Every row below uses temporary roots, registries, caches, databases, and CSVs.

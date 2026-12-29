@@ -14,8 +14,8 @@ pub(crate) use contract::{
     LifecyclePayload, SHARED_BRIDGE_LIFECYCLE,
 };
 pub(crate) use events::{
-    HookLayout, ManagedEvent, find_valid_managed_hook_command,
-    has_exact_managed_hook_for_install, render_hook_command, repair_managed_commands,
+    HookLayout, ManagedEvent, find_valid_managed_hook_command, has_exact_managed_hook_for_install,
+    render_hook_command, repair_managed_commands,
 };
 
 use std::path::Path;
@@ -50,9 +50,16 @@ pub(crate) struct FrontendRegistration {
     capability_evidence: CapabilityEvidence,
     compatibility_probe: Option<CompatibilityProbe>,
     command_grammar: &'static CommandGrammar,
+    accepts_session_id: bool,
 }
 
 impl FrontendRegistration {
+    /// Whether a fresh interactive launch uses Brain's supplied native ID.
+    #[must_use]
+    pub(crate) const fn accepts_session_id(&self) -> bool {
+        self.accepts_session_id
+    }
+
     #[must_use]
     pub(crate) const fn kind(&self) -> AgentKind {
         self.kind
@@ -211,6 +218,7 @@ static REGISTRATIONS: [FrontendRegistration; 3] = [
         capability_evidence: ClaudeFrontend::mcp_enforcement_evidence,
         compatibility_probe: Some(super::claude_compatibility_decision),
         command_grammar: &CLAUDE_GRAMMAR,
+        accepts_session_id: true,
     },
     FrontendRegistration {
         kind: AgentKind::Codex,
@@ -224,6 +232,7 @@ static REGISTRATIONS: [FrontendRegistration; 3] = [
         capability_evidence: advisory_evidence,
         compatibility_probe: Some(super::codex_compatibility_decision),
         command_grammar: &CODEX_GRAMMAR,
+        accepts_session_id: false,
     },
     FrontendRegistration {
         kind: AgentKind::Pi,
@@ -237,6 +246,7 @@ static REGISTRATIONS: [FrontendRegistration; 3] = [
         capability_evidence: PiFrontend::capability_evidence,
         compatibility_probe: Some(super::pi_compatibility_decision),
         command_grammar: &PI_GRAMMAR,
+        accepts_session_id: true,
     },
 ];
 
@@ -340,11 +350,8 @@ mod tests {
         std::fs::write(&version_file, format!("{version_output}\n"))
             .expect("write fake Claude version");
         let cfg = format!("VERSION_FILE={}\n", version_file.display());
-        let binary = crate::agent::compiled_fixture::install_fixture(
-            temporary.path(),
-            "fake claude",
-            &cfg,
-        );
+        let binary =
+            crate::agent::compiled_fixture::install_fixture(temporary.path(), "fake claude", &cfg);
         let command = format!(
             "{} --model brain",
             crate::agent::frontend::shell_quote(&binary.display().to_string())
@@ -377,10 +384,7 @@ mod tests {
         for version in ["2.1.345", "2.1.358", "3.4.5"] {
             let (_temporary, command) = fake_claude_command(&format!("{version} (Claude Code)"));
 
-            assert_eq!(
-                claude_compatibility(&command),
-                Ok(Some(version.to_owned()))
-            );
+            assert_eq!(claude_compatibility(&command), Ok(Some(version.to_owned())));
         }
     }
 

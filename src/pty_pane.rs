@@ -35,6 +35,7 @@ use crate::agent::{
 };
 use crate::ownership::guard::AgentGuard;
 
+mod observer;
 mod shutdown;
 
 use shutdown::{ExitState, ObserverOutcome, ReapHandoffSlot};
@@ -119,6 +120,7 @@ pub struct PtyPane {
     exit_status: Option<Arc<ExitState>>,
     reap_handoff: Option<ReapHandoffSlot>,
     group_drained: bool,
+    observer_pending: bool,
     pub rows: u16,
     pub cols: u16,
 }
@@ -138,6 +140,7 @@ impl PtyPane {
             exit_status: None,
             reap_handoff: None,
             group_drained: true,
+            observer_pending: false,
             rows,
             cols,
         }
@@ -201,6 +204,18 @@ impl PtyPane {
     }
 
     fn start(&mut self, cmd: CommandBuilder) -> Result<()> {
+        self.start_with_observer(cmd, shutdown::start_leader_exit_observer)
+    }
+
+    fn start_with_observer(
+        &mut self,
+        cmd: CommandBuilder,
+        observe: impl FnOnce(
+            nix::unistd::Pid,
+            Arc<ExitState>,
+            &mut Box<dyn Child + Send + Sync>,
+        ) -> std::result::Result<ObserverOutcome, shutdown::ObserverError>,
+    ) -> Result<()> {
         let pty_system = NativePtySystem::default();
         let pair = pty_system
             .openpty(PtySize {
@@ -237,11 +252,7 @@ impl PtyPane {
         // (or `Drop` signals and reaps/hands off).
         let (retained_child, killer, pinned_pgid, live_child_pid, reap_handoff, group_drained) =
             if let Some(pgid) = spawned_pid.and_then(shutdown::safe_pgid) {
-                match shutdown::start_leader_exit_observer(
-                    pgid,
-                    Arc::clone(&exit_status),
-                    &mut child,
-                ) {
+                match observe(pgid, Arc::clone(&exit_status), &mut child) {
                     Ok(ObserverOutcome::Pinned { pgid, reap_handoff }) => {
                         let killer = child.clone_killer();
                         (
@@ -256,10 +267,17 @@ impl PtyPane {
                     Ok(ObserverOutcome::AlreadyDrainedAndReaped) => {
                         (None, None, None, None, None, true)
                     }
-                    Err(error) => {
+                    Err(shutdown::ObserverError::Unobserved(error)) => {
                         drop(pair.slave);
-                        let _ = nix::sys::signal::killpg(pgid, nix::sys::signal::Signal::SIGKILL);
-                        let _ = child.wait();
+                        self.retain_unobserved(child, pgid, exit_status);
+                        // No reader was started. Closing all master handles lets
+                        // macOS finish child exit without waiting on undrained output.
+                        return Err(error);
+                    }
+                    Err(shutdown::ObserverError::Drained(error)) => {
+                        // The only reap attempt follows proof of an empty group.
+                        // Its PID must never become a signal target after that.
+                        drop(pair.slave);
                         return Err(error);
                     }
                 }
@@ -305,11 +323,12 @@ impl PtyPane {
                         }
                         Ok(n) => {
                             total_bytes = total_bytes.saturating_add(u64::try_from(n).unwrap_or(0));
-                            let (cursor_row, cursor_col) = parser.write().map_or((1, 1), |mut p| {
-                                p.process(&buf[..n]);
-                                let (row, col) = p.screen().cursor_position();
-                                (row.saturating_add(1), col.saturating_add(1))
-                            });
+                            let (cursor_row, cursor_col) =
+                                parser.write().map_or((1, 1), |mut p| {
+                                    p.process(&buf[..n]);
+                                    let (row, col) = p.screen().cursor_position();
+                                    (row.saturating_add(1), col.saturating_add(1))
+                                });
                             let reply = terminal_query_responses(
                                 &mut query_tail,
                                 &buf[..n],
@@ -499,6 +518,7 @@ impl PtyPane {
         &mut self,
         stages: &[(nix::sys::signal::Signal, Duration)],
     ) -> Result<(), AgentError> {
+        self.retry_observer()?;
         if self.group_drained || self.exit_status.is_none() {
             self.writer_tx = None;
             self.master = None;
@@ -644,11 +664,7 @@ impl Drop for PtyPane {
         self.killer = None;
         self.group_drained = true;
         if let Some(child) = self.child.take() {
-            shutdown::reap_after_drop(
-                child,
-                self.exit_status.clone(),
-                self.reap_handoff.take(),
-            );
+            shutdown::reap_after_drop(child, self.exit_status.clone(), self.reap_handoff.take());
         }
     }
 }
@@ -674,3 +690,6 @@ fn shell_command(guard: Option<&AgentGuard>, command: &str) -> CommandBuilder {
 mod shutdown_tests;
 #[cfg(test)]
 mod tests;
+
+#[cfg(test)]
+mod observer_failure_tests;

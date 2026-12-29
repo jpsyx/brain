@@ -51,6 +51,8 @@ pub(crate) use claude::project_dir_name as claude_project_dir_name;
 pub(crate) use codex::CodexFrontend;
 pub(crate) use codex::DEFAULT_COMMAND as DEFAULT_CODEX_COMMAND;
 pub(crate) use codex::compatibility_decision as codex_compatibility_decision;
+#[cfg(test)]
+pub(crate) use codex::override_sessions_dir_for_test as override_codex_sessions_dir_for_test;
 pub(crate) use command_probe::{Budget, CancelToken};
 pub(crate) use controller::pending::PendingLaunch;
 pub(crate) use controller::preparation::PreparedLaunch;
@@ -58,8 +60,6 @@ pub(crate) use controller::readiness::{
     LaunchFailureStage, ReadinessState, ReadinessTracker, classify_stage_failure,
     launch_ready_before_first_turn,
 };
-#[cfg(test)]
-pub(crate) use codex::override_sessions_dir_for_test as override_codex_sessions_dir_for_test;
 pub(crate) use direct_command::parse_launch;
 pub(crate) use frontend::{AgentAction, AgentFrontend};
 pub(crate) use pi::DEFAULT_COMMAND as DEFAULT_PI_COMMAND;
@@ -124,6 +124,12 @@ pub enum AgentError {
     WorkspaceSyncBusy,
     /// An unfinished incoming sync must be recovered before launching.
     WorkspaceSyncInterrupted(String),
+    /// Another TUI or tab has this conversation open.
+    ConversationOpen { workspace: String, title: String },
+    /// An agent of an ended TUI may still be running this conversation.
+    ConversationProtected { address: String, restart: bool },
+    /// The ownership record could not be used.
+    OwnershipUnavailable(String),
     /// A frontend rejected an otherwise valid facade request.
     Frontend(String),
     /// An installed frontend did not answer a launch check in time.
@@ -146,6 +152,18 @@ impl Display for AgentError {
                 formatter.write_str("workspace sync is in progress; retry after it completes")
             }
             Self::WorkspaceSyncInterrupted(detail) => formatter.write_str(detail),
+            Self::ConversationOpen { workspace, title } => write!(
+                formatter,
+                "This conversation is already open in {workspace}, tab {title}."
+            ),
+            Self::ConversationProtected { restart: true, .. } => formatter.write_str(
+                "The TUI that had this conversation ended while starting it. Restart this computer to open it again.",
+            ),
+            Self::ConversationProtected { address, .. } => write!(
+                formatter,
+                "An earlier agent may still be running this conversation. Check it with: brain server release {address}"
+            ),
+            Self::OwnershipUnavailable(message) => formatter.write_str(message),
             Self::Frontend(message) => write!(formatter, "frontend error: {message}"),
             Self::NoAnswer(kind) => write!(
                 formatter,

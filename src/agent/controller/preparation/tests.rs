@@ -39,7 +39,10 @@ impl AgentFrontend for StubFrontend {
         Ok(())
     }
 
-    fn input_for(&self, _action: crate::agent::AgentAction<'_>) -> Result<InputSequence, AgentError> {
+    fn input_for(
+        &self,
+        _action: crate::agent::AgentAction<'_>,
+    ) -> Result<InputSequence, AgentError> {
         Ok(InputSequence::bytes(b""))
     }
 
@@ -122,8 +125,14 @@ fn overlapping_launch_a_drop_preserves_launch_b_capabilities_and_bundle() {
         None,
         AccessPolicy::default(),
     );
-    let prepared_a = Preparation::begin(&ws, &actor, &StubFrontend, &req_a).expect("prepare A");
-    let bundle_a = prepared_a.bundle.as_ref().expect("bundle A").root().to_path_buf();
+    let prepared_a =
+        Preparation::begin(&ws, &actor, &StubFrontend, &req_a, None).expect("prepare A");
+    let bundle_a = prepared_a
+        .bundle
+        .as_ref()
+        .expect("bundle A")
+        .root()
+        .to_path_buf();
 
     // Launch B starts concurrently, creates capabilities_dir and its own artifacts + bundle.
     let cap_dir = ws.paths().capabilities_dir();
@@ -137,18 +146,30 @@ fn overlapping_launch_a_drop_preserves_launch_b_capabilities_and_bundle() {
         None,
         AccessPolicy::default(),
     );
-    let prepared_b = Preparation::begin(&ws, &actor, &StubFrontend, &req_b).expect("prepare B");
-    let bundle_b = prepared_b.bundle.as_ref().expect("bundle B").root().to_path_buf();
+    let prepared_b =
+        Preparation::begin(&ws, &actor, &StubFrontend, &req_b, None).expect("prepare B");
+    let bundle_b = prepared_b
+        .bundle
+        .as_ref()
+        .expect("bundle B")
+        .root()
+        .to_path_buf();
 
     // Launch A fails / is dropped before spawn.
     drop(prepared_a);
 
-    assert!(!bundle_a.exists(), "dropped launch A bundle must be cleaned up");
+    assert!(
+        !bundle_a.exists(),
+        "dropped launch A bundle must be cleaned up"
+    );
     assert!(
         b_cap_file.exists(),
         "launch B capability file must survive overlapping launch A drop"
     );
-    assert!(bundle_b.exists(), "launch B bundle must survive launch A drop");
+    assert!(
+        bundle_b.exists(),
+        "launch B bundle must survive launch A drop"
+    );
     drop(prepared_b);
 }
 
@@ -172,7 +193,7 @@ fn fifo_lifecycle_script_fails_closed_without_blocking_and_pre_spawn_recheck_cat
         None,
         AccessPolicy::default(),
     );
-    let err = Preparation::begin(&ws, &actor, &StubFrontend, &req)
+    let err = Preparation::begin(&ws, &actor, &StubFrontend, &req, None)
         .err()
         .expect("FIFO managed hook must fail closed");
     assert!(
@@ -187,17 +208,26 @@ fn fifo_lifecycle_script_fails_closed_without_blocking_and_pre_spawn_recheck_cat
         include_bytes!("../../../../scripts/agent_session_start_hook.py"),
     )
     .unwrap();
-    let prepared = Preparation::begin(&ws, &actor, &StubFrontend, &req).expect("begin valid");
+    let prepared = Preparation::begin(&ws, &actor, &StubFrontend, &req, None).expect("begin valid");
     std::fs::write(&fifo_path, b"#!/usr/bin/env python3\nprint('tampered')\n").unwrap();
     let mut transport = NoopTransport { spawned: 0 };
     let mut active_bundle = None;
-    let spawn_err = Preparation::spawn(prepared, &StubFrontend, &mut transport, &mut active_bundle)
-        .expect_err("mutated script must fail pre-spawn recheck");
+    let spawn_err = Preparation::spawn(
+        prepared,
+        &StubFrontend,
+        &mut transport,
+        &mut active_bundle,
+        &mut None,
+    )
+    .expect_err("mutated script must fail pre-spawn recheck");
     assert!(
         spawn_err.to_string().contains("changed before spawn"),
         "unexpected recheck error: {spawn_err}"
     );
-    assert_eq!(transport.spawned, 0, "transport.spawn must not run on recheck failure");
+    assert_eq!(
+        transport.spawned, 0,
+        "transport.spawn must not run on recheck failure"
+    );
 }
 
 #[test]
@@ -245,7 +275,7 @@ fn preparation_rejects_mismatched_root_with_same_uuid_before_probing() {
         home.join(".claude/projects"),
     );
     assert!(matches!(
-        Preparation::begin(&ws_a, &actor, &frontend, &req),
+        Preparation::begin(&ws_a, &actor, &frontend, &req, None),
         Err(AgentError::ContextMismatch)
     ));
 }
