@@ -532,6 +532,12 @@ mod pi_frontend {
     include!("startup_migration/pi_frontend.rs");
 }
 
+mod live_ownership {
+    use super::*;
+
+    include!("startup_migration/live_ownership.rs");
+}
+
 mod opencode_removal {
     use super::*;
 

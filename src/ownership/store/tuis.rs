@@ -10,16 +10,7 @@ impl Record {
     pub fn insert_tui(&self, tui: &TuiRow) -> Result<(), RecordError> {
         self.checked(|conn| {
             let transaction = Transaction::new_unchecked(conn, TransactionBehavior::Immediate)?;
-            super::read::contents(&transaction)?;
-            super::claims::validate_contents(&transaction)?;
-            if transaction
-                .prepare("PRAGMA foreign_key_check")?
-                .query([])?
-                .next()?
-                .is_some()
-            {
-                return Err(RecordError::Damaged("orphaned ownership row".to_owned()));
-            }
+            super::read::validated_contents(&transaction)?;
             transaction.execute(
                 "INSERT INTO tuis (tui_id, workspace_id, workspace_name, brain_version, pid,
                                    process_started, live_lock, started_at)

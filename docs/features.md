@@ -3352,11 +3352,18 @@ without making changes. CLI saved-plan removal retains its strict fingerprint
 validation; this speculative interaction is specific to the live TUI.
 
 
-## Live conversation ownership: M3 staging
+## Live conversation ownership
 
-Task 7 records each TUI and every Main, Additional, skill, Email, and SMS launch
-in the machine's per-boot ownership record. These are test builds only until the
-Task 9 migration installs the matching hooks. One TUI per workspace remains the
+Brain 0.125.0 installs the ownership hooks automatically. An update can install
+the binary while older TUIs are open. Brain names the processes that must
+restart and waits to migrate until they close. The next command finishes the
+update. A downgrade waits for all TUIs and servers to close. If Brain cannot
+prove a leftover agent stopped, it keeps the current hooks and tells you which
+conversation is protected. A lost or damaged record requires a computer
+restart before downgrading.
+
+Brain records each TUI and every Main, Additional, skill, Email, and SMS launch
+in the machine's per-boot ownership record. One TUI per workspace remains the
 limit. A known conversation already held by another live TUI is refused with its
 workspace and tab title so it can be closed there. Private tab titles and full
 release addresses are shown in the error UI but omitted from diagnostic logs.

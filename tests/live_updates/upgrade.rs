@@ -34,7 +34,7 @@ fn assert_command_blocked_with_exit_75(fixture: &LiveFixture, command_args: &[&s
     );
 }
 
-fn register_old_tui_guard(fixture: &LiveFixture, version: &str) -> LiveGuard {
+fn register_old_tui_guard(fixture: &LiveFixture, version: &str, compat_epoch: u32) -> LiveGuard {
     LiveGuard::register_at(
         &fixture.home,
         &LiveRecord {
@@ -42,7 +42,7 @@ fn register_old_tui_guard(fixture: &LiveFixture, version: &str) -> LiveGuard {
             kind: LiveKind::Tui,
             pid: std::process::id(),
             version: version.to_owned(),
-            compat_epoch: 1,
+            compat_epoch,
             workspace_id: Some(WorkspaceId::parse(WORKSPACE_ID).unwrap()),
             workspace_name: Some("alpha".to_owned()),
         },
@@ -109,7 +109,7 @@ fn pending_breaking_migration_blocks_ordinary_commands_with_exit_75_and_allows_e
         ),
     )
     .unwrap();
-    let old_tui = register_old_tui_guard(&fixture, "0.113.4");
+    let old_tui = register_old_tui_guard(&fixture, "0.113.4", 1);
 
     assert_command_blocked_with_exit_75(&fixture, &["workspace", "list"]);
     assert_command_blocked_with_exit_75(&fixture, &["skills", "sync"]);
@@ -150,7 +150,7 @@ fn chained_breaking_refresh_defers_and_preserves_earliest_from_version() {
         ),
     )
     .unwrap();
-    let old_tui = register_old_tui_guard(&fixture, "0.112.0");
+    let old_tui = register_old_tui_guard(&fixture, "0.112.0", 1);
     let version = env!("CARGO_PKG_VERSION");
 
     fixture.assert_prepare_and_preflight(&staged, version, &staged_sha, "0.113.4");
@@ -189,4 +189,51 @@ fn chained_breaking_refresh_defers_and_preserves_earliest_from_version() {
     );
     assert_eq!(read_pending_migration(&fixture.home).unwrap(), None);
     assert_recorded_migration_version(&fixture, version);
+}
+
+#[test]
+fn an_open_0_124_tui_defers_the_ownership_migration_and_is_named() {
+    let fixture = LiveFixture::new("0.124.0");
+    let registry = fixture.home.join(".config/brain/env.json");
+    let mut doc: serde_json::Value = serde_json::from_slice(&fs::read(&registry).unwrap()).unwrap();
+    doc["schema_version"] = serde_json::json!(5);
+    fs::write(registry, serde_json::to_vec_pretty(&doc).unwrap()).unwrap();
+    let installed = fixture.bin_dir.join("brain");
+    let installed_sha = LiveFixture::write_stub_executable(&installed, "0.124.0");
+    let (staged, staged_sha) = fixture.stage_current_binary("target");
+    let old_tui = register_old_tui_guard(&fixture, "0.124.0", 4);
+    let version = env!("CARGO_PKG_VERSION");
+    let record = fixture.home.join(".cache/brain/ownership");
+
+    fixture.assert_prepare_and_preflight(&staged, version, &staged_sha, "0.124.0");
+    let apply = fixture.run_refresh_apply(
+        &staged,
+        version,
+        &staged_sha,
+        "0.124.0",
+        &installed,
+        &installed_sha,
+    );
+
+    let stderr = String::from_utf8_lossy(&apply.stderr);
+    assert!(apply.status.success(), "deferred apply failed: {stderr}");
+    assert!(stderr.contains("breaking migrations deferred"), "{stderr}");
+    assert!(stderr.contains("alpha"), "the open TUI is named: {stderr}");
+    assert!(!record.exists(), "nothing is written while it is open");
+
+    let pending = read_pending_migration(&fixture.home).unwrap().unwrap();
+    assert_eq!(pending.required_epoch, 5);
+    assert_eq!(pending.minimum_settler_epoch, Some(5));
+    assert_command_blocked_with_exit_75(&fixture, &["workspace", "list"]);
+    assert_recorded_migration_version(&fixture, "0.124.0");
+    assert!(!record.exists());
+
+    drop(old_tui);
+    let settled = fixture.run(&["workspace", "list"]);
+    assert!(
+        settled.status.success(),
+        "{}",
+        String::from_utf8_lossy(&settled.stderr)
+    );
+    assert!(record.is_dir());
 }

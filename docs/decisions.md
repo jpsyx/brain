@@ -8250,8 +8250,8 @@ name and publishes it after spawn, including multiple renames while it was pendi
 The lease and record keep their complete-row and original-file checks unchanged.
 Main keeps its machine reservation only while its history remains reserved; a
 fresh start releases it after replacing the workspace mapping. Existing D64 cleanup custody
-continues to apply on ordinary and recovery Email/SMS launches. These intermediate
-builds are test-only until Task 9 installs matching M3 lifecycle hooks.
+continues to apply on ordinary and recovery Email/SMS launches. The matching
+lifecycle hooks ship with the 0.125.0 migration.
 
 ## M3 Stop protects missed starts during workspace contention (2026-12-29)
 
@@ -8282,3 +8282,26 @@ protection when the workspace is unavailable and preserves identical-content
 notices published later. Record-directory permissions are part of ownership
 availability at open and every recheck. pi's successful empty-text settlement
 still reaches Stop once because ownership protection does not require an answer.
+
+## Why ownership migration requires a quiet machine to downgrade (0.125.0)
+
+An epoch-4 TUI or server cannot participate in the claim protocol. Epoch 5
+therefore defers the update until older processes exit, even though these
+versions use the same registry and server protocol. Preflight must run before
+the earliest lifecycle writer on every reconciliation. Otherwise it could
+overwrite an edit before the ownership step could refuse it.
+
+An older Brain can reopen a conversation without consulting the ownership
+record. A downgrade first asks each identified leftover agent's own guard
+to stop it and clears only proven-stopped launches. A protected launch, a
+live or unproven TUI, or a lost or damaged record blocks the restore.
+Registration and downgrade share claim and foreign-key checks so an orphaned
+claim cannot disappear behind a join. There is no force option. A second
+writer could corrupt a conversation, and a computer restart proves that no
+process from the earlier boot survives.
+
+The witness lock spans the hook restore. The record is removed only after
+every hook has been restored. Marking the note unfinished before deleting
+the record makes an interrupted removal safe to retry. The note directory
+is removed last. An older agent left by a crash before the upgrade has no
+ownership evidence and is outside this guarantee.

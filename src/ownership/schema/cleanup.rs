@@ -4,6 +4,7 @@ use std::fs;
 use std::os::unix::fs::MetadataExt as _;
 use std::path::Path;
 
+use super::RecordError;
 use super::fs::{exists, ownership_dir};
 use crate::ownership::witness;
 
@@ -61,20 +62,45 @@ pub fn is_present(home: &Path) -> bool {
         || fs::symlink_metadata(witness::witness_dir(home)).is_ok()
 }
 
-/// Delete everything, for a Brain that keeps no record. Interrupted, it leaves
-/// a computer that never had one. Only without a running TUI.
-pub fn remove_all(home: &Path, boot_id: &str) -> std::io::Result<()> {
-    let witnesses = witness::witness_dir(home);
-    if exists(&witnesses)? {
-        witness::Writer::lock(home)
-            .map_err(std::io::Error::other)?
-            .write(boot_id, None)?;
+/// Hold the witness lock across the hook restore. An unusable lock must
+/// refuse a downgrade while all workspaces still have their current hooks.
+pub(crate) struct Removal<'a> {
+    home: &'a Path,
+    boot_id: &'a str,
+    writer: Option<witness::Writer>,
+}
+
+impl<'a> Removal<'a> {
+    pub(crate) fn prepare(home: &'a Path, boot_id: &'a str) -> Result<Self, RecordError> {
+        let writer = exists(&witness::witness_dir(home))?
+            .then(|| witness::Writer::lock(home))
+            .transpose()?;
+        Ok(Self {
+            home,
+            boot_id,
+            writer,
+        })
     }
-    for directory in [ownership_dir(home), witnesses] {
-        match fs::remove_dir_all(directory) {
-            Err(error) if error.kind() != std::io::ErrorKind::NotFound => return Err(error),
-            _ => {}
+
+    pub(crate) fn finish(self) -> std::io::Result<()> {
+        // A crash after deleting the record but before removing its note
+        // must leave a resumable removal, not a false report of a lost record.
+        if let Some(writer) = &self.writer {
+            writer.write(self.boot_id, None)?;
         }
+        for directory in [ownership_dir(self.home), witness::witness_dir(self.home)] {
+            match fs::remove_dir_all(directory) {
+                Err(error) if error.kind() != std::io::ErrorKind::NotFound => return Err(error),
+                _ => {}
+            }
+        }
+        Ok(())
     }
-    Ok(())
+}
+
+/// Delete everything, for a Brain that keeps no record. Only without a running TUI.
+pub fn remove_all(home: &Path, boot_id: &str) -> std::io::Result<()> {
+    Removal::prepare(home, boot_id)
+        .map_err(std::io::Error::other)?
+        .finish()
 }

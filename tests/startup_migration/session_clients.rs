@@ -218,17 +218,17 @@ fn baseline_schema_five_and_minimum_settler_epoch_fence_predecessor_binary() {
         "M2 hook bytes must remain untouched when schema_version=6 refuses"
     );
 
-    // 3. Characterize D50 (M2-F5) pending-upgrade safeguard: a pending.json carrying
-    // `minimum_settler_epoch: 5` (> current epoch 4) is refused and preserved on disk.
+    // D50: a future minimum settler epoch blocks before registry validation.
+    let current_epoch = brain::startup_migration::compat::RUNTIME_COMPAT_EPOCH;
     let pending_path = fixture.home.join(".cache/brain/migrations/pending.json");
     std::fs::create_dir_all(pending_path.parent().unwrap()).unwrap();
     let pending_bytes = serde_json::to_vec_pretty(&serde_json::json!({
         "schema_version": 1,
-        "from_version": "0.124.0",
+        "from_version": env!("CARGO_PKG_VERSION"),
         "to_version": "0.999.0",
-        "from_epoch": 4,
-        "required_epoch": 5,
-        "minimum_settler_epoch": 5,
+        "from_epoch": current_epoch,
+        "required_epoch": current_epoch,
+        "minimum_settler_epoch": current_epoch + 1,
         "target_sha256": "a".repeat(64),
         "created_at": "2026-12-19T00:00:00Z"
     }))
@@ -236,9 +236,10 @@ fn baseline_schema_five_and_minimum_settler_epoch_fence_predecessor_binary() {
     std::fs::write(&pending_path, &pending_bytes).unwrap();
 
     let pending_blocked = fixture.run(&["workspace", "list"]);
-    assert!(
-        !pending_blocked.status.success(),
-        "epoch-4 binary must refuse pending.json requiring minimum_settler_epoch=5"
+    assert_eq!(
+        pending_blocked.status.code(),
+        Some(brain::startup_migration::pending::PENDING_MIGRATION_EXIT_CODE),
+        "a future minimum settler epoch must block even when the required epoch is current"
     );
     assert_eq!(
         std::fs::read(&pending_path).unwrap(),

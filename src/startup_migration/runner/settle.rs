@@ -266,7 +266,7 @@ fn utc_now_rfc3339() -> String {
     chrono::Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Secs, true)
 }
 
-fn incompatible_live_instances(
+pub(super) fn incompatible_live_instances(
     home: &Path,
     required_epoch: u32,
 ) -> Result<Vec<live::LiveInstance>> {

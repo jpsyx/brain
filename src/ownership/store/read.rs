@@ -69,15 +69,41 @@ impl Record {
         })
     }
 
+    /// A downgrade must also see damage that an inner join would hide.
+    pub(crate) fn validated_contents(&self) -> Result<Contents, RecordError> {
+        self.snapshot(validated_contents)
+    }
+
     /// Every TUI, and every launch with its TUI, in start order.
     pub fn contents(&self) -> Result<Contents, RecordError> {
+        self.snapshot(contents)
+    }
+
+    fn snapshot(
+        &self,
+        read: impl FnOnce(&Connection) -> Result<Contents, RecordError>,
+    ) -> Result<Contents, RecordError> {
         self.checked(|conn| {
             let transaction = conn.unchecked_transaction()?;
-            let contents = contents(&transaction)?;
+            let contents = read(&transaction)?;
             transaction.commit()?;
             Ok(contents)
         })
     }
+}
+
+pub(super) fn validated_contents(conn: &Connection) -> Result<Contents, RecordError> {
+    let result = contents(conn)?;
+    super::claims::validate_contents(conn)?;
+    if conn
+        .prepare("PRAGMA foreign_key_check")?
+        .query([])?
+        .next()?
+        .is_some()
+    {
+        return Err(RecordError::Damaged("orphaned ownership row".to_owned()));
+    }
+    Ok(result)
 }
 
 pub(super) fn contents(conn: &Connection) -> Result<Contents, RecordError> {

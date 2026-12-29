@@ -3546,7 +3546,26 @@ launch title after the workspace rename succeeds. This staging step changes no
 workspace or ownership database schema.
 
 
-### Launch ownership grant and binding receipts (M3 Task 8)
+### Live ownership compatibility
+
+| Contract | Brain 0.124.0 | Brain 0.125.0 |
+| --- | --- | --- |
+| Runtime compatibility epoch | 4 | 5 |
+| Shared server control protocol | 3 | 3 |
+| Private launch grant | 1 | 2, adds `tui_id`, `ownership_db`, and `ownership_id` |
+| Machine ownership record | Absent | 1 |
+| Workspace database | 14 | 14 |
+| Workspace registry | 5 | 5 |
+| Users | 1 | 1 |
+| Tasks | 2 | 2 |
+
+The epoch fences live processes even when the registry is already at schema 5.
+A deferred upgrade records 5 as the minimum settler epoch. Saved tabs,
+titles, order, receiver jobs, and answers stay in the workspace database in
+both directions. Reversing the migration removes only the separate machine
+ownership state after the old hooks have been restored.
+
+### Launch ownership grant and binding receipts
 
 `lifecycle/grant.json` uses schema 2. In addition to its existing private
 launch identity and scope, owned launches carry `tui_id`, absolute

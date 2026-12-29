@@ -566,6 +566,25 @@ submodule.
 
 `startup_migration/mod.rs` owns a small ordered table of version boundaries,
 and `startup_migration/runner/` owns step execution, deferred settlement, and the version stamp.
+
+Migration 23, `live_ownership.rs`, introduces epoch 5 at 0.125.0. The installer
+defers across older live TUIs or servers and the direct installer handoff
+refuses an incompatible process. The registry stays at schema 5, so the runner
+checks every ready root and managed hook before even the older lifecycle
+writers run. The ownership step tries to create a private record only when
+neither ownership directory exists. It installs the current hooks and runs
+again on later starts. A TUI still opens and validates this boot's exact
+record before acquiring a server lease. A command that launches no agent
+can continue after a record failure.
+
+On downgrade the exclusive migration checks both legacy process evidence and
+current live locks, verifies all target roots, and holds the witness lock across
+the restore. It validates ownership rows and claim storage before recovery.
+Only the launch guard may signal a leftover agent. After recovery the original
+record must still be current and contain no TUI or launch. The migration
+restores the frozen 0.124.0 hooks, marks removal resumable, then removes the
+record directory followed by the note directory. Older reverse steps run next.
+
 `workspace/setup.rs` owns the four explicit preparatory routes: Repair,
 Create, Attach and Migrate. The first three reuse registry-only preflight and
 transactions; Migrate reuses migration-only bootstrap and the complete rollout
@@ -1041,8 +1060,8 @@ record is busy. The lease retains the committed snapshot before post-commit
 file checks; a lost or unreadable record refuses spawn and preserves queued
 cleanup until the exact original is usable again. Claiming, upkeep, shutdown
 (including already quiescent controllers), and leaving retry this custody.
-Existing controllers without ownership retain their neutral launch
-path; production TUI attachment is a later M3 task.
+Production TUI controllers receive ownership at startup. Neutral test
+controllers may omit it.
 
 Owned controllers reject a second spawn while their current lease is held.
 Before a new spawn attempt, `AgentTransport::prepare_spawn` checks transport
@@ -2825,7 +2844,9 @@ if `ClaimOutcome::Changed` because the row moved on).
 ownership can inspect whether a TUI's kernel-flocked live lock is still held
 without modifying or removing it.
 
-**TUI integration (Task 7, test builds only until Task 9):** `AppInit` and
+**TUI integration**
+
+`AppInit` and
 `AppContext` carry the shared optional `Ownership`; immutable config refresh
 preserves it, and production startup always supplies it. `controller_for_transport`
 and the separate recovery controller both receive it. Manual requests name Main
@@ -2835,8 +2856,8 @@ even if the current TUI selects another one. Additional renames update the works
 mapping and visible tab immediately. The machine title changes only for a spawned
 controller; accepted preparations reload the saved name and publish it after spawn.
 This preserves the pending lease's exact snapshot if preparation is canceled.
-Neutral unit fixtures deliberately use `None`. No M3 hook installation, periodic
-maintenance, or migration is enabled by this step.
+Neutral unit fixtures deliberately use `None`. The 0.125.0 migration installs
+the matching hooks. Periodic ownership maintenance is a separate step.
 
 Registration decodes existing TUI, launch, and claim rows before inserting its TUI,
 inside the same immediate transaction. Missing claim columns or invalid lookup
@@ -3829,7 +3850,9 @@ pending deletions and restore current authoritative rows on rejection.
 - **Change Log (2026-12-25, v0.124.0 OpenCode Removal):** Brain runs Claude, Codex, and pi. The OpenCode adapter, plugin, probes, and session discovery are gone, along with the controller seams only it used (`resume_candidate_exists_with`, `resume_candidate_exists_pinned_with`, `can_resume_response_session_pinned`) and the start bridge's deferred-ready path. `src/startup_migration/opencode_removal.rs` is migration #22 (`RUNTIME_COMPAT_EPOCH = 4`): it removes the installed files, archives saved sessions (`src/state/retired_frontend.rs`), and clears the env values; `down` restores the exact 0.123.1 state. Older migrations keep their frozen OpenCode assets, because their `down` paths still write them for the releases that expect them.
 
 
-**Hook integration (Task 8 staging):** controller preparation writes grant 2
+**Hook integration**
+
+Controller preparation writes grant 2
 with the captured TUI and exact boot-record identity. The standalone start and
 stop hooks share parity-checked ownership helpers for checked existing-record
 opens, claiming, revision-guarded binding/rollback, and content-free refusal.
@@ -3848,5 +3871,9 @@ If workspace open, setup, or transaction start fails, Stop closes any connection
 ID. That protective attempt cannot reconcile pending proof or publish completion.
 Manual/receiver and skill paths retain their different receipt/bind write orders. pi forwards successful
 empty-text settlements once for ownership protection without publishing an answer.
-pi and delegated receiver bridges accept the same grant version. The migration and product
-activation remain Task 9; Task 8 builds are test-only.
+pi and delegated receiver bridges accept the same grant version.
+
+- **Change log (2026-12-29, 0.125.0)** Migration 23 installs the ownership
+  bridges and reverses to the four frozen 0.124.0 assets. The TUI and hook
+  sections now describe production registration and grant 2. The compatibility
+  epoch is 5 and the control protocol is still 3.

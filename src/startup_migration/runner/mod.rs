@@ -135,6 +135,20 @@ pub fn run_installer(args: &crate::cli::InternalMigrationArgs) -> Result<()> {
             "startup migration: taking the invocation lock failed: {error:#}"
         ));
     })?;
+    // A direct handoff has no staged binary to publish with a pending marker.
+    // It must stop before crossing the epoch of a live TUI or server.
+    if from <= to {
+        let epoch = super::recorded_compat_epoch(to);
+        let blocking = settle::incompatible_live_instances(&home, epoch)?
+            .into_iter()
+            .map(|instance| instance.label())
+            .collect::<Vec<_>>();
+        anyhow::ensure!(
+            blocking.is_empty(),
+            "Restart older Brain processes before upgrading ({})",
+            blocking.join(", ")
+        );
+    }
     run_explicit(&args.from_version, &args.to_version)
 }
 

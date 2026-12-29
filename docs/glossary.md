@@ -153,7 +153,7 @@ ownership to clear. It is held by `BrainPanelState` and has no running tab yet.
 
 | Plain English | What it means | Code / storage |
 | --- | --- | --- |
-| **TUI ID** (`tui_id`) | The random identifier assigned to one run of the persistent shell. It gets a new random `tui_id` each time, including after **Restart brain**. | `ownership::model::TuiId`; registered by `tui::runtime::ownership` before the server lease (Task 7 staging) |
+| **TUI ID** (`tui_id`) | The random identifier assigned to one run of the persistent shell. It gets a new random `tui_id` each time, including after **Restart brain**. | `ownership::model::TuiId`; registered by `tui::runtime::ownership` before the server lease |
 | **launch** | One attempt to start one agent. Its identity is the existing launch nonce. | `ownership::model::LaunchRow` |
 | **native conversation** | A frontend plus the session ID that frontend uses, such as `codex` and a UUID. | `ownership::model::NativeConversation` |
 | **ownership record** | The machine-local SQLite file that lists TUIs, launches, and claims. | `src/ownership/` |

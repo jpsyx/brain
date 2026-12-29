@@ -5,6 +5,7 @@ pub(super) mod error;
 pub(super) mod fs;
 mod record;
 
+pub(crate) use cleanup::Removal;
 pub use cleanup::{is_present, remove_all, remove_earlier_boots};
 pub use error::RecordError;
 #[cfg_attr(not(test), expect(unused_imports))]

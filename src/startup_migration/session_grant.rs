@@ -37,14 +37,14 @@ pub(super) fn preflight_and_publish_v5_barrier(home: &Path) -> Result<()> {
     let Some(roots) = validate_registry_and_roots(&store, home, true)? else {
         return Ok(());
     };
-    if !registry_needs_v5_upgrade(&store)? {
-        return Ok(());
+    // Epochs four and five share schema v5. Even a current registry needs
+    // this check before lifecycle reconciliation can replace an edited hook.
+    let needs_registry_upgrade = registry_needs_v5_upgrade(&store)?;
+    verify_ready_roots(&roots, home)?;
+    if needs_registry_upgrade {
+        upgrade_registry_in_transaction(&store)?;
     }
-    for root in &roots {
-        verify_safe_workspace_root(root, home)?;
-        transition::verify_workspace(root)?;
-    }
-    upgrade_registry_in_transaction(&store)
+    Ok(())
 }
 
 /// Upgrade all ready registered workspaces under `home` to the M2 grant-aware
@@ -58,10 +58,7 @@ pub(super) fn up(home: &Path) -> Result<()> {
     if !needs_registry_upgrade && roots.iter().all(|root| workspace_hooks_already_current(root)) {
         return Ok(());
     }
-    for root in &roots {
-        verify_safe_workspace_root(root, home)?;
-        transition::verify_workspace(root)?;
-    }
+    verify_ready_roots(&roots, home)?;
     // D52 durable old-refused barrier FIRST: once schema v5 is committed,
     // any interrupted prefix before all hooks finish is fenced from M1 clients.
     if needs_registry_upgrade {
@@ -123,7 +120,7 @@ fn registry_needs_v5_upgrade(store: &RegistryStore) -> Result<bool> {
     Ok(crate::workspace::registry::upgrade_registry_to_current(&doc).is_some())
 }
 
-fn workspace_hooks_already_current(root: &Path) -> bool {
+pub(super) fn workspace_hooks_already_current(root: &Path) -> bool {
     const CURRENT_SCRIPTS: [(&str, &[u8]); 4] = [
         (
             "agent_session_start_hook.py",
@@ -243,7 +240,15 @@ pub(super) fn validate_registry_and_roots(
     Ok(Some(roots.into_iter().collect()))
 }
 
-fn verify_safe_workspace_root(root: &Path, home: &Path) -> Result<()> {
+pub(super) fn verify_ready_roots(roots: &[PathBuf], home: &Path) -> Result<()> {
+    for root in roots {
+        verify_safe_workspace_root(root, home)?;
+        transition::verify_workspace(root)?;
+    }
+    Ok(())
+}
+
+pub(super) fn verify_safe_workspace_root(root: &Path, home: &Path) -> Result<()> {
     let meta = fs::symlink_metadata(root)
         .with_context(|| format!("inspect workspace root {}", root.display()))?;
     ensure!(

@@ -522,8 +522,8 @@ conversation before spawning, commits the uncertain spawning window, and passes
 that launch's guard to the transport. Fresh Claude/pi interactive IDs are known;
 fresh Codex and receiver IDs are learned from the start hook. The process ID
 recorded after spawning is the guard's, which leads the whole agent group.
-The ordinary TUI attaches ownership in a later M3 task; controllers without it
-continue to use the existing launch path.
+The ordinary TUI attaches ownership to both regular and recovery controllers.
+Neutral test controllers can omit it.
 
 Transport reuse is checked before the controller enters the spawn window.
 A PTY that still owns a live child or descendants refuses at this boundary,
@@ -2917,10 +2917,9 @@ controller factory and the separate recovery controller. Every actual request
 names its role and title; fresh receiver placeholder IDs remain unclaimed, while
 recovery claims its exact known native ID under the persisted frontend. Claude
 and pi fresh interactive launches claim their supplied ID; Codex waits for native
-binding. Neutral fixtures may still omit ownership. Task 8 now carries the
-record identity in grant 2 and claims native hook events. These builds remain
-test-only until Task 9 installs the matching hooks and migration. The
-compatibility epoch and protocol remain unchanged.
+binding. Neutral fixtures may still omit ownership. Grant 2 carries the
+record identity for native hook events. Brain 0.125.0 requires compatibility
+epoch 5 and retains control protocol 3.
 
 TUI registration validates stored ownership rows and claim storage in the same
 immediate transaction that inserts the TUI, before acquiring the server lease.
@@ -2938,7 +2937,21 @@ Cancellation therefore retains the original complete-row cleanup authority witho
 changing the record's revision or file-identity checks.
 
 
-### M3 hook ownership and binding (Task 8 staging)
+### Ownership hook installation and binding
+
+Brain 0.124.0 installs the grant-1 start and stop hooks, the receiver
+observation bridge, and the pi extension in `.brain/hooks/`. Brain 0.125.0
+installs their grant-2 counterparts for Claude, Codex, and pi. The managed
+files are `agent_session_start_hook.py`, `agent_session_stop_hook.py`,
+`receiver_observation_bridge.py`, and `pi_brain_extension.ts`. The three
+Python files use mode `0755` and the extension uses `0644`.
+
+Startup recognizes earlier shipped bytes and checks every ready workspace
+before replacing a file. Local edits block replacement. Downgrading past
+0.125.0 restores the exact 0.124.0 bytes from
+`src/startup_migration/assets/v0_124_0/` before any older migration runs.
+A workspace without a managed hook directory is left for the target version
+to initialize.
 
 Every Claude, Codex, and pi start and stop event goes through the same Python
 bridges. Private launch grant schema 2 adds `tui_id`, `ownership_db`, and
