@@ -34,6 +34,7 @@ impl App {
             actor,
             transport,
         )
+        .with_ownership(self.context.ownership())
     }
 
     /// Run the selected adapter's semantic "new conversation" sequence in the

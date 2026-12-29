@@ -11,6 +11,7 @@ use crate::tui::{App, TuiExit, TuiLaunch};
 mod active_logs;
 pub(super) mod builder;
 mod legacy;
+mod ownership;
 mod shutdown;
 pub(crate) mod terminal;
 pub(super) mod tick;
@@ -24,6 +25,7 @@ pub(crate) struct TuiRuntime {
     terminal: TerminalSession,
     app: App,
     server_lease: Option<HeartbeatWorker>,
+    ownership: Option<crate::ownership::handle::Ownership>,
     legacy: LegacyServices,
     lifecycle: RuntimeLifecycle,
     // Declared before `singleton` so both release only after orderly shutdown.
@@ -45,6 +47,7 @@ impl TuiRuntime {
         let mut lifecycle = RuntimeLifecycle::new();
         for stage in [
             shutdown::AcquisitionStage::WorkspaceSingleton,
+            shutdown::AcquisitionStage::Ownership,
             shutdown::AcquisitionStage::ServerLease,
             shutdown::AcquisitionStage::Terminal,
             shutdown::AcquisitionStage::Application,
@@ -54,6 +57,7 @@ impl TuiRuntime {
         }
         Ok(Self {
             terminal: TerminalSession::noop_for_test(),
+            ownership: app.context.ownership(),
             app,
             server_lease: None,
             legacy: LegacyServices::default(),
@@ -132,6 +136,11 @@ impl TuiRuntime {
                     if let Err(error) = self.app.release_manual_session_locks() {
                         crate::logging::log(format!("session lock release failed: {error:#}"));
                         settlement_errors.push(format!("session lock release: {error:#}"));
+                    }
+                }
+                ShutdownStage::LeaveOwnership => {
+                    if let Some(text) = self.ownership.as_ref().and_then(ownership::leave) {
+                        settlement_errors.push(text);
                     }
                 }
                 ShutdownStage::RestoreTerminal => terminal_result = self.terminal.restore(),

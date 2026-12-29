@@ -376,3 +376,5 @@ fn progressed_stale_job_is_not_rerun_before_recovery_policy_exists() {
         ReceiverJobState::Processing
     );
 }
+
+mod ownership;

@@ -1190,3 +1190,12 @@ env setters do not bypass startup.
 Skill sessions automatically wait for active workspace sync before retrying a contended
 launch. This transient pending state introduces no configuration variable and is not
 persisted across TUI restarts.
+
+
+### M3 ownership staging
+
+Task 7 test builds register TUI ownership automatically, without a config or env
+switch. Refreshing workspace config preserves the same runtime registration.
+The ownership database and witness are machine state under the home directory,
+independent of portable workspace settings. Deployment remains blocked until the
+Task 9 migration installs the matching lifecycle hooks.

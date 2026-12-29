@@ -3520,3 +3520,20 @@ Possibly started launches stay on the existing exit-proof path. Busy, lost, or
 damaged record errors retain queued snapshots; when the same original file
 returns, cleanup still requires the complete row to match. A lost or replaced
 record never receives a retry write.
+
+
+### TUI ownership context and launch names (Task 7)
+
+`AppInit`, `AppContextInit`, and `AppContext` carry `Option<Ownership>` for one
+runtime registration; production startup supplies `Some`, neutral fixtures use
+`None`, and config replacement preserves the same handle. Main uses role `main`
+and title `Brain`; Additional and skill launches use their displayed title.
+Ordinary and recovery receiver requests use `email`/`Email` or `sms`/`SMS`.
+Recovery's recorded frontend comes from its durable conversation binding.
+
+Main's machine claim becomes `reserved` only after successful launch and proven
+exit. A fresh replacement releases that old reservation, and runtime leave drops
+it at quit. A failed exact reopen releases its failed machine claim while keeping
+the workspace database reservation. Additional rename updates the same instance's
+launch title after the workspace rename succeeds. This staging step changes no
+workspace or ownership database schema.

@@ -30,6 +30,11 @@ impl App {
                 ));
                 error
             })?;
+        if let Some(ownership) = self.context.ownership()
+            && let Err(error) = ownership.rename(id.as_str(), record.name.as_str())
+        {
+            crate::logging::log(format!("ownership tab rename failed: {error:?}"));
+        }
         self.brain
             .rename_manual_session(tab_id, &record)
             .map_err(|error| {

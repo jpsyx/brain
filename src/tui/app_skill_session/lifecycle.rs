@@ -159,6 +159,10 @@ impl App {
             SessionPlan::fresh(session),
             Some(crate::skill_session::prompt::launch_prompt(&spec.prompt)),
             self.context.access_mode(),
+        )
+        .with_session_role(
+            crate::ownership::model::SessionRole::Skill,
+            spec.title.clone(),
         );
         if let Some(plan) = capability_plan {
             request = request.with_capability_plan(plan);

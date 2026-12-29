@@ -10,6 +10,19 @@ use crate::tui::receiver::{
 };
 use crate::tui::state::AppServices;
 
+/// Receiver runs always have a remote channel.
+pub(super) const fn receiver_role(
+    channel: crate::actor::Channel,
+) -> (crate::ownership::model::SessionRole, &'static str) {
+    use crate::ownership::model::SessionRole;
+    match channel {
+        crate::actor::Channel::Email => (SessionRole::Email, "Email"),
+        crate::actor::Channel::Sms | crate::actor::Channel::Interactive => {
+            (SessionRole::Sms, "SMS")
+        }
+    }
+}
+
 mod preparing;
 mod probing;
 

@@ -21,6 +21,7 @@ use crate::tui::state::{
 use crate::tui::status_warning::receiver_phone_warning;
 
 pub(crate) struct AppInit {
+    pub(crate) ownership: Option<crate::ownership::handle::Ownership>,
     pub(crate) command_context: crate::workspace::CommandContext,
     pub(crate) view: crate::tasks::view::ViewSpec,
     pub(crate) task_options: crate::tasks::view::TaskViewOptions,
@@ -71,6 +72,7 @@ impl App {
     pub(crate) fn new(init: AppInit) -> Self {
         let AppInit {
             command_context,
+            ownership,
             view,
             task_options,
             today,
@@ -142,6 +144,7 @@ impl App {
         );
         let context = AppContext::new(AppContextInit {
             command: command_context,
+            ownership,
             config,
             agent_kind,
             agent_command,

@@ -1,14 +1,16 @@
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) enum AcquisitionStage {
     WorkspaceSingleton,
+    Ownership,
     ServerLease,
     Terminal,
     Application,
     BackgroundServices,
 }
 
-const ACQUISITION_ORDER: [AcquisitionStage; 5] = [
+const ACQUISITION_ORDER: [AcquisitionStage; 6] = [
     AcquisitionStage::WorkspaceSingleton,
+    AcquisitionStage::Ownership,
     AcquisitionStage::ServerLease,
     AcquisitionStage::Terminal,
     AcquisitionStage::Application,
@@ -24,10 +26,11 @@ pub(super) enum ShutdownStage {
     StopWatcher,
     ReleaseSyncLease,
     ReleaseSessionLocks,
+    LeaveOwnership,
     RestoreTerminal,
 }
 
-const SHUTDOWN_ORDER: [ShutdownStage; 8] = [
+const SHUTDOWN_ORDER: [ShutdownStage; 9] = [
     ShutdownStage::StopServerLease,
     ShutdownStage::ShutdownReceiverRuntime,
     ShutdownStage::ShutdownAgentControllers,
@@ -35,6 +38,7 @@ const SHUTDOWN_ORDER: [ShutdownStage; 8] = [
     ShutdownStage::StopWatcher,
     ShutdownStage::ReleaseSyncLease,
     ShutdownStage::ReleaseSessionLocks,
+    ShutdownStage::LeaveOwnership,
     ShutdownStage::RestoreTerminal,
 ];
 
@@ -164,6 +168,7 @@ mod tests {
         let mut lifecycle = RuntimeLifecycle::new();
         for stage in [
             AcquisitionStage::WorkspaceSingleton,
+            AcquisitionStage::Ownership,
             AcquisitionStage::ServerLease,
             AcquisitionStage::Terminal,
             AcquisitionStage::Application,
@@ -203,6 +208,7 @@ mod tests {
                 ShutdownStage::StopWatcher,
                 ShutdownStage::ReleaseSyncLease,
                 ShutdownStage::ReleaseSessionLocks,
+                ShutdownStage::LeaveOwnership,
                 ShutdownStage::RestoreTerminal,
             ]
         );

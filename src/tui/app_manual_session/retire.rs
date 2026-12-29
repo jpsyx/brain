@@ -20,6 +20,14 @@ pub(in crate::tui) enum MainRetireReason {
 }
 
 impl App {
+    pub(in crate::tui) fn release_reserved_main_claim(&self) {
+        if let Some(ownership) = self.context.ownership()
+            && let Err(error) = ownership.release_reserved_main()
+        {
+            crate::logging::log(format!("reserved Main stays claimed: {error:?}"));
+        }
+    }
+
     /// Explicitly close Main (from `Ctrl+X` or palette Close) into a
     /// process-owned reservation until TUI quit.
     #[allow(dead_code)] // Wired into Ctrl+X and Close picker in Task 19.
@@ -222,6 +230,9 @@ impl App {
         self.brain.disarm_resume_arrival();
         self.reconcile_brain_after_change(old_handles);
         self.reload_after_brain();
+        if !matches!(self.brain.main_history(), MainHistoryState::Reserved(_)) {
+            self.release_reserved_main_claim();
+        }
         true
     }
 }

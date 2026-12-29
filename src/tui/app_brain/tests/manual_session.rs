@@ -9,6 +9,7 @@ mod close;
 mod failure_feedback;
 mod launch_races;
 mod manual_set;
+mod ownership;
 mod palette;
 mod readiness_queue;
 mod recurring;

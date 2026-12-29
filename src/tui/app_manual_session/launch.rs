@@ -296,6 +296,16 @@ impl App {
                 ("BRAIN_RESPONSE_ID".to_owned(), response_id.clone()),
                 ("BRAIN_RESPONSE_DIR".to_owned(), responses_dir),
             ]);
+            let (role, title) = match &target {
+                ManualLaunchTarget::Main => (
+                    crate::ownership::model::SessionRole::Main,
+                    crate::manual_session::MAIN_SESSION_TITLE,
+                ),
+                ManualLaunchTarget::Additional { record, .. } => (
+                    crate::ownership::model::SessionRole::Additional,
+                    record.name.as_str(),
+                ),
+            };
             let mut request = LaunchRequest::from_trusted_context(
                 workspace,
                 actor,
@@ -303,6 +313,7 @@ impl App {
                 prompt_owned,
                 access_mode,
             )
+            .with_session_role(role, title)
             .with_launch_generation(launch_generation)
             .with_hook_metadata(hooks)
             .with_preparation_controls(budget, cancel);
@@ -428,6 +439,7 @@ impl App {
                 .register_fresh_manual_session(&record, pid, &scope)?;
         }
         if reserved_main.is_some() && resumed_session_id.is_none() {
+            self.release_reserved_main_claim();
             // The fresh session now holds Main's mapping, so the reserved session
             // is gone and quit must not checked-release it.
             self.brain

@@ -129,6 +129,7 @@ pub(crate) const APP_COMPOSITION_FIELDS: &[(&str, &str)] = &[
 
 pub(crate) const CONTEXT_FIELDS: &[&str] = &[
     "command",
+    "ownership",
     "config",
     "agent_kind",
     "agent_command",

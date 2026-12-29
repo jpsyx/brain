@@ -126,27 +126,38 @@ impl RuntimeBuilder {
             self.acquire_workspace_boundary()
         })?;
         let live = self.register_live_tui_and_handoff_guard()?;
-        let server_lease = timed_stage("start_server_lease", || self.start_server_lease())?;
-        let startup_resources = StartupResources::new(server_lease);
-        let prepared =
-            startup_resources.prepare(|server_lease| self.prepare_runtime(server_lease))?;
-        let lifecycle = self.lifecycle;
-        let runtime = prepared.finish(|prepared, server_lease| {
-            let PreparedRuntime {
-                terminal,
-                app,
-                legacy,
-            } = prepared;
-            TuiRuntime {
-                terminal,
-                app,
-                server_lease: Some(server_lease),
-                legacy,
-                lifecycle,
-                _live: live,
-                singleton,
-            }
-        });
+        let ownership = timed_stage("register_ownership", || {
+            let ownership =
+                super::ownership::register(&self.launch()?.command_context.workspace, &live)?;
+            self.lifecycle
+                .record_acquired(AcquisitionStage::Ownership)?;
+            Ok(ownership)
+        })?;
+        let runtime = super::ownership::complete_startup(&ownership, |ownership| {
+            let server_lease = timed_stage("start_server_lease", || self.start_server_lease())?;
+            let startup_resources = StartupResources::new(server_lease);
+            let prepared = startup_resources
+                .prepare(|server_lease| self.prepare_runtime(server_lease, &ownership))?;
+            let lifecycle = self.lifecycle;
+            let runtime = prepared.finish(|prepared, server_lease| {
+                let PreparedRuntime {
+                    terminal,
+                    app,
+                    legacy,
+                } = prepared;
+                TuiRuntime {
+                    terminal,
+                    app,
+                    server_lease: Some(server_lease),
+                    ownership: Some(ownership),
+                    legacy,
+                    lifecycle,
+                    _live: live,
+                    singleton,
+                }
+            });
+            Ok(runtime)
+        })?;
         publish_active_logs_sidecar(runtime.app.context.workspace().paths());
         crate::logging::log(format!(
             "tui startup complete elapsed_ms={}",
@@ -176,11 +187,15 @@ impl RuntimeBuilder {
         Ok(live)
     }
 
-    fn prepare_runtime(&mut self, server_lease: &HeartbeatWorker) -> Result<PreparedRuntime> {
+    fn prepare_runtime(
+        &mut self,
+        server_lease: &HeartbeatWorker,
+        ownership: &crate::ownership::handle::Ownership,
+    ) -> Result<PreparedRuntime> {
         let assignment = timed_stage("prepare_assignment", || self.prepare_assignment())?;
         let terminal = timed_stage("acquire_terminal", || self.acquire_terminal())?;
         let (mut app, startup_destination) = timed_stage("build_application", || {
-            self.build_application(server_lease, assignment)
+            self.build_application(server_lease, ownership, assignment)
         })?;
         let restore_started = Instant::now();
         Self::launch_initial_agent_sessions(&mut app, startup_destination);
@@ -254,6 +269,7 @@ impl RuntimeBuilder {
     fn build_application(
         &mut self,
         server_lease: &HeartbeatWorker,
+        ownership: &crate::ownership::handle::Ownership,
         assignment: (
             crate::tasks::task::AssignmentContext,
             Option<crate::users::UserId>,
@@ -318,6 +334,7 @@ impl RuntimeBuilder {
             });
         let receiver = crate::tui::receiver::ReceiverRuntime::new(receiver_enabled);
         let app = App::new(AppInit {
+            ownership: Some(ownership.clone()),
             command_context,
             view,
             task_options,

@@ -75,7 +75,8 @@ impl App {
             configured_command,
             actor,
             transport,
-        );
+        )
+        .with_ownership(self.context.ownership());
         let now = std::time::Instant::now();
         let Some(budget) = crate::agent::Budget::for_duration(
             now,

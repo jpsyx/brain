@@ -4,6 +4,9 @@ use crate::tui::app_state::AppInit;
 mod session_support;
 pub(crate) use session_support::*;
 
+mod ownership;
+pub(super) use ownership::*;
+
 mod recording;
 pub(super) use recording::*;
 
@@ -143,6 +146,7 @@ pub(super) fn test_app_with_instance(
     let scope = SessionScope::new(agent_kind, context.workspace.id(), context.actor.clone());
     let manual_sessions = db.manual_sessions(&scope).expect("manual sessions");
     App::new(AppInit {
+        ownership: None,
         command_context: context,
         view,
         task_options,

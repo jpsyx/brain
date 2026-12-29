@@ -135,6 +135,7 @@ fn assert_frontend_recovery_lifecycle(
     drop(app);
 
     let mut restarted = test_app(&temporary, &cli, reconstructed_default(kind));
+    let _ownership = attach_ownership(&mut restarted, &temporary);
     restarted.receiver.record_intent(true);
     restarted
         .services
@@ -150,6 +151,13 @@ fn assert_frontend_recovery_lifecycle(
         }
     }
 
+    let owned = owned_launches(&temporary);
+    assert_eq!(owned.len(), 1, "{kind:?} recovery ownership");
+    assert_eq!(owned[0].role, crate::ownership::model::SessionRole::Email);
+    assert_eq!(owned[0].tab_title, "Email");
+    assert_eq!(owned[0].frontend, kind);
+    assert_ne!(kind, restarted.context.agent_kind());
+    assert_eq!(owned[0].native_id.as_deref(), Some(native_session.as_str()));
     let recovered = db.receiver_job(stalled.job_id()).unwrap().unwrap();
     assert!(
         recovered.state() == ReceiverJobState::Launched,
@@ -254,6 +262,7 @@ fn assert_frontend_recovery_lifecycle(
         restarted.brain.receiver_run_observations().is_empty(),
         "{kind:?}"
     );
+    assert!(owned_launches(&temporary).is_empty());
     restarted.tick_receiver();
     assert_ne!(
         db.receiver_job(later.job_id()).unwrap().unwrap().state(),

@@ -1,12 +1,14 @@
 use std::path::{Path, PathBuf};
 
 use crate::config::Config;
+use crate::ownership::handle::Ownership;
 use crate::server::{IngressId, lifecycle::LeaseId};
 use crate::session::AgentKind;
 use crate::workspace::{CommandContext, WorkspaceContext};
 
 pub(crate) struct AppContextInit {
     pub(crate) command: CommandContext,
+    pub(crate) ownership: Option<Ownership>,
     pub(crate) config: Config,
     pub(crate) agent_kind: AgentKind,
     pub(crate) agent_command: String,
@@ -18,6 +20,7 @@ pub(crate) struct AppContextInit {
 
 pub(crate) struct AppContext {
     command: CommandContext,
+    ownership: Option<Ownership>,
     config: Config,
     agent_kind: AgentKind,
     agent_command: String,
@@ -35,6 +38,7 @@ impl AppContext {
         let db_path = init.command.workspace.paths().state_db();
         Self {
             command: init.command,
+            ownership: init.ownership,
             config: init.config,
             agent_kind: init.agent_kind,
             agent_command: init.agent_command,
@@ -45,6 +49,18 @@ impl AppContext {
             server_ingress: init.server_ingress,
             server_local_capability: init.server_local_capability,
         }
+    }
+
+    #[must_use]
+    pub(crate) fn ownership(&self) -> Option<Ownership> {
+        self.ownership.clone()
+    }
+
+    #[cfg(test)]
+    pub(crate) fn with_ownership_for_test(&self, ownership: Ownership) -> Self {
+        let mut context = self.replacing_config(self.config.clone());
+        context.ownership = Some(ownership);
+        context
     }
 
     #[must_use]
@@ -127,6 +143,7 @@ impl AppContext {
     pub(crate) fn replacing_config(&self, config: Config) -> Self {
         Self {
             command: self.command.clone(),
+            ownership: self.ownership(),
             config,
             agent_kind: self.agent_kind,
             agent_command: self.agent_command.clone(),
@@ -143,6 +160,7 @@ impl AppContext {
     pub(crate) fn replacing_agent_command_for_test(&self, agent_command: &str) -> Self {
         Self {
             command: self.command.clone(),
+            ownership: self.ownership(),
             config: self.config.clone(),
             agent_kind: self.agent_kind,
             agent_command: agent_command.to_owned(),
@@ -204,6 +222,7 @@ mod tests {
     fn context(home: &Path, config: Config) -> AppContext {
         AppContext::new(AppContextInit {
             command: command_context(home),
+            ownership: None,
             config,
             agent_kind: AgentKind::Codex,
             agent_command: "codex --profile brain".to_owned(),

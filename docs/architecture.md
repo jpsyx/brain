@@ -153,7 +153,7 @@ tui::run_tui(TuiLaunch) (thin persistent-shell facade)
  │   TaskViewOptions, then moves the resolved view, task rows, selector state,
  │   and workspace context into TuiLaunch
  └─→ TuiRuntime::start(TuiLaunch)
-      ├─→ named startup stages own singleton, server lease, terminal,
+      ├─→ named startup stages own singleton, live ownership, server lease, terminal,
       │   App/session state, watcher, and periodic puller
       ├─→ command_context.workspace.root()   (immutable selected root snapshot)
       ├─→ build_search(brain_root)            (entry::collect over all buckets → picker::App)
@@ -214,7 +214,7 @@ rule applies across the large runtime families:
 | Shared HTTP server | `server/mod.rs` | `server/request.rs` owns request dispatch; `workspace_route/loader.rs` owns verified context loading; `lifecycle/table/mutation.rs` owns lease mutations; `receiver/http/email/fetch.rs` owns Resend retrieval and parsing |
 | Durable receiver state | `state/receiver/` | `identity.rs` owns logical conversation identity; `job_state.rs` owns lifecycle transitions; `recovery_policy.rs`, `delivery_policy.rs`, and `fallback.rs` own the clock-injected recovery, provider retry, and frozen-authority fallback decisions; `schema.rs` owns the receiver schema coordinator and the thin `schema/delivery.rs` coordinator delegates v12 contract, repair, legacy-notice, fallback-success, index, cleanup, and downgrade work to focused modules under `schema/delivery/`; `model/delivery/` owns validated immutable envelopes and redacted status; `store/response_intent.rs` freezes semantic notices and acknowledgements; `store/completion/` owns the atomic final-answer transaction; `store/control.rs` owns atomic `/new`, `/restart`, dropped-job notice, and acknowledgement transactions; `store/delivery/{claim,decode,result,status}.rs` own generic exact response claims, typed row decoding, result CAS, and content-free counts; the thin `store/delivery/reconciliation.rs` coordinator delegates semantic repair and retry/requeue work to focused children; `store/answer_cleanup.rs` owns post-answer cleanup; `store/reconciliation.rs` and `store/claim/` own recovery repair and FIFO selection; `store/session.rs` owns exact receiver registration and release |
 | Sync engine | `crates/brain-sync` (capture, publish, discover, materialize, runner, scheduler) and `sync/v2/` (Brain's table adapters, runner client, commands) | The engine receives paths and two traits, `Remote` and `TableAdapter`, and never reads Brain's config. `remote/daemon/` isolates the rclone daemon, and `sync/v2/table/owner.rs` holds the task-store lock. The legacy `sync/csv_sync`, `sync/command/reporting.rs` and `sync/run/` remain for protocol 1 only |
-| TUI | `tui/runtime/mod.rs` and focused state/coordinator modules | `runtime/builder.rs` owns ordered startup acquisition and application assembly; `runtime/mod.rs` owns process-lifetime execution and resources; `state/tasks.rs` owns task-list view, query, selection, and layout state; `state/shell.rs` owns main-view, focus, search, logs, layout, and active-tab navigation, with `state/shell/tree.rs` holding its brain-directory sub-view surface; `runtime/tick.rs` owns the sole recurring receiver-consumer call; `runtime/shutdown.rs` pins acquisition and teardown state; `runtime/terminal.rs` owns `/dev/tty`, ratatui, and terminal-mode restoration; `receiver/runtime.rs` owns bounded effects for the durably authorized run, never endpoint or queue authority; `app_brain/launch/session.rs` owns Main selection and prompt queueing; `app_manual_session/launch.rs` owns shared Manual launch; `app_actions/triage/decision.rs` owns pure triage decisions; `palette/command/catalog.rs` owns the command catalog |
+| TUI | `tui/runtime/mod.rs` and focused state/coordinator modules | `runtime/builder.rs` owns ordered startup acquisition and application assembly; `runtime/mod.rs` owns process-lifetime execution and resources; `runtime/ownership.rs` registers this TUI in the per-boot record, unwinds failed startup registration, and leaves after session cleanup; `state/tasks.rs` owns task-list view, query, selection, and layout state; `state/shell.rs` owns main-view, focus, search, logs, layout, and active-tab navigation, with `state/shell/tree.rs` holding its brain-directory sub-view surface; `runtime/tick.rs` owns the sole recurring receiver-consumer call; `runtime/shutdown.rs` pins acquisition and teardown state; `runtime/terminal.rs` owns `/dev/tty`, ratatui, and terminal-mode restoration; `receiver/runtime.rs` owns bounded effects for the durably authorized run, never endpoint or queue authority; `app_brain/launch/session.rs` owns Main selection and prompt queueing; `app_manual_session/launch.rs` owns shared Manual launch; `app_actions/triage/decision.rs` owns pure triage decisions; `palette/command/catalog.rs` owns the command catalog |
 | Live receiver runtime | `tui/receiver/{planning,runtime,run,session,failure,attachments}.rs` and `tui/app_brain/receiver/` | The runtime retains only one transient agent effect plus bounded cleanup effects, revalidated against the state DB across ticks. `app_brain/receiver/dispatch.rs` advances the generic durable delivery lane before recovery and ordinary dispatch, then performs a reconciliation-only pass afterward. `control.rs` applies durable control transactions without provider calls. `tui/state/services/receiver_delivery.rs` is the sole nonblocking provider executor facade. Provider formatting and credential access remain under `server/`. No process-local inbound queue, endpoint, warm-panel lease, or reply handoff remains. |
 | Structured env | `env/vars/mod.rs` | `env/vars/path.rs` owns dotted-path traversal and flattening |
 
@@ -2432,9 +2432,14 @@ prevents an unrelated owner from becoming an accidental public surface.
 
 `run_tui()` only starts `TuiRuntime`, runs it, and requests orderly shutdown.
 The runtime's named builder stages acquire the workspace UUID singleton,
-refresh hooks and skills, complete a bounded connect/elect/register handshake
-with the machine-wide server, and start its
-heartbeat worker. The
+refresh hooks and skills, register the live TUI lock, and hand off the startup
+guard. The `Ownership` acquisition stage then records the TUI ID, workspace,
+version, PID/start time, and exact live-lock name before the `ServerLease` stage
+completes its bounded connect/elect/register handshake with the machine-wide
+server and starts its heartbeat worker. A missing or damaged original ownership
+record refuses startup before the server lease or terminal is acquired.
+`runtime::ownership::complete_startup` retires the registration if any later
+startup stage fails, after that stage has unwound its acquired resources. The
 handshake retries only stale or missing generations, while authoritative
 workspace rejection ends startup. A protocol-version mismatch remains pinned
 to that live generation within the same bounded budget; the client does not
@@ -2510,9 +2515,11 @@ after a day rollover, then report the refresh. The terminal loop itself contains
 only runtime tick, draw, terminal poll/read, and one application update call.
 
 Orderly shutdown is idempotent. It stops the heartbeat worker and attempts the
-bounded unregister before shutting down the main and all additional controllers,
-drops the periodic puller and watcher, releases each manual session's exact lock, then
-restores the terminal. The singleton remains held until the runtime itself is
+bounded unregister, shuts down the receiver runtime and all agent controllers,
+stops the periodic puller and watcher, releases sync and exact manual-session
+locks, and then runs `LeaveOwnership` before restoring the terminal. Leaving
+releases reserved Main claims and removes the idle TUI row; unresolved launches
+remain recorded and contribute to the shutdown error. The singleton remains held until the runtime itself is
 dropped, after every owned resource has completed its orderly teardown. `Drop`
 reuses the same sequence as a best-effort fallback and logs restoration errors
 without panicking. Agent-controller and session-lock teardown failures are also
@@ -2817,6 +2824,16 @@ if `ClaimOutcome::Changed` because the row moved on).
 `startup_migration::live` exposes `LiveGuard::lock_name` and `lock_held` so
 ownership can inspect whether a TUI's kernel-flocked live lock is still held
 without modifying or removing it.
+
+**TUI integration (Task 7, test builds only until Task 9):** `AppInit` and
+`AppContext` carry the shared optional `Ownership`; immutable config refresh
+preserves it, and production startup always supplies it. `controller_for_transport`
+and the separate recovery controller both receive it. Manual requests name Main
+(`Brain`) or the Additional title, skill requests name the configured title, and
+both receiver paths name `Email` or `SMS`. Recovery retains its persisted frontend,
+even if the current TUI selects another one. Neutral unit fixtures deliberately
+use `None`. No M3 hook installation, periodic maintenance, or migration is enabled
+by this step.
 
 What each piece of process evidence proves:
 

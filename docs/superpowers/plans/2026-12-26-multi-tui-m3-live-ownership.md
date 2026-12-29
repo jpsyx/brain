@@ -5695,9 +5695,30 @@ help-me-pick: implement L3 (hours=2 cause=known material=familiar stakes=high ve
 - Create: `src/tui/runtime/ownership.rs`, `src/tui/app_brain/tests/manual_session/ownership.rs`
 - Modify: `src/tui/runtime/{mod,builder,shutdown}.rs`, `src/tui/app_state/construct.rs`, `src/tui/state/context.rs`, `src/tui/app_brain/launch.rs`, `src/tui/app_brain/receiver/launch/probing.rs`, `src/tui/app_brain/receiver/recovery_launch.rs`, `src/tui/app_brain/receiver/recovery_launch/probing.rs`, `src/tui/app_manual_session/{launch,lifecycle,retire}.rs`, `src/tui/app_skill_session/lifecycle.rs`, `src/tui/app_brain/tests/{fixtures,manual_session,skill_session,receiver_durable_launch}.rs`, `tests/tui_state_aggregates_architecture/support/constants.rs`, `docs/architecture.md`, `docs/features.md`
 
+**Task 7 implementation checkpoint (December 29).** Stage 1 uses version
+0.124.22, superseding the sample 0.124.10. TUI registration, context propagation,
+all actual role/title/frontend launch paths, Main reservation/reopen, rename, and
+fail-closed feedback are wired. Runtime registration is also retired on a later
+startup failure. Existing Task 6 privacy and D64 semantics are preserved; receiver
+regressions now use real app ownership instead of a synthetic preparation swap.
+Claude and pi accept supplied fresh interactive IDs; Codex does not. Ordinary
+receiver IDs remain unknown, while recovery claims its actual resumed ID. New
+fixture suites live in focused ownership child modules. This is a test-only build
+until Task 9; no hook, migration, protocol, or Task 8+ behavior is added here.
+
+**Task 7 verification exception.** The unfiltered TUI gate reproduces the existing
+`receiver_durable_attachment_prompt::localized_attachment_prompts_are_bounded_after_final_paths_for_every_frontend_and_history`
+failure (Codex Fresh, shell command exceeds the 96 KiB argument safety limit).
+The same exact test fails on accepted base
+`7c1bdf8a6b67bbc63198b69e8aca680688261eb1` under isolated short temporary homes.
+The Coordinator authorized excluding only that case from this task's TUI gate,
+retaining both failures as private evidence and passing it to integration
+reconciliation. Command sizing is unchanged. Version 0.124.22 is a pre-migration
+staging patch; product activation's minor bump remains Task 9.
+
 **Provides:** `AppContext::ownership() -> Option<Ownership>`, `runtime::ownership::{register, leave}`.
 
-- [ ] **Step 1: Write the failing tests.** In `src/tui/app_brain/tests/fixtures.rs` add `ownership: None` to the `AppInit`, and:
+- [x] **Step 1: Write the failing tests.** In `src/tui/app_brain/tests/fixtures.rs` add `ownership: None` to the `AppInit`, and:
 
 ```rust
 /// `test_app` that records its launches, as a real TUI does.
@@ -5852,9 +5873,9 @@ mod tests {
 }
 ```
 
-- [ ] **Step 2: See them fail.** Run `runtest --lib tui::app_brain::tests::manual_session::ownership` and `runtest --lib tui::runtime::ownership`. Expected: no `ownership` field, accessor or module.
+- [x] **Step 2: See them fail.** Run `runtest --lib tui::app_brain::tests::manual_session::ownership` and `runtest --lib tui::runtime::ownership`. Expected: no `ownership` field, accessor or module.
 
-- [ ] **Step 3: Register and leave.** `src/tui/runtime/ownership.rs`:
+- [x] **Step 3: Register and leave.** `src/tui/runtime/ownership.rs`:
 
 ```rust
 //! This TUI's entry in the machine's ownership record.
@@ -5920,7 +5941,7 @@ pub(super) fn leave(ownership: &Ownership) -> Option<String> {
 }
 ```
 
-- [ ] **Step 4: Call them.**
+- [x] **Step 4: Call them.**
 
   - `builder.rs`: after `register_live_tui_and_handoff_guard` and before `start_server_lease`, `let ownership = timed_stage("register_ownership", || self.register_ownership(&live))?;`, which records the new `AcquisitionStage::Ownership` between `WorkspaceSingleton` and `ServerLease`. Keep a clone for `AppInit { ownership: Some(ownership), .. }`. `TuiRuntime` gets `ownership: Option<Ownership>`; `for_test` takes it from `app.context.ownership()`.
   - `shutdown.rs`: a new `ShutdownStage::LeaveOwnership` directly after `ReleaseSessionLocks`. In `mod.rs` it runs `if let Some(text) = self.ownership.as_ref().and_then(ownership::leave) { settlement_errors.push(text) }`. Task 13 moves it into the final order. Update the order tests in `shutdown.rs`.
@@ -5928,7 +5949,7 @@ pub(super) fn leave(ownership: &Ownership) -> Option<String> {
   - `AppInit`, `AppContextInit` and `AppContext` get `ownership: Option<Ownership>`. `AppContext::ownership()` returns a clone, `replacing_config` keeps it, and `#[cfg(test)] with_ownership_for_test(&self, ownership) -> Self` replaces it. The architecture guard pins the fields of `AppContext`, so add `"ownership"` to `CONTEXT_FIELDS` in `tests/tui_state_aggregates_architecture/support/constants.rs`.
   - `controller_for_transport` and the controller in `recovery_launch.rs` end with `.with_ownership(self.context.ownership())`.
 
-- [ ] **Step 5: Name every launch.** Add one line to each of the five places that build a `LaunchRequest`:
+- [x] **Step 5: Name every launch.** Add one line to each of the five places that build a `LaunchRequest`:
 
 | Place | Role and title |
 | --- | --- |
@@ -5950,7 +5971,7 @@ pub(super) const fn receiver_role(channel: crate::actor::Channel) -> (SessionRol
 }
 ```
 
-- [ ] **Step 6: Let go of Main's old conversation.** Add to `retire.rs`:
+- [x] **Step 6: Let go of Main's old conversation.** Add to `retire.rs`:
 
 ```rust
     /// Main no longer keeps a closed conversation, so nobody has to wait for it.
@@ -5967,7 +5988,7 @@ Call it at the end of `finalize_main_retirement` when `main_history()` is not `R
 
 If a reopened Main fails before its agent starts, its claim is given back while the workspace database still reserves it. The next reopen claims it again, or says where it is open.
 
-- [ ] **Step 7: Show the new errors.** In `report_manual_launch_error`:
+- [x] **Step 7: Show the new errors.** In `report_manual_launch_error`:
 
 ```rust
             Some(
@@ -5977,11 +5998,11 @@ If a reopened Main fails before its agent starts, its claim is given back while 
             ) => error.to_string(),
 ```
 
-- [ ] **Step 8: See them pass.** Run the Step 2 commands, then `runtest --lib tui::` and `runtest --test tui_construction_boundary --test module_structure --test tui_state_aggregates_architecture`. Expected: all pass. Any test that builds an `App` without the fixture gets `ownership: None`.
+- [x] **Step 8: See them pass.** Run the Step 2 commands, then `runtest --lib tui::` and `runtest --test tui_construction_boundary --test module_structure --test tui_state_aggregates_architecture`. Expected: all pass. Any test that builds an `App` without the fixture gets `ownership: None`.
 
-- [ ] **Step 9: Document.** Architecture: startup and shutdown order with the new stage. Features: a conversation that is open in another workspace is refused, with the message above, and a TUI does not open while the record of this boot is lost or damaged.
+- [x] **Step 9: Document.** Architecture: startup and shutdown order with the new stage. Features: a conversation that is open in another workspace is refused, with the message above, and a TUI does not open while the record of this boot is lost or damaged.
 
-- [ ] **Step 10: Commit** with gate G. Version 0.124.10. Subject: `feat(tui): record every TUI and launch (v0.124.10)`.
+- [x] **Step 10: Commit** with gate G. Version 0.124.22. Subject: `feat(tui): record every TUI and launch (v0.124.22)`.
 
 ### Task 8: The hooks claim, bind and refuse
 

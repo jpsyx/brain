@@ -8213,3 +8213,20 @@ attempt, so the existing durable uncertain-work path runs on Email and SMS.
 Unowned preparation refusal alone confers no such custody. Detailed ownership
 errors are for the user: diagnostics and banner logging use closed labels that
 contain neither tab titles nor full release addresses.
+
+
+## M3 TUI registration and launch naming (2026-12-29)
+
+Task 7 acquires machine ownership after the existing singleton/live-lock boundary
+and before the server lease. It carries the same handle through immutable app
+context snapshots and both controller construction paths so recovery cannot
+silently bypass ownership or adopt the TUI's current frontend. Tests deliberately
+keep ownership optional; production startup always registers it. A later startup
+failure retires its idle registration after normal resource unwind.
+
+Titles describe sessions without carrying prompts or receiver message content.
+Workspace rename commits before the best-effort machine title update. Main keeps
+its machine reservation only while its history remains reserved; a fresh start
+releases it after replacing the workspace mapping. Existing D64 cleanup custody
+continues to apply on ordinary and recovery Email/SMS launches. These intermediate
+builds are test-only until Task 9 installs matching M3 lifecycle hooks.

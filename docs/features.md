@@ -3350,3 +3350,22 @@ Preview cancellation does not delete anything. Confirmed pending changes keep
 Brain's existing quit guard until settlement. Read errors fail the preview
 without making changes. CLI saved-plan removal retains its strict fingerprint
 validation; this speculative interaction is specific to the live TUI.
+
+
+## Live conversation ownership: M3 staging
+
+Task 7 records each TUI and every Main, Additional, skill, Email, and SMS launch
+in the machine's per-boot ownership record. These are test builds only until the
+Task 9 migration installs the matching hooks. One TUI per workspace remains the
+limit. A known conversation already held by another live TUI is refused with its
+workspace and tab title so it can be closed there. Private tab titles and full
+release addresses are shown in the error UI but omitted from diagnostic logs.
+A lost or damaged original record refuses TUI startup and further agent launches
+until the computer restarts; Brain never creates a replacement for that boot.
+
+Closing Main reserves its conversation until this TUI quits. Reopening resumes
+that exact conversation when its frontend evidence exists; starting fresh gives
+back the previous claim. A failed reopen gives back its failed machine claim
+while keeping the workspace reservation for the next attempt. Renaming an
+Additional tab updates its recorded title. Ordinary and recovery receiver launches
+retain their existing cleanup, durable terminalization, and FIFO protections.

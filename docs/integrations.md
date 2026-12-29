@@ -2912,4 +2912,11 @@ before attempting another shutdown. A later tick confirms cleanup and performs
 the existing durable terminalization for Email and SMS. Unowned controllers
 still leave the first shutdown attempt to their caller. Ownership error details
 remain user-visible, while launch diagnostics and error-banner logs use
-content-free labels. Ordinary TUI ownership activation remains a later M3 task.
+content-free labels. Task 7 supplies ownership from `AppContext` to the ordinary
+controller factory and the separate recovery controller. Every actual request
+names its role and title; fresh receiver placeholder IDs remain unclaimed, while
+recovery claims its exact known native ID under the persisted frontend. Claude
+and pi fresh interactive launches claim their supplied ID; Codex waits for native
+binding. Neutral fixtures may still omit ownership. Task 7 builds remain test-only
+until Task 9 installs the matching hooks and migration; the hook scripts,
+compatibility epoch, and protocol are unchanged here.

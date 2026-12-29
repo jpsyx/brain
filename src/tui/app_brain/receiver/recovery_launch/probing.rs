@@ -349,13 +349,15 @@ impl App {
             }
 
             let hooks = self.receiver_hook_metadata(&claimed, pid);
+            let (role, title) = super::super::launch::receiver_role(actor.channel());
             let mut request = LaunchRequest::from_trusted_context(
                 Arc::clone(&self.context.command().workspace),
                 actor,
                 plan.session_plan().clone(),
                 Some(plan.initial_prompt().to_owned()),
                 self.context.access_mode(),
-            );
+            )
+            .with_session_role(role, title);
             if let Some(capability_plan) = capability_plan {
                 request = request.with_capability_plan(capability_plan);
             }

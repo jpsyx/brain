@@ -2449,3 +2449,18 @@ Without `--lease-brain` every case runs on the shipped binary.
   - `scripts/check_m2_sessions.py --brain target/release/brain --supported-dir <supported-tools-dir> --matrix all --results <outside-repo.jsonl>` (or `--row P01`..`P16`, or `--cases k1,k2` for targeted preflights) executes the 88 unique M2 keys across `P01`–`P16` (9+12+3+6+3+3+3+3+6+6+6+6+6+6+7+3 = 88).
   - `scripts/check_m2_sessions.py --validate <report.jsonl> --suite m1|m2 --revision <sha> --binary-sha256 <hex>` (all four flags required) independently validates both 56-key M1 and 88-key M2 JSONL reports equally, rejecting empty files, duplicate JSON keys, missing/unexpected keys, wrong Git SHA, invalid or mismatched 64-hex `binary_sha256`, non-positive elapsed times, copied phase lists lacking measured per-phase `subchecks`, probe-less or post-hoc session records with null or runner-matching `pid`/`ppid`, multiline or uncharacterized version strings, exec-count mismatches, missing `real_components`/`simulated_components`, missing `readiness_evidence`/trust/network/frame/delivery/cleanup evidence, missing too-old Codex probe on `P15` or too-old Claude probe on `P15` and `P16:claude`, same- or cross-frontend relabeling, duplicate healthy terminal deliveries, unauthorized network, trust mutations, raw argv/PTY fields, personal home paths outside verified `observed_execs` path fields, and leaked sentinels.
   - Offline mutation and harness verification: `cargo test --profile fast-test --test m1_harness`, `cargo test --profile fast-test --test m2_harness`, and `python3 -B -m unittest discover -s tests/fixtures/m1`.
+
+
+### M3 Task 7 TUI integration
+
+Owned fixtures attach the real `Ownership` handle to `AppContext`; neutral
+fixtures explicitly use `None`. Simulated adapters cover each frontend's Main,
+Additional and skill role/title, Main close/reopen/failure/quit, rename, actual
+cross-workspace collision feedback, and refused launch after record loss. Runtime
+tests cover registration, PID/start-time/live-lock identity, lost/damaged original
+records, and rollback after later startup failure. Receiver coverage checks fresh
+Email/SMS launch rows, recovery under its saved frontend, and the accepted D64
+cleanup and FIFO behavior through actual app construction rather than injected
+prepared controllers. Run TUI tests serially with isolated fixture homes so native
+session evidence never uses a real profile. The task gate also runs construction,
+module, aggregate, and dependency boundaries plus strict all-target Clippy.

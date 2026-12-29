@@ -485,3 +485,12 @@ are:
 | `Ctrl-O` | Open the highlighted file in the system text editor |
 | `Ctrl-Y` or `Alt-C` | Copy the highlighted file's full path and show the result in the footer |
 | `Esc` or `Ctrl-C` | Close the modal |
+
+
+### Ownership checks on session actions (M3 staging)
+
+In Task 7 test builds, existing Main, Additional and skill launch actions use the
+same machine ownership checks from both shortcuts and palette commands. A known
+conversation open elsewhere reports its workspace and tab. Rename updates the
+recorded Additional title, and Close keeps Main reserved until reopen or TUI quit.
+This step adds no binding or palette command and remains test-only until Task 9.
