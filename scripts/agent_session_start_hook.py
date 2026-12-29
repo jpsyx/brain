@@ -304,6 +304,14 @@ def _close_ownership(opened: tuple) -> None:
     os.close(descriptor)
 
 
+def _usable_claims(conn: sqlite3.Connection) -> bool:
+  """Match the Rust storage boundary before claiming, binding or cleanup."""
+  conn.execute("SELECT frontend, native_id, launch_nonce, claimed_at FROM claims INDEXED BY claims_by_launch LIMIT 0")
+  keys = [r[0] for r in conn.execute("SELECT name FROM pragma_table_info('claims') WHERE pk > 0 ORDER BY pk")]
+  index = [r[0] for r in conn.execute("SELECT name FROM pragma_index_info('claims_by_launch') ORDER BY seqno")]
+  return keys == ["frontend", "native_id"] and index == ["launch_nonce"]
+
+
 def _claim_native(grant: dict, session_id: str) -> tuple[str, dict | None]:
   """Claim first, capturing the revision inside this exact claim transaction."""
   opened = _open_ownership(grant)
@@ -315,12 +323,8 @@ def _claim_native(grant: dict, session_id: str) -> tuple[str, dict | None]:
     conn.execute("BEGIN IMMEDIATE")
     if not _is_the_record(grant, opened):
       return _without_record(grant, session_id)
-    # Match the Rust storage boundary before relying on uniqueness or indexes.
-    conn.execute("SELECT frontend, native_id, launch_nonce, claimed_at FROM claims INDEXED BY claims_by_launch LIMIT 0")
-    keys = [r[0] for r in conn.execute("SELECT name FROM pragma_table_info('claims') WHERE pk > 0 ORDER BY pk")]
-    index = [r[0] for r in conn.execute("SELECT name FROM pragma_index_info('claims_by_launch') ORDER BY seqno")]
-    if keys != ["frontend", "native_id"] or index != ["launch_nonce"]:
-      return "unavailable", None
+    if not _usable_claims(conn):
+      return _without_record(grant, session_id)
     launch = conn.execute(
       "SELECT state, revision FROM launches WHERE launch_nonce = ? AND tui_id = ? AND frontend = ? AND workspace_id = ?",
       (nonce, grant.get("tui_id"), frontend, grant["workspace_id"]),
@@ -363,7 +367,7 @@ def _bind_native(grant: dict, session_id: str, previous: str | None, receipt: di
   frontend, nonce = grant["frontend"], grant["launch_nonce"]
   try:
     conn.execute("BEGIN IMMEDIATE")
-    if not _is_the_record(grant, opened):
+    if not _is_the_record(grant, opened) or not _usable_claims(conn):
       return
     current = conn.execute(
       "SELECT native_id FROM launches WHERE launch_nonce = ? AND tui_id = ? AND frontend = ? "
@@ -400,7 +404,7 @@ def _drop_new_claim(grant: dict, session_id: str, receipt: dict) -> None:
   conn, _ = opened
   try:
     conn.execute("BEGIN IMMEDIATE")
-    if not _is_the_record(grant, opened):
+    if not _is_the_record(grant, opened) or not _usable_claims(conn):
       return
     removed = conn.execute(
       "DELETE FROM claims WHERE frontend = ? AND native_id = ? AND launch_nonce = ? "

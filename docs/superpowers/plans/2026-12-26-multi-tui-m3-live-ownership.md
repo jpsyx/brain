@@ -6040,6 +6040,14 @@ Manual receipt-before-bind and skill bind-before-receipt crash paths have focuse
 regressions, alongside ordinary/recovery email/SMS parity. No migration,
 compatibility epoch, protocol, or Task 10 reader is activated in this test build.
 
+**Task 8 review repair (December 29, 0.124.26).** Stop reconciles committed
+pending proof under the existing exact grant/workspace checks before ownership
+protection, preserving the original revision after record loss. Pre-commit
+pending bindings and unpublished skill bindings still refuse. Both hooks use
+restricted exact receipt fallback for damaged claim keys/indexes; final binding
+and failed-attempt cleanup also reject that damaged metadata. Focused real
+SQLite/crash tests cover all frontends and ordinary/recovery email/SMS launches.
+
 **Files:**
 - Create: `tests/fixtures/ownership/test_hooks.py`, `tests/ownership_hooks.rs`, `tests/support/ownership_grant.rs`
 - Modify: `scripts/agent_session_start_hook.py`, `scripts/agent_session_stop_hook.py`, `scripts/receiver_observation_bridge.py`, `scripts/pi_brain_extension.ts`, `src/agent/controller/bundle/grant.rs`, `src/agent/controller/preparation.rs`, `src/startup_migration/prompt_free/recognized_digests.rs`, `src/ownership/test_support.rs`, the test grants listed in Step 6, `docs/integrations.md`, `docs/data-model.md`, `docs/adding-an-agent-frontend.md`

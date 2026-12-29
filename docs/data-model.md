@@ -3567,4 +3567,9 @@ future Task 10 maintenance, with the other identity fields unchanged.
 `launch_nonce`, `session_id`, and `reason` (`conflict` or `unavailable`). An
 allowed later start removes it. A lost-record fallback accepts only a valid
 versioned receipt naming this exact TUI, launch, frontend, and conversation.
+After a workspace commit but before receipt publication, Stop can recover the
+original pending `binding` only through current grant and exact workspace
+authority reconciliation. Pre-commit intent and a skill's unpublished binding
+cannot supply lost-record authority. Damaged claim metadata allows the same
+receipt fallback but grants no claim creation, final binding, or cleanup rights.
 No ownership or workspace database schema changes in Task 8.

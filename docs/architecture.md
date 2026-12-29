@@ -3834,7 +3834,11 @@ with the captured TUI and exact boot-record identity. The standalone start and
 stop hooks share parity-checked ownership helpers for checked existing-record
 opens, claiming, revision-guarded binding/rollback, and content-free refusal.
 The pending workspace transition contains the original versioned binding proof,
-which recovery preserves for later Task 10 maintenance. Manual/receiver and
+which recovery preserves for later Task 10 maintenance. Stop reconciles that
+proof under exact grant/workspace authority before ownership protection, keeping
+workspace-before-ownership lock order even when the record is lost. Damaged
+claim metadata permits only exact receipt continuation; all ownership writers
+reject it inside their transactions. Manual/receiver and
 skill paths retain their different receipt/bind write orders. pi and delegated
 receiver bridges accept the same grant version. The migration and product
 activation remain Task 9; Task 8 builds are test-only.

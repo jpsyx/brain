@@ -2483,3 +2483,22 @@ These cases use isolated short homes under `/tmp`; no provider is launched.
 The only excluded broad TUI case remains the accepted-base
 `localized_attachment_prompts_are_bounded_after_final_paths_for_every_frontend_and_history`
 command-size failure documented in the Task 7 plan.
+
+### M3 Task 8 hook recovery
+
+`tests/ownership_hooks.rs` runs the real Python hooks against temporary SQLite
+databases and private lifecycle bundles. `test_pending_recovery.py` crashes
+Start immediately before or after the workspace commit and removes the original
+ownership record. Only the committed, currently authorized target can publish
+completion, carrying the unchanged pending revision. Controls vary grant scope,
+owner lock, target PID/instance, manual mapping, receiver registration, and
+binding proof. Claude, Codex, pi, and ordinary/recovery email/SMS launches share
+the recovery cases; skill bind-before-receipt crashes remain fail-closed.
+
+`test_damaged_record.py` removes or corrupts claim indexes and primary keys.
+Both hooks continue only with an exact versioned receipt, refuse foreign or
+missing proof and new IDs, and leave ownership bytes unchanged. A manual crash
+after receipt publication but before binding and direct bind/cleanup cases
+verify that even matching revision proof cannot mutate damaged storage. Existing
+receipt-order, hook integration, receiver, frontend, and migration fixtures run
+with these regressions. All fixture homes are isolated under `/tmp`.

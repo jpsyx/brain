@@ -2970,6 +2970,13 @@ can reconcile workspace lineage but cannot authorize ownership cleanup or the
 lost-record fallback. Final binding and failed-attempt cleanup compare the
 captured revision, so a later event preserves all extra claims.
 
+Stop acquires the workspace transaction before ownership protection. It first
+checks the current grant, owner lock, exact workspace/frontend/actor/instance/PID,
+and committed target row with its manual mapping or receiver registration. Only
+then can a pending proof become the active receipt, allowing that committed
+conversation to finish even if the ownership record disappeared before receipt
+publication. An uncommitted pending binding supplies no such authority.
+
 Skill starts use the private grant lock, claim before readiness, then bind
 before publishing the receipt. A rotation invalidates an older receipt before
 releasing its claim, so a crash cannot reuse that receipt after record loss.
@@ -2981,7 +2988,10 @@ Python connection `.commit()` as the existing workspace crash-test boundary.
 
 If the record is missing, replaced, damaged, or unavailable, only the same
 conversation named by a valid versioned receipt for this exact launch may
-continue. A new conversation is refused. Stop events conservatively claim a
+continue. Missing or malformed claim keys/indexes use this same restricted
+fallback; binding and failed-attempt cleanup also validate the metadata inside
+their ownership transaction and cannot mutate damaged storage. A new
+conversation is refused. Stop events conservatively claim a
 previously unseen turn without changing the saved tab or current native ID;
 normal workspace and receiver completion authorization still controls answer
 publication. A conflicting turn publishes no answer. pi dispatch and delegated

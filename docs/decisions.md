@@ -8028,6 +8028,12 @@ note (`~/.config/brain/ownership/<boot-id>.json`). What we chose, and why:
   power loss, because a power loss boots the computer with a new boot ID and an
   empty record. The witness note uses an atomic temp-file rename without drive
   flushes for the same reason.
+- **Pending proof needs an authoritative workspace commit.** Stop may recover
+  the original binding revision after record loss only after rechecking the
+  current grant, owner lock, exact target row, and mapping or receiver
+  registration under the workspace transaction. This preserves completion after
+  a crash without promoting pre-commit intent. Damaged claim keys or indexes
+  permit exact receipt continuation but never claim creation or cleanup.
 
 ## Why leftover agents are stopped only through their own guard (M3)
 

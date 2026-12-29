@@ -307,6 +307,11 @@ binding receipt allows the same conversation to continue after record loss.
 Test both start and stop across rotation, refusal, record loss, and receiver
 email/SMS paths. Preserve the claim-transaction revision in every receipt and
 pending recovery path, including manual receipt-before-bind and skill
-bind-before-receipt crash ordering. See `docs/integrations.md` for the transaction
+bind-before-receipt crash ordering. Cover record loss after workspace commit
+but before receipt publication: Stop reconciles exact grant and workspace
+authority first and preserves the original pending revision. Reject pre-commit
+intent and unpublished skill proof after loss. Exercise malformed claim metadata
+in both hooks: exact active receipts continue without any ownership mutation.
+See `docs/integrations.md` for the transaction
 order and `docs/data-model.md` for the receipt schema. Product activation remains
 Task 9; Task 8 binaries are local test builds only.

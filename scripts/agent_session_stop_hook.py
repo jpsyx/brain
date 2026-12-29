@@ -431,6 +431,14 @@ def _close_ownership(opened: tuple) -> None:
     os.close(descriptor)
 
 
+def _usable_claims(conn: sqlite3.Connection) -> bool:
+  """Match the Rust storage boundary before claiming, binding or cleanup."""
+  conn.execute("SELECT frontend, native_id, launch_nonce, claimed_at FROM claims INDEXED BY claims_by_launch LIMIT 0")
+  keys = [r[0] for r in conn.execute("SELECT name FROM pragma_table_info('claims') WHERE pk > 0 ORDER BY pk")]
+  index = [r[0] for r in conn.execute("SELECT name FROM pragma_index_info('claims_by_launch') ORDER BY seqno")]
+  return keys == ["frontend", "native_id"] and index == ["launch_nonce"]
+
+
 def _claim_native(grant: dict, session_id: str) -> tuple[str, dict | None]:
   """Claim first, capturing the revision inside this exact claim transaction."""
   opened = _open_ownership(grant)
@@ -442,12 +450,8 @@ def _claim_native(grant: dict, session_id: str) -> tuple[str, dict | None]:
     conn.execute("BEGIN IMMEDIATE")
     if not _is_the_record(grant, opened):
       return _without_record(grant, session_id)
-    # Match the Rust storage boundary before relying on uniqueness or indexes.
-    conn.execute("SELECT frontend, native_id, launch_nonce, claimed_at FROM claims INDEXED BY claims_by_launch LIMIT 0")
-    keys = [r[0] for r in conn.execute("SELECT name FROM pragma_table_info('claims') WHERE pk > 0 ORDER BY pk")]
-    index = [r[0] for r in conn.execute("SELECT name FROM pragma_index_info('claims_by_launch') ORDER BY seqno")]
-    if keys != ["frontend", "native_id"] or index != ["launch_nonce"]:
-      return "unavailable", None
+    if not _usable_claims(conn):
+      return _without_record(grant, session_id)
     launch = conn.execute(
       "SELECT state, revision FROM launches WHERE launch_nonce = ? AND tui_id = ? AND frontend = ? AND workspace_id = ?",
       (nonce, grant.get("tui_id"), frontend, grant["workspace_id"]),
@@ -490,7 +494,7 @@ def _bind_native(grant: dict, session_id: str, previous: str | None, receipt: di
   frontend, nonce = grant["frontend"], grant["launch_nonce"]
   try:
     conn.execute("BEGIN IMMEDIATE")
-    if not _is_the_record(grant, opened):
+    if not _is_the_record(grant, opened) or not _usable_claims(conn):
       return
     current = conn.execute(
       "SELECT native_id FROM launches WHERE launch_nonce = ? AND tui_id = ? AND frontend = ? "
@@ -527,7 +531,7 @@ def _drop_new_claim(grant: dict, session_id: str, receipt: dict) -> None:
   conn, _ = opened
   try:
     conn.execute("BEGIN IMMEDIATE")
-    if not _is_the_record(grant, opened):
+    if not _is_the_record(grant, opened) or not _usable_claims(conn):
       return
     removed = conn.execute(
       "DELETE FROM claims WHERE frontend = ? AND native_id = ? AND launch_nonce = ? "
@@ -760,11 +764,27 @@ def main() -> None:
     session_id = payload.get("session_id")
     if not session_id and launch["BRAIN_AGENT_KIND"] == "codex":
       session_id = payload.get("thread_id")
+    response_id = os.environ.get("BRAIN_RESPONSE_ID") or session_id
+    message = resolve_final_message(payload, launch["BRAIN_AGENT_KIND"])
+    pid_raw = os.environ.get("BRAIN_PID", "")
+    pid = int(pid_raw) if pid_raw.isdigit() else None
+    conn = sqlite3.connect(
+      launch["BRAIN_STATE_DB"],
+      timeout=5,
+      isolation_level=None,
+    )
+    conn.execute("PRAGMA foreign_keys = ON;")
+    conn.execute("PRAGMA busy_timeout = 5000;")
+    conn.execute("BEGIN IMMEDIATE")
+    # Reconcile committed pending proof before lost-record protection needs it.
+    # The workspace transaction remains first in the ownership lock order.
+    grant_current = _grant_is_current(launch, pid, response_id, session_id, conn=conn)
     if session_id and not _protect_turn(session_id):
       _hook_log("session-stop", "ownership-refused")
       return
-    response_id = os.environ.get("BRAIN_RESPONSE_ID") or session_id
-    message = resolve_final_message(payload, launch["BRAIN_AGENT_KIND"])
+    if not grant_current:
+      _hook_log("session-stop", "grant-revoked")
+      return
     if not session_id or not response_id or not message:
       _hook_log("session-stop", "incomplete-payload")
       return
@@ -791,20 +811,6 @@ def main() -> None:
       launch["BRAIN_CHANNEL"],
       launch["BRAIN_INSTANCE_ID"],
     )
-    pid_raw = os.environ.get("BRAIN_PID", "")
-    pid = int(pid_raw) if pid_raw.isdigit() else None
-    conn = sqlite3.connect(
-      launch["BRAIN_STATE_DB"],
-      timeout=5,
-      isolation_level=None,
-    )
-    conn.execute("PRAGMA foreign_keys = ON;")
-    conn.execute("PRAGMA busy_timeout = 5000;")
-    conn.execute("BEGIN IMMEDIATE")
-    if not _grant_is_current(launch, pid, response_id, session_id, conn=conn):
-      _hook_log("session-stop", "grant-revoked")
-      conn.rollback()
-      return
     temporary = stage_response(target, json.dumps(artifact))
     registered = conn.execute(
       """
