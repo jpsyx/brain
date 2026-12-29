@@ -3,7 +3,7 @@
 use super::decision::Observed;
 use super::guard::AgentGuard;
 use super::handle::Ownership;
-use super::model::{LaunchState, SessionRole};
+use super::model::{LaunchRow, LaunchState, SessionRole};
 use super::schema::{Record, RecordError};
 use crate::startup_migration::live::live_dir;
 
@@ -14,15 +14,19 @@ pub struct LaunchLease {
     nonce: String,
     reserve_on_exit: bool,
     may_have_started: bool,
+    spawning: Option<LaunchRow>,
+    claimed: LaunchRow,
 }
 
 impl LaunchLease {
-    pub(super) const fn new(ownership: Ownership, nonce: String, role: SessionRole) -> Self {
+    pub(super) fn new(ownership: Ownership, claimed: LaunchRow) -> Self {
         Self {
             ownership,
-            nonce,
-            reserve_on_exit: matches!(role, SessionRole::Main),
+            nonce: claimed.launch_nonce.clone(),
+            reserve_on_exit: matches!(claimed.role, SessionRole::Main),
             may_have_started: false,
+            spawning: None,
+            claimed,
         }
     }
 
@@ -31,10 +35,20 @@ impl LaunchLease {
         let home = self.ownership.home();
         let guards = home.guards();
         let tui = self.ownership.tui_id();
-        self.write(|record| {
+        self.spawning = Some(self.ownership.with_record(|record| {
             guards.create(&self.nonce)?;
-            record.advance(tui, &self.nonce, LaunchState::Spawning)
-        })?;
+            if !record.advance(tui, &self.nonce, LaunchState::Spawning)? {
+                return Err(RecordError::Unavailable(
+                    "this launch is no longer recorded".to_owned(),
+                ));
+            }
+            record
+                .launch(&self.nonce)?
+                .map(|owner| owner.launch)
+                .ok_or_else(|| {
+                    RecordError::Unavailable("this launch is no longer recorded".to_owned())
+                })
+        })?);
         let guard = home.guard_program.clone().map(|program| AgentGuard {
             program,
             lock: guards.lock(&self.nonce),
@@ -42,6 +56,22 @@ impl LaunchLease {
         });
         self.may_have_started = true;
         Ok(guard)
+    }
+
+    /// Revalidate the captured launch after grant publication and its waits.
+    pub(crate) fn recheck_before_spawn(&self) -> Result<(), RecordError> {
+        self.write(|record| {
+            let found = record.launch(&self.nonce)?;
+            Ok(self
+                .spawning
+                .as_ref()
+                .is_some_and(|expected| found.is_some_and(|owner| owner.launch == *expected)))
+        })
+    }
+
+    /// The controller refused at its final barrier without calling spawn.
+    pub(crate) const fn cancel_before_spawn(&mut self) {
+        self.may_have_started = false;
     }
 
     /// Remember launch failure without releasing a possibly live group.
@@ -118,7 +148,8 @@ impl LaunchLease {
 impl Drop for LaunchLease {
     fn drop(&mut self) {
         if !self.may_have_started {
-            let _ = self.release();
+            self.ownership
+                .abandon(self.spawning.as_ref().unwrap_or(&self.claimed).clone());
         }
     }
 }

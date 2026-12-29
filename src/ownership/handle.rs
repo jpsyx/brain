@@ -85,6 +85,7 @@ pub(super) struct Inner {
     pub(super) tui: TuiRow,
     file: RecordFile,
     record: Mutex<Record>,
+    pub(super) abandoned: Mutex<Vec<LaunchRow>>,
 }
 
 /// Cheap to clone. Every controller of this TUI shares it.
@@ -101,6 +102,7 @@ impl Ownership {
             tui,
             file: record.file.clone(),
             record: Mutex::new(record),
+            abandoned: Mutex::default(),
         })))
     }
 
@@ -141,6 +143,7 @@ impl Ownership {
     /// Claim before the agent exists. Slow: it may stop a leftover agent. Never
     /// on the UI thread.
     pub fn claim(&self, launch: LaunchIdentity) -> Result<LaunchLease, ClaimRefusal> {
+        self.retry_abandoned()?;
         let frontend = launch.frontend;
         let conversation = launch
             .native_id
@@ -176,7 +179,7 @@ impl Ownership {
                 if let Expected::Replace(ended) = expected {
                     self.0.home.guards().remove(&ended.launch.launch_nonce);
                 }
-                return Ok(LaunchLease::new(self.clone(), row.launch_nonce, row.role));
+                return Ok(LaunchLease::new(self.clone(), row));
             }
         }
         Err(RecordError::Unavailable("the claim kept changing".to_owned()).into())

@@ -3505,3 +3505,14 @@ conversation across all workspaces on this computer (schema `PRAGMA user_version
   ingress IDs, webhook tokens, skill-completion tokens, environment values, or
   workspace paths. Placeholder IDs such as `pending-receiver-...` never become
   claims.
+
+### Never-spawned ownership cleanup custody
+
+`LaunchLease` retains its claimed launch snapshot and the snapshot captured at
+`Spawning`. Only a preparation known never to have called transport spawn can
+transfer either snapshot to the shared `Ownership` retry queue. `clear_prepared`
+compares the complete row inside an immediate transaction before deleting its
+claims. The queue contains data rather than leases, so discarded workers and
+controllers do not lose cleanup authority or create an ownership cycle.
+Possibly started launches stay on the existing exit-proof path. A lost or
+replaced record never receives a retry write.

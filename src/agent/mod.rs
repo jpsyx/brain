@@ -140,6 +140,18 @@ pub enum AgentError {
     UnsupportedFrontend(AgentKind),
 }
 
+impl AgentError {
+    /// Ownership messages contain private titles or full release addresses.
+    pub(crate) fn log_detail(&self) -> std::borrow::Cow<'_, str> {
+        match self {
+            Self::ConversationOpen { .. } => "conversation-open".into(),
+            Self::ConversationProtected { .. } => "conversation-protected".into(),
+            Self::OwnershipUnavailable(_) => "ownership-unavailable".into(),
+            _ => self.to_string().into(),
+        }
+    }
+}
+
 impl Display for AgentError {
     fn fmt(&self, formatter: &mut Formatter<'_>) -> std::fmt::Result {
         match self {

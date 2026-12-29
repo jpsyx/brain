@@ -353,7 +353,7 @@ impl App {
             error => {
                 // The tab was never added, so whatever is showing stays showing;
                 // only the flash reports the failure.
-                crate::logging::log(format!("skill session start failed: {error}"));
+                crate::logging::log(format!("skill session start failed: {}", error.log_detail()));
                 forget_unmet_require(token);
                 crate::skill_session::signal::clear(self.context.workspace(), token);
                 self.brain.failed_sessions_mut().record(

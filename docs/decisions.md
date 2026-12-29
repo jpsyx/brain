@@ -8184,3 +8184,21 @@ retries observation before signaling; unused PTY handles close because there is
 no reader to drain terminal output during exit. The second never retains a
 signal target after its reap attempt. This preserves group-exit proof without
 signaling a PID that may have been reaped or reused.
+
+The final spawn barrier repeats ownership validation after grant publication,
+because grant and workspace locks can wait after `mark_spawning`. It compares
+the captured launch against the original record, then either spawns or revokes
+the new grant. A previous successful check cannot authorize a later spawn.
+
+Cleanup for a preparation proven never spawned belongs to the shared ownership
+lifecycle as well as its temporary worker. Failed release on a busy record keeps
+the exact row snapshot for claim, upkeep, shutdown, and leave retries. The
+transaction compares the complete snapshot before deleting; it cannot clear
+advanced or foreign rows, and file identity checks reject replacements.
+
+An owned spawn failure can already have attempted shutdown inside the controller.
+Ordinary and recovery receiver callers preserve pending cleanup before another
+attempt, so the existing durable uncertain-work path runs on Email and SMS.
+Unowned preparation refusal alone confers no such custody. Detailed ownership
+errors are for the user: diagnostics and banner logging use closed labels that
+contain neither tab titles nor full release addresses.

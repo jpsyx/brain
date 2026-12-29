@@ -114,6 +114,9 @@ impl AgentController {
     /// Shut down the active child through its transport.
     pub fn shutdown(&mut self) -> Result<(), AgentError> {
         if self.shutdown {
+            if let Some(ownership) = &self.ownership {
+                ownership.retry_abandoned()?;
+            }
             return Ok(());
         }
         let revoke_err = self
@@ -166,6 +169,9 @@ impl AgentController {
                 ) => self.active_lease = None,
                 Err(error) => return Err(error.into()),
             }
+        }
+        if let Some(ownership) = &self.ownership {
+            ownership.retry_abandoned()?;
         }
         self.shutdown = true;
         Ok(())

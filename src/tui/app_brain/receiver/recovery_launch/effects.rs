@@ -23,8 +23,12 @@ pub(super) fn spawn_prepared_claimed_receiver_recovery(
     after_spawn();
     if launch.is_err() {
         crate::logging::log("receiver recovery failed boundary=process-spawn");
-        let shutdown_failed = controller.shutdown().is_err();
-        if shutdown_failed || controller.has_pending_cleanup() {
+        // An owned spawn may already have failed shutdown. Preserve that
+        // uncertainty durably before allowing a later cleanup retry.
+        let retain_cleanup = controller.has_pending_cleanup()
+            || controller.shutdown().is_err()
+            || controller.has_pending_cleanup();
+        if retain_cleanup {
             // Retain exact recovery ownership, session registration, and controller
             // inside SpawnedRecoveryRun until shutdown and cleanup are confirmed.
             return Some(SpawnedRecoveryRun {
@@ -39,10 +43,8 @@ pub(super) fn spawn_prepared_claimed_receiver_recovery(
                 defer_once: true,
             });
         }
-        let failure = super::shutdown_failure_or(
-            &registration.cleanup(),
-            ReceiverRecoveryFailure::Spawn,
-        );
+        let failure =
+            super::shutdown_failure_or(&registration.cleanup(), ReceiverRecoveryFailure::Spawn);
         fail_receiver_recovery_attempt(services, &claimed.claim, failure);
         return None;
     }

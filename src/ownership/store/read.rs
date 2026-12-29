@@ -55,10 +55,7 @@ impl Record {
 
     /// The launch `nonce`.
     pub fn launch(&self, nonce: &str) -> Result<Option<Owner>, RecordError> {
-        self.checked(|conn| {
-            let sql = format!("{OWNER} WHERE launches.launch_nonce = ?1");
-            Ok(conn.query_row(&sql, [nonce], owner).optional()?)
-        })
+        self.checked(|conn| launch(conn, nonce))
     }
 
     /// Whether anything unfinished is recorded for this tab or receiver run.
@@ -90,6 +87,11 @@ impl Record {
             Ok(Contents { tuis, owners })
         })
     }
+}
+
+pub(super) fn launch(conn: &Connection, nonce: &str) -> Result<Option<Owner>, RecordError> {
+    let sql = format!("{OWNER} WHERE launches.launch_nonce = ?1");
+    Ok(conn.query_row(&sql, [nonce], owner).optional()?)
 }
 
 fn owners(

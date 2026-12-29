@@ -1671,6 +1671,15 @@ PTY child, verifies unreaped group custody and shutdown retry, and proves that a
 reap error after group drain retains no signal target. The focused agent, PTY,
 and registry boundary suites cover this internal wiring before TUI activation.
 
+Task 6 whole-review regressions add `ownership::{grant_barrier,prepared_cleanup,privacy}`
+under the controller tests: real grant locks pause spawn while the ownership
+record or launch changes; real SQLite writers delay discarded and failed
+preparation cleanup; retries preserve advanced, foreign, and replacement rows.
+The pending manual error path checks private user detail against captured logs.
+`receiver_retention::owned_spawn` installs ownership only in test preparations
+and exercises ordinary/recovery Email/SMS retention, later cleanup, one durable
+unavailable notice, and FIFO blocking. D64 continues to cover unowned callers.
+
 ### Phase 2 migration and convergence matrix
 
 Every row below uses temporary roots, registries, caches, databases, and CSVs.

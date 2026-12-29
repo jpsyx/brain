@@ -361,3 +361,33 @@ fn an_agent_that_did_not_answer_in_time_offers_a_retry_instead_of_an_install() {
         )
     );
 }
+
+#[test]
+fn ownership_privacy_keeps_pending_errors_actionable_without_logging_private_details() {
+    use crate::tui::state::PendingLaunchTarget;
+    for (secret, error) in [
+        (
+            "PRIVATE-TAB-TITLE",
+            AgentError::ConversationOpen {
+                workspace: "brain".to_owned(),
+                title: "PRIVATE-TAB-TITLE".to_owned(),
+            },
+        ),
+        (
+            "abcde123-4567-4444-a222-012345678abc",
+            AgentError::ConversationProtected {
+                address: "claude abcde123-4567-4444-a222-012345678abc".to_owned(),
+                restart: false,
+            },
+        ),
+    ] {
+        let temporary = tempfile::tempdir().unwrap();
+        let mut app = feedback_app(&temporary, AgentKind::Claude);
+        app.brain
+            .schedule_pending_launch(PendingLaunchTarget::Main, move |_| Err(error))
+            .unwrap();
+        let logs = crate::logging::capture_logs(|| app.drain_pending_launches_for_test());
+        assert!(!logs.iter().any(|line| line.contains(secret)), "{logs:?}");
+        assert!(app.status.error().unwrap().contains(secret));
+    }
+}

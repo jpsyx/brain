@@ -127,8 +127,8 @@ impl App {
             Ok(PendingLaunchOutcome::Unit) => {}
             Err(error) => {
                 crate::logging::log(format!(
-                    "pending launch failed target={:?} generation={} error={error}",
-                    settled.target, settled.generation
+                    "pending launch failed target={:?} generation={} error={}",
+                    settled.target, settled.generation, error.log_detail()
                 ));
                 if matches!(settled.target, PendingLaunchTarget::Main) {
                     let _ = self.brain.discard_main_requests();

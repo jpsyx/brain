@@ -1,5 +1,6 @@
 //! Which TUI owns which conversation on this computer.
 
+mod abandoned;
 pub mod decision;
 pub mod guard;
 pub mod handle;

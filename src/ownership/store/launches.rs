@@ -91,6 +91,24 @@ impl Record {
         })
     }
 
+    /// Release only the captured preparation, never a changed or started row.
+    pub(crate) fn clear_prepared(&mut self, expected: &LaunchRow) -> Result<bool, RecordError> {
+        if expected.agent.is_some()
+            || !matches!(expected.state, LaunchState::Claimed | LaunchState::Spawning)
+        {
+            return Ok(false);
+        }
+        self.checked_mut(|conn| {
+            let transaction = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
+            let matches = super::read::launch(&transaction, &expected.launch_nonce)?
+                .is_some_and(|owner| owner.launch == *expected);
+            let cleared =
+                matches && delete_launch(&transaction, &expected.launch_nonce, expected.revision)?;
+            transaction.commit()?;
+            Ok(cleared)
+        })
+    }
+
     /// Finish a rotation only with its owning TUI's snapshot and a receipt
     /// naming that same binding revision. A delayed receipt never frees a claim.
     pub fn settle_rotation(

@@ -46,10 +46,17 @@ impl<'app> ReceiverLaunchEffects<'app> {
         #[cfg(test)]
         receiver.run_launch_boundary_hook(crate::tui::receiver::ReceiverLaunchBoundary::Spawn);
         if let Err(error) = launch {
-            crate::logging::log(format!("receiver process spawn failed: {error}"));
+            crate::logging::log(format!(
+                "receiver process spawn failed: {}",
+                error.log_detail()
+            ));
             let _ = brain.admissions_mut().remove(handle);
-            let shutdown_failed = controller.shutdown().is_err();
-            if shutdown_failed || controller.has_pending_cleanup() {
+            // An owned spawn may already have failed shutdown. Preserve that
+            // uncertainty durably before allowing a later cleanup retry.
+            let retain_cleanup = controller.has_pending_cleanup()
+                || controller.shutdown().is_err()
+                || controller.has_pending_cleanup();
+            if retain_cleanup {
                 // Preserve exact receiver registration, attachment staging, and
                 // controller ownership inside the durable receiver state machine
                 // until shutdown and revocation are confirmed. Never pre-spawn
@@ -233,8 +240,7 @@ fn preserve_successful_spawn(
     let attribution = registration.commit();
     // Shut down and revoke grant BEFORE reading the locked session ID for
     // fencing so no post-fence pre-revoke_grant hook rotation can race it.
-    let shutdown_complete =
-        controller.shutdown().is_ok() && !controller.has_pending_cleanup();
+    let shutdown_complete = controller.shutdown().is_ok() && !controller.has_pending_cleanup();
     let now_ms = u64::try_from(services.utc_now().timestamp_millis()).unwrap_or(0);
     let fenced_session_id = match services.fence_uncertain_ordinary_launch(
         claimed.claim.job().id(),

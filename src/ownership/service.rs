@@ -59,6 +59,7 @@ impl Ownership {
         &self,
         mut read_bound: impl FnMut(&str) -> Option<BindingReceipt>,
     ) -> Result<(), RecordError> {
+        self.retry_abandoned()?;
         let owners = self.with_record(|record| record.contents())?.owners;
         let tui = self.tui_id();
         for owner in owners.iter().filter(|owner| owner.launch.tui_id == tui) {
@@ -150,6 +151,7 @@ impl Ownership {
 
     /// The last step of a quit. Returns the launches whose agents would not stop.
     pub fn leave(&self) -> Result<Vec<Owner>, RecordError> {
+        self.retry_abandoned()?;
         self.release_reserved_main()?;
         let tui = self.tui_id();
         self.with_record(|record| {

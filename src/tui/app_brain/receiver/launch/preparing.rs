@@ -122,7 +122,10 @@ impl App {
                 self.reconcile_brain_after_change(&old_handles);
             }
             Err(error) => {
-                crate::logging::log(format!("receiver async preparation failed: {error}"));
+                crate::logging::log(format!(
+                    "receiver async preparation failed: {}",
+                    error.log_detail()
+                ));
                 let _ = registration.cleanup();
                 self.retire_unattached_receiver_admission(handle);
                 if let Err(error) =
@@ -133,5 +136,4 @@ impl App {
             }
         }
     }
-
 }

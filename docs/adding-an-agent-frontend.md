@@ -283,3 +283,9 @@ move `Cargo.lock` with it.
 | Skill fan-out | `src/skills/layout.rs` |
 | Doctor | `src/tasks/doctor/` |
 | Shared adapter contract suite | `src/agent/adapter_tests/contract.rs` |
+
+The optional machine-ownership controller barrier is common to every frontend:
+after publishing its grant it revalidates the captured launch before transport
+spawn. Unused preparations keep retry custody for exact never-spawned rows.
+Adapters must preserve typed ownership errors so user-facing detail can remain
+actionable while diagnostics use content-free labels.

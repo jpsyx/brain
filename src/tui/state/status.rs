@@ -177,11 +177,14 @@ impl StatusState {
     }
 
     pub(crate) fn set_error(&mut self, message: String) {
-        // Every user-visible error banner is also a log line, so a failure
-        // the user saw can always be found in the run log. Re-setting the
-        // identical banner does not re-log.
+        let diagnostic = message.clone();
+        self.set_error_with_diagnostic(message, &diagnostic);
+    }
+
+    /// Keep private user-facing details out of the run log.
+    pub(crate) fn set_error_with_diagnostic(&mut self, message: String, diagnostic: &str) {
         if self.error.as_deref() != Some(message.as_str()) {
-            crate::logging::log(format!("tui error banner: {message}"));
+            crate::logging::log(format!("tui error banner: {diagnostic}"));
         }
         self.error = Some(message);
     }

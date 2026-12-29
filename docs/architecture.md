@@ -1031,9 +1031,13 @@ its private bundle and before any transport spawn; it requires the request's
 receiver launches wait for their real native ID from the start hook. Resumed
 IDs are claimed for every frontend. `preparation/spawn.rs` commits `Spawning`,
 creates the guard lock, and passes the guard in `LaunchSpec` before issuing the
-grant or spawning. The recorded PID is the guard's process-group leader PID;
+grant or spawning. After grant publication and any wait, the final barrier rechecks
+the original record and captured launch before calling the transport. Refusal
+revokes that launch's grant without touching an existing child. The recorded PID is the guard's process-group leader PID;
 start-time observation stays asynchronous. An unused prepared launch releases
-its claim. Existing controllers without ownership retain their neutral launch
+its claim, or transfers exact retry custody to the shared `Ownership` if the
+record is busy. Claiming, upkeep, shutdown (including already quiescent
+controllers), and leaving retry this custody. Existing controllers without ownership retain their neutral launch
 path; production TUI attachment is a later M3 task.
 
 Owned controllers reject a second spawn while their current lease is held.
@@ -1055,7 +1059,11 @@ a transport readiness refusal preserves the previous completed shutdown.
 Without an ownership lease, spawn errors retain the existing frontend rollback
 and private-bundle cleanup path, leaving transport shutdown to the caller.
 Receiver callers therefore retain the first failed shutdown in their durable
-cleanup state instead of consuming a second shutdown in the same tick.
+cleanup state instead of consuming a second shutdown in the same tick. Both
+ordinary and recovery callers inspect already pending owned cleanup before
+trying shutdown; unowned failures still receive their first caller attempt.
+Ownership errors retain actionable user messages but log only closed diagnostic
+labels, including pending launch failures and their TUI error banners.
 
 `PtyPane` implements `AgentTransport`. The main panel stores an
 `Option<AgentController>` because its controller may be unavailable; every live
@@ -2765,7 +2773,7 @@ those decisions, and anything uncertain protects the conversation.
 
 Units of `src/ownership/` (M3; `model.rs`, `decision.rs`, `process.rs`,
 `guard/`, `witness.rs`, `schema/`, `store/`, `recovery.rs`, `handle.rs`,
-`lease.rs`, `service.rs`, and `release.rs` are implemented, with `report.rs`
+`lease.rs`, `abandoned.rs`, `service.rs`, and `release.rs` are implemented, with `report.rs`
 planned in
 `docs/superpowers/specs/2026-12-26-multi-tui-m3-live-ownership-design.md`):
 
@@ -2780,7 +2788,8 @@ planned in
 | `store/` | Short SQLite transactions (`tuis`, `launches`, `claims`, `read`) with no probes or waits inside a transaction, guarded before and after by `RecordFile::require_current`. Every successful `add_claim`, including an already-held ID, advances the launch revision; `settle_rotation` atomically checks the owning TUI and the receipt/snapshot/current revision before deleting the previous claim. |
 | `recovery.rs` | `SettlementStore` (short checked record operations implemented by `Record` and `Ownership`), `Judge` (evaluates `tui_life` and `agent_life` with live locks, guard locks, and `ProcessProbe` off the UI thread and outside SQLite transactions), `Reach` (`ClearStopped`, `StopIdentified`), `Settled`, and `sweep` (checks `RecordFile::require_current` before each launch and idle-TUI cleanup, settles matching launches, removes guard files only after a revision-matched `Record::clear`, and drops idle dead TUIs). After all TUI and agent probes, `Judge::settle` rechecks the original record and complete owner snapshot through `SettlementStore::current` immediately before asking the guard to stop. A changed owner returns `Changed`; a lost record returns `Lost` with no stop request. `Judge::stop` writes `<nonce>.stop` and waits up to 4 s for fresh `AgentLife::Stopped` proof; it never sends a signal. |
 | `handle.rs` | `Home` (record home, boot ID, `ProcessProbe`, live-lock check, optional guard binary), `Ownership` (`register`, `claim`, `home`, `tui_id`, `record_file`, `with_record` checking `require_current` before and after every transaction), `LaunchIdentity`, and `ClaimRefusal` (`Open`, `Protected`, `Record`). |
-| `lease.rs` | `LaunchLease` for one claimed launch: `mark_spawning` (creates `<nonce>.lock` and advances to `Spawning` before a process can exist, returning `Option<AgentGuard>`), `spawn_failed`, `mark_running` (records PID immediately and captures start time asynchronously on a worker thread), `mark_stopping`, `confirm_exit` (moves `Main` to `Reserved` and releases other roles, removing guard files), and `release`. Dropping a lease before `mark_spawning` releases its claim; dropping afterwards keeps the claim until confirmed exit or post-TUI recovery. |
+| `abandoned.rs` | Shared retry custody for exact never-spawned preparations. `clear_prepared` compares the complete captured launch inside an immediate transaction; changed, foreign, started, and replacement-file rows cannot be cleared. It never owns a lease or creates an ownership reference cycle. |
+| `lease.rs` | `LaunchLease` for one claimed launch: `mark_spawning` (creates `<nonce>.lock` and advances to `Spawning` before a process can exist, returning `Option<AgentGuard>`), `spawn_failed`, `mark_running` (records PID immediately and captures start time asynchronously on a worker thread), `mark_stopping`, `confirm_exit` (moves `Main` to `Reserved` and releases other roles, removing guard files), and `release`. Dropping a lease before `mark_spawning` releases its exact claim or queues retry custody. An explicit pre-spawn refusal may do the same with its captured `Spawning` row. Dropping a possibly spawned lease keeps its claim until confirmed exit or post-TUI recovery. |
 | `service.rs` | TUI upkeep on `Ownership`: `recover` (workspace- or machine-scoped sweep on its own verified connection, rejecting a lost or swapped record before reopening), `maintain` (takes this TUI's owned launch snapshots before invoking a receipt reader outside the record lock; settles only versioned `BindingReceipt` evidence matching both snapshot and current revision, then clears proven-stopped machine-wide claims), `protects` (checks `Held::{Session,Instance}` for other TUIs, failing closed on any unreadable record), `judge_refusal` (verifies hook refusal files against the record, settles dead-TUI leftovers, and re-checks current ownership on `Settled::Changed`), `rename`, `release_reserved_main`, and `leave` (releases reserved Main, drops an idle TUI row, and returns any launches whose agents did not stop). |
 | `release.rs` | Manual and bulk release on `Home`: `Target` (`Session` or unique/exact `launch:<nonce>` prefix of at least 8 characters), `address`, `Reason`, `StuckSession`, `Released` (with exit codes and user messages), `Home::stuck` (read-only list of dead-TUI launches not proven stopped; selection targets retain the full native ID or launch nonce independently of the abbreviated display address), `Home::release` (opens read-only first so live, protected, absent, or declined targets never create or touch the record; refuses live or unproven TUIs before checking their agents; passes `Reach::ClearStopped` when confirmation was not requested and `Reach::StopIdentified` only after confirmation; re-verifies record identity before mutating and cleans up an idle dead TUI after clearing), and `Home::clear_all` (sweeps with `Reach::StopIdentified` only when a record exists, then reports remaining stuck sessions). Protected-process diagnostics bracket member listing with fresh group evidence; changed evidence suppresses the list, and stable lists explicitly identify their ownership as unverified with no termination advice. |
 | `report.rs` | Planned thin read-only status shell around `store::read` and the server client. |

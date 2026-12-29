@@ -268,7 +268,8 @@ impl AgentController {
                 "agent launch ok frontend={frontend} plan={plan} elapsed_ms={elapsed_ms}"
             )),
             Err(error) => crate::logging::log(format!(
-                "agent launch failed frontend={frontend} plan={plan} elapsed_ms={elapsed_ms} error={error}"
+                "agent launch failed frontend={frontend} plan={plan} elapsed_ms={elapsed_ms} error={}",
+                error.log_detail()
             )),
         }
         result

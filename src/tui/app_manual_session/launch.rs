@@ -102,7 +102,14 @@ impl App {
     }
 
     pub(in crate::tui) fn report_manual_launch_error(&mut self, error: &anyhow::Error) {
-        crate::logging::log(format!("manual session launch failed: {error:#}"));
+        let diagnostic = error.downcast_ref::<crate::agent::AgentError>()
+            .filter(|error| matches!(error,
+                crate::agent::AgentError::ConversationOpen { .. }
+                    | crate::agent::AgentError::ConversationProtected { .. }
+                    | crate::agent::AgentError::OwnershipUnavailable(_)
+            ))
+            .map_or_else(|| format!("{error:#}"), |error| error.log_detail().into_owned());
+        crate::logging::log(format!("manual session launch failed: {diagnostic}"));
         let mut next = "Choose";
         let reason = match error.downcast_ref::<crate::agent::AgentError>() {
             Some(crate::agent::AgentError::WorkspaceSyncBusy) => {
@@ -125,13 +132,16 @@ impl App {
                 };
                 "It is installed but did not answer in time, so this computer may be busy.".to_owned()
             }
+            Some(error @ (crate::agent::AgentError::ConversationOpen { .. }
+                | crate::agent::AgentError::ConversationProtected { .. }
+                | crate::agent::AgentError::OwnershipUnavailable(_))) => error.to_string(),
             Some(crate::agent::AgentError::Frontend(message)) => message.clone(),
             _ => "The session could not be opened.".to_owned(),
         };
-        self.status.set_error(format!(
+        self.status.set_error_with_diagnostic(format!(
             "{} could not start. {reason} {next} 'Show brain logs' for details.",
             self.context.agent_kind().label()
-        ));
+        ), &diagnostic);
     }
 
     pub(in crate::tui) fn launch_manual_session(

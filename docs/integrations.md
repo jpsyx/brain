@@ -2895,3 +2895,18 @@ before creating a durable operation or canceling linked issues. Changed consent
 restores the task projection and reports cancellation in the status line.
 Unrelated CSV edits remain in the newly built plan. CLI saved-plan execution
 continues to use complete fingerprint validation.
+
+### M3 optional controller ownership: launch-failure boundaries
+
+The optional controller lease is revalidated after grant publication and its
+waits, immediately before transport spawn. A refused barrier revokes its new
+grant and rolls back its own preparation. Never-spawned cleanup keeps exact
+retry custody in the shared ownership lifecycle when its record is busy;
+retries cannot clear a changed launch or write a replacement record.
+
+Ordinary and recovery receiver effects retain already pending owned cleanup
+before attempting another shutdown. A later tick confirms cleanup and performs
+the existing durable terminalization for Email and SMS. Unowned controllers
+still leave the first shutdown attempt to their caller. Ownership error details
+remain user-visible, while launch diagnostics and error-banner logs use
+content-free labels. Ordinary TUI ownership activation remains a later M3 task.

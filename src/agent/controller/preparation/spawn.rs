@@ -102,13 +102,25 @@ impl Preparation {
             (prepared.bundle.as_mut(), prepared.pending_grant.take())
             && let Err(grant_err) = bundle.write_grant(state_db.as_deref(), &launch_grant)
         {
-            ownership::give_back(&mut prepared.lease);
-            *active_lease = prepared.lease.take();
+            if let Some(lease) = prepared.lease.as_mut() {
+                lease.cancel_before_spawn();
+            }
             let _ = frontend.rollback_launch(&prepared.prepared_request);
             if let Some(bundle) = prepared.bundle.take() {
                 let _ = bundle.cleanup_before_spawn();
             }
             return Err(grant_err);
+        }
+        if let Some(lease) = prepared.lease.as_mut()
+            && let Err(error) = lease.recheck_before_spawn()
+        {
+            lease.cancel_before_spawn();
+            let _ = frontend.rollback_launch(&prepared.prepared_request);
+            if let Some(bundle) = prepared.bundle.take() {
+                let _ = bundle.revoke_grant();
+                let _ = bundle.cleanup_before_spawn();
+            }
+            return Err(error.into());
         }
         // A failed attempt can leave a child without an active bundle or lease.
         *shutdown = false;
