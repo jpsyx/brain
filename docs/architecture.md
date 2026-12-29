@@ -1048,7 +1048,10 @@ disposition through these retries, so it never becomes a reserved Main.
 Normal shutdown marks `Stopping`, confirms group exit and bundle cleanup, then
 releases the lease or reserves a successfully launched Main for this TUI.
 Lost/damaged records block new claims but do not hold an already
-stopped controller open. Reusing a stopped controller resets its shutdown latch.
+stopped controller open. A stopped controller resets its shutdown latch immediately
+before the next transport spawn call, after readiness and pre-spawn checks pass.
+Even a partial spawn error with no retained bundle or lease permits caller cleanup;
+a transport readiness refusal preserves the previous completed shutdown.
 Without an ownership lease, spawn errors retain the existing frontend rollback
 and private-bundle cleanup path, leaving transport shutdown to the caller.
 Receiver callers therefore retain the first failed shutdown in their durable

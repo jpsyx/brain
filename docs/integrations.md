@@ -544,6 +544,9 @@ Without ownership, a transport spawn error keeps the existing frontend rollback
 and private-bundle cleanup behavior and leaves shutdown to its caller. Ordinary
 and recovery receiver callers retain the exact registration and durable run when
 that shutdown fails, then terminalize after a later confirmed shutdown.
+On controller reuse, reaching the transport spawn call reopens shutdown cleanup
+even if the attempt fails without a retained bundle or lease. A readiness refusal
+does not reopen an already completed shutdown.
 
 Trusted `HookMetadata` lives on `LaunchRequest` and is merged into the explicit
 child environment by each functional adapter. The separate hook slot retained

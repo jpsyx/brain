@@ -8158,6 +8158,10 @@ attempts shutdown, retains uncertain custody, and retries both bundle and record
 An owned lease blocks replacement by another spawn, including when only its
 record release is pending. Resetting the shutdown latch on controller reuse
 prevents a later child from inheriting the previous child's completed shutdown.
+The reset occurs immediately before the transport spawn call, after readiness
+and pre-spawn checks. Success or retained bundle/lease state cannot identify every
+new child: an unowned partial spawn can fail while retaining neither. Readiness
+refusal does not begin a new cleanup cycle.
 
 Transport reuse refusal is distinct from failure during a new spawn attempt.
 `AgentTransport::prepare_spawn` checks PTY child/group custody before that

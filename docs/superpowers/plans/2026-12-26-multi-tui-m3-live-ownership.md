@@ -5181,7 +5181,7 @@ help-me-pick: implement L3 (hours=2 cause=known material=familiar stakes=high ve
 **Provides:** `AgentController::with_ownership(Option<Ownership>)`, `LaunchRequest::with_session_role(SessionRole, impl Into<String>)`, `FrontendRegistration::accepts_session_id()`, `AgentError::{ConversationOpen,ConversationProtected,OwnershipUnavailable}`. A controller without an `Ownership` behaves as today, which is what most unit tests use.
 
 **Task 6 implementation checkpoint (December 29).** Stage 1 uses version
-0.124.18, superseding this task's sample 0.124.9. The controller claims and
+0.124.19, superseding this task's sample 0.124.9. The controller claims and
 passes guard custody without activating ordinary TUI ownership yet. The spawn
 barrier is split into `controller/preparation/spawn.rs`, and ownership shutdown
 lives with claim helpers in `controller/ownership.rs`. An owned spawn error is
@@ -5198,6 +5198,11 @@ never become reserved; successfully launched Main reservation is unchanged.
 Unowned spawn errors preserve the existing rollback path and leave transport
 shutdown to the caller. The D64 ordinary/recovery receiver regressions pass for
 both email and SMS without changing receiver cleanup policy.
+The quality repair resets cleanup eligibility at the actual transport spawn
+call, so an unowned partial error after an earlier successful shutdown still
+receives the caller's first shutdown attempt. Transport readiness refusal preserves
+completed cleanup. Configured Claude, Codex, and pi regressions use real PTYs
+and cover both immediate caller cleanup and failed cleanup followed by retry.
 These safety corrections supersede the sample's unconditional give-back on
 spawn error. The Task 5 receipt checkpoint remains for Tasks 8 and 10.
 

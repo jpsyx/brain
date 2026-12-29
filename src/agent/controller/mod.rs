@@ -234,6 +234,7 @@ impl AgentController {
             &mut *self.transport,
             &mut self.active_bundle,
             &mut self.active_lease,
+            &mut self.shutdown,
         );
         if result.is_ok() || self.active_bundle.is_some() || self.active_lease.is_some() {
             self.shutdown = false;

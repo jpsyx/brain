@@ -17,6 +17,7 @@ impl Preparation {
         transport: &mut dyn AgentTransport,
         active_bundle: &mut Option<LaunchBundle>,
         active_lease: &mut Option<LaunchLease>,
+        shutdown: &mut bool,
     ) -> Result<(), AgentError> {
         if active_lease.is_some()
             || active_bundle
@@ -109,6 +110,8 @@ impl Preparation {
             }
             return Err(grant_err);
         }
+        // A failed attempt can leave a child without an active bundle or lease.
+        *shutdown = false;
         if let Err(spawn_error) = transport.spawn(&prepared.spec) {
             if prepared.lease.is_none() {
                 // Unowned callers decide whether failed launches need durable

@@ -1655,6 +1655,11 @@ homes and fixture children. `agent::controller::tests::replacement` exercises
 the normal unowned controller launch path with a real PTY, preserving the
 existing child, private bundle, and exclusive owner lock on reuse refusal.
 It also covers surviving descendants and reuse after a drained group.
+`agent::controller::tests::reuse` runs configured Claude, Codex, and pi controllers
+with real PTYs and controlled failures after their second spawn. It verifies that
+a previous successful shutdown cannot skip the caller's first cleanup, that a
+failed caller cleanup remains retryable, and that readiness refusal does not
+reopen completed cleanup. Each fixture ends its own PTY group on test failure.
 `preparation::binding_tests::ownership` verifies failed Main cleanup after a
 post-spawn executable recheck rejects the launch and shutdown must be retried.
 The existing `tui::app_brain::tests::receiver_retention::d64_ownership` cases

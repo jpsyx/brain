@@ -218,6 +218,7 @@ fn fifo_lifecycle_script_fails_closed_without_blocking_and_pre_spawn_recheck_cat
         &mut transport,
         &mut active_bundle,
         &mut None,
+        &mut false,
     )
     .expect_err("mutated script must fail pre-spawn recheck");
     assert!(
