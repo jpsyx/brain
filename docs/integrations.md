@@ -2970,12 +2970,19 @@ can reconcile workspace lineage but cannot authorize ownership cleanup or the
 lost-record fallback. Final binding and failed-attempt cleanup compare the
 captured revision, so a later event preserves all extra claims.
 
-Stop acquires the workspace transaction before ownership protection. It first
-checks the current grant, owner lock, exact workspace/frontend/actor/instance/PID,
+For completion, Stop acquires the workspace transaction before ownership
+protection. It first checks the current grant, owner lock, exact workspace/frontend/actor/instance/PID,
 and committed target row with its manual mapping or receiver registration. Only
 then can a pending proof become the active receipt, allowing that committed
 conversation to finish even if the ownership record disappeared before receipt
 publication. An uncommitted pending binding supplies no such authority.
+
+If the workspace transaction cannot begin, Stop closes that connection before
+separately protecting the turn's conversation. A missed Start still acquires a
+free ID or publishes a conflict for another owner. This path never promotes
+pending proof, changes the saved tab, releases a claim, or publishes completion;
+it uses the existing exact-receipt fallback if the ownership record is lost or
+damaged. No workspace and ownership transactions overlap on this path.
 
 Skill starts use the private grant lock, claim before readiness, then bind
 before publishing the receipt. A rotation invalidates an older receipt before

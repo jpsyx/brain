@@ -775,7 +775,16 @@ def main() -> None:
     )
     conn.execute("PRAGMA foreign_keys = ON;")
     conn.execute("PRAGMA busy_timeout = 5000;")
-    conn.execute("BEGIN IMMEDIATE")
+    try:
+      conn.execute("BEGIN IMMEDIATE")
+    except sqlite3.Error:
+      # A missed Start still needs protection when completion cannot acquire
+      # workspace authority. Close first so the lock order cannot reverse.
+      conn.close()
+      conn = None
+      if session_id and not _protect_turn(session_id):
+        _hook_log("session-stop", "ownership-refused")
+      raise
     # Reconcile committed pending proof before lost-record protection needs it.
     # The workspace transaction remains first in the ownership lock order.
     grant_current = _grant_is_current(launch, pid, response_id, session_id, conn=conn)

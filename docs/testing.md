@@ -2502,3 +2502,10 @@ after receipt publication but before binding and direct bind/cleanup cases
 verify that even matching revision proof cannot mutate damaged storage. Existing
 receipt-order, hook integration, receiver, frontend, and migration fixtures run
 with these regressions. All fixture homes are isolated under `/tmp`.
+
+`test_workspace_busy.py` holds a real competing `IMMEDIATE` or `EXCLUSIVE`
+workspace transaction until Stop exits. Free and conflicting missed-Start IDs
+cross all frontends with manual and ordinary/recovery email/SMS launches.
+Only SQLite's busy wait is shortened. The turn is claimed or refused while
+saved workspace rows and the original receipt stay unchanged, and no response
+is published.

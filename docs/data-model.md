@@ -3572,4 +3572,6 @@ original pending `binding` only through current grant and exact workspace
 authority reconciliation. Pre-commit intent and a skill's unpublished binding
 cannot supply lost-record authority. Damaged claim metadata allows the same
 receipt fallback but grants no claim creation, final binding, or cleanup rights.
+When the workspace transaction cannot begin, Stop may still protect the turn's
+ID or publish a refusal, but cannot promote pending proof or publish completion.
 No ownership or workspace database schema changes in Task 8.

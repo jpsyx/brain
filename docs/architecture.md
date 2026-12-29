@@ -3838,7 +3838,10 @@ which recovery preserves for later Task 10 maintenance. Stop reconciles that
 proof under exact grant/workspace authority before ownership protection, keeping
 workspace-before-ownership lock order even when the record is lost. Damaged
 claim metadata permits only exact receipt continuation; all ownership writers
-reject it inside their transactions. Manual/receiver and
+reject it inside their transactions. If the workspace transaction cannot begin,
+Stop closes its connection before separately claiming or refusing the turn's
+ID. That protective attempt cannot reconcile pending proof or publish completion.
+Manual/receiver and
 skill paths retain their different receipt/bind write orders. pi and delegated
 receiver bridges accept the same grant version. The migration and product
 activation remain Task 9; Task 8 builds are test-only.

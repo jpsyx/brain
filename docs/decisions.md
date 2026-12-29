@@ -8252,3 +8252,14 @@ Main keeps its machine reservation only while its history remains reserved; a
 fresh start releases it after replacing the workspace mapping. Existing D64 cleanup custody
 continues to apply on ordinary and recovery Email/SMS launches. These intermediate
 builds are test-only until Task 9 installs matching M3 lifecycle hooks.
+
+## M3 Stop protects missed starts during workspace contention (2026-12-29)
+
+Stop needs workspace authority to reconcile committed pending proof and publish
+completion, but a busy workspace cannot prevent it from protecting an unseen
+conversation. If the workspace transaction cannot begin, Stop closes the
+connection and attempts ownership protection alone. This preserves the
+workspace-before-ownership order whenever transactions overlap, and retains a
+free conversation or reports its conflicting owner while completion stays
+suppressed. The separate attempt grants no pending-reconciliation or cleanup
+authority; exact active-receipt fallback keeps its existing restrictions.

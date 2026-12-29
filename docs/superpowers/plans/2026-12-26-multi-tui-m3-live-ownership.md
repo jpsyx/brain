@@ -6048,6 +6048,15 @@ restricted exact receipt fallback for damaged claim keys/indexes; final binding
 and failed-attempt cleanup also reject that damaged metadata. Focused real
 SQLite/crash tests cover all frontends and ordinary/recovery email/SMS launches.
 
+**Task 8 contention repair (December 29, 0.124.27).** A failed workspace
+transaction start no longer skips Stop's missed-Start protection. Stop closes
+the workspace connection, then independently claims a free ID or publishes a
+conflict, without completion, pending reconciliation, or cleanup authority.
+Successful completion retains the exact committed-pending reconciliation and
+workspace-before-ownership order above. Real busy-writer tests cross both lock
+modes, free/conflict outcomes, all frontends, and manual/ordinary/recovery
+email/SMS launches.
+
 **Files:**
 - Create: `tests/fixtures/ownership/test_hooks.py`, `tests/ownership_hooks.rs`, `tests/support/ownership_grant.rs`
 - Modify: `scripts/agent_session_start_hook.py`, `scripts/agent_session_stop_hook.py`, `scripts/receiver_observation_bridge.py`, `scripts/pi_brain_extension.ts`, `src/agent/controller/bundle/grant.rs`, `src/agent/controller/preparation.rs`, `src/startup_migration/prompt_free/recognized_digests.rs`, `src/ownership/test_support.rs`, the test grants listed in Step 6, `docs/integrations.md`, `docs/data-model.md`, `docs/adding-an-agent-frontend.md`

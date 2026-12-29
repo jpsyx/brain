@@ -312,6 +312,8 @@ but before receipt publication: Stop reconciles exact grant and workspace
 authority first and preserves the original pending revision. Reject pre-commit
 intent and unpublished skill proof after loss. Exercise malformed claim metadata
 in both hooks: exact active receipts continue without any ownership mutation.
+Hold a competing workspace writer across Stop: a missed Start must still claim
+a free ID or refuse another owner, preserving saved state and suppressing completion.
 See `docs/integrations.md` for the transaction
 order and `docs/data-model.md` for the receipt schema. Product activation remains
 Task 9; Task 8 binaries are local test builds only.
