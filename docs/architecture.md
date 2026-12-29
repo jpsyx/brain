@@ -2831,9 +2831,12 @@ preserves it, and production startup always supplies it. `controller_for_transpo
 and the separate recovery controller both receive it. Manual requests name Main
 (`Brain`) or the Additional title, skill requests name the configured title, and
 both receiver paths name `Email` or `SMS`. Recovery retains its persisted frontend,
-even if the current TUI selects another one. Neutral unit fixtures deliberately
-use `None`. No M3 hook installation, periodic maintenance, or migration is enabled
-by this step.
+even if the current TUI selects another one. Additional renames update the workspace
+mapping and visible tab immediately. The machine title changes only for a spawned
+controller; accepted preparations reload the saved name and publish it after spawn.
+This preserves the pending lease's exact snapshot if preparation is canceled.
+Neutral unit fixtures deliberately use `None`. No M3 hook installation, periodic
+maintenance, or migration is enabled by this step.
 
 What each piece of process evidence proves:
 

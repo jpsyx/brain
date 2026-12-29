@@ -2464,3 +2464,7 @@ cleanup and FIFO behavior through actual app construction rather than injected
 prepared controllers. Run TUI tests serially with isolated fixture homes so native
 session evidence never uses a real profile. The task gate also runs construction,
 module, aggregate, and dependency boundaries plus strict all-target Clippy.
+Pending-rename regressions cancel an exact resumed conversation after its machine
+claim and verify no spawn or unsettled owner remains. Successful resumed launches
+for Claude, Codex, and pi publish the latest saved title through the normal TUI poll
+and spawn path; active rename and close coverage remains shared by all frontends.

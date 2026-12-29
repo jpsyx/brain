@@ -361,7 +361,7 @@ impl App {
         } = settled;
         let scope = self.manual_session_scope();
         let pid = i32::try_from(std::process::id()).context("process id is out of range")?;
-        let record = match &target {
+        let mut record = match &target {
             ManualLaunchTarget::Main => ManualSessionRecord::main(
                 self.brain.main_manual_session_id().clone(),
                 request.session_plan().session().clone(),
@@ -371,11 +371,15 @@ impl App {
                 ..record.clone()
             },
         };
-        let saved = self
+        let saved_record = self
             .services
             .manual_sessions(&scope)?
-            .iter()
-            .any(|saved| saved.id == record.id);
+            .into_iter()
+            .find(|saved| saved.id == record.id);
+        let saved = saved_record.is_some();
+        if let Some(saved_record) = saved_record {
+            record.name = saved_record.name;
+        }
         let reserved_main = if matches!(target, ManualLaunchTarget::Main) {
             match self.brain.main_history() {
                 super::history::MainHistoryState::Reserved(reservation) => Some(reservation.clone()),
@@ -524,6 +528,7 @@ impl App {
                 ))
             }
             ManualLaunchTarget::Additional { tab_id, .. } => {
+                self.sync_manual_session_title(&record);
                 let manual_id = record.id.clone();
                 match self.attach_additional_manual_controller(
                     tab_id,

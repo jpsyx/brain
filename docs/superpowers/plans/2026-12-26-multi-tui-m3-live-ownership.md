@@ -5706,6 +5706,14 @@ receiver IDs remain unknown, while recovery claims its actual resumed ID. New
 fixture suites live in focused ownership child modules. This is a test-only build
 until Task 9; no hook, migration, protocol, or Task 8+ behavior is added here.
 
+**Task 7 S1 correction (December 29, 0.124.23).** Renaming a pending Additional
+keeps the preparation's exact machine claim unchanged until spawn is accepted.
+The workspace and visible name still update immediately; successful spawn reloads
+and synchronizes the latest saved title. The resumed-conversation cancellation
+regression and the accepted-spawn title regression were independently observed RED
+before their respective fixes. Claude, Codex, and pi share the accepted-spawn and
+active-rename checks. No ownership CAS, original-file, or Task 6 cleanup rule changes.
+
 **Task 7 verification exception.** The unfiltered TUI gate reproduces the existing
 `receiver_durable_attachment_prompt::localized_attachment_prompts_are_bounded_after_final_paths_for_every_frontend_and_history`
 failure (Codex Fresh, shell command exceeds the 96 KiB argument safety limit).
@@ -5984,7 +5992,7 @@ pub(super) const fn receiver_role(channel: crate::actor::Channel) -> (SessionRol
     }
 ```
 
-Call it at the end of `finalize_main_retirement` when `main_history()` is not `Reserved(_)`, and in `finish_prepared_manual_launch` inside `if reserved_main.is_some() && resumed_session_id.is_none()`. In `rename_manual_session`, after the workspace database accepted the name, call `ownership.rename(id.as_str(), record name)` and only log a failure.
+Call it at the end of `finalize_main_retirement` when `main_history()` is not `Reserved(_)`, and in `finish_prepared_manual_launch` inside `if reserved_main.is_some() && resumed_session_id.is_none()`. In `rename_manual_session`, after the workspace database accepted the name, synchronize the machine title only when the tab has a spawned controller bundle, logging any failure. Pending preparations retain their exact claim snapshot; `finish_prepared_manual_launch` reloads the current saved name and synchronizes it after successful spawn.
 
 If a reopened Main fails before its agent starts, its claim is given back while the workspace database still reserves it. The next reopen claims it again, or says where it is open.
 

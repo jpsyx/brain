@@ -1,6 +1,7 @@
 use anyhow::Context as _;
 
 use crate::agent::SessionStore;
+use crate::manual_session::ManualSessionRecord;
 use crate::tui::App;
 use crate::tui::app_brain::launch::arrival::ExitedPanel;
 use crate::tui::model::{BrainTab, SessionTabId};
@@ -30,10 +31,14 @@ impl App {
                 ));
                 error
             })?;
-        if let Some(ownership) = self.context.ownership()
-            && let Err(error) = ownership.rename(id.as_str(), record.name.as_str())
-        {
-            crate::logging::log(format!("ownership tab rename failed: {error:?}"));
+        // A pending preparation owns an exact claim snapshot for cancellation.
+        // Publish title changes only once this tab has a spawned launch bundle.
+        let spawned = self
+            .brain
+            .active_controller_mut(BrainTab::Session(tab_id))
+            .is_some_and(|controller| controller.active_lifecycle_dir().is_some());
+        if spawned {
+            self.sync_manual_session_title(&record);
         }
         self.brain
             .rename_manual_session(tab_id, &record)
@@ -43,6 +48,14 @@ impl App {
                 ));
                 error
             })
+    }
+
+    pub(super) fn sync_manual_session_title(&self, record: &ManualSessionRecord) {
+        if let Some(ownership) = self.context.ownership()
+            && let Err(error) = ownership.rename(record.id.as_str(), record.name.as_str())
+        {
+            crate::logging::log(format!("ownership tab rename failed: {error:?}"));
+        }
     }
 
     pub(crate) fn close_manual_session(&mut self, id: SessionTabId) {

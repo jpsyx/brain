@@ -8225,8 +8225,14 @@ keep ownership optional; production startup always registers it. A later startup
 failure retires its idle registration after normal resource unwind.
 
 Titles describe sessions without carrying prompts or receiver message content.
-Workspace rename commits before the best-effort machine title update. Main keeps
-its machine reservation only while its history remains reserved; a fresh start
-releases it after replacing the workspace mapping. Existing D64 cleanup custody
+Workspace rename commits before the best-effort machine title update. A pending
+Additional preparation retains its captured machine title: changing that row would
+invalidate the lease's exact cancellation snapshot and strand an unstarted claim.
+An attached controller's launch bundle identifies an accepted spawn, so active
+renames synchronize immediately. Successful preparation reloads the current saved
+name and publishes it after spawn, including multiple renames while it was pending.
+The lease and record keep their complete-row and original-file checks unchanged.
+Main keeps its machine reservation only while its history remains reserved; a
+fresh start releases it after replacing the workspace mapping. Existing D64 cleanup custody
 continues to apply on ordinary and recovery Email/SMS launches. These intermediate
 builds are test-only until Task 9 installs matching M3 lifecycle hooks.

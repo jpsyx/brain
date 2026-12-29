@@ -2920,3 +2920,9 @@ and pi fresh interactive launches claim their supplied ID; Codex waits for nativ
 binding. Neutral fixtures may still omit ownership. Task 7 builds remain test-only
 until Task 9 installs the matching hooks and migration; the hook scripts,
 compatibility epoch, and protocol are unchanged here.
+
+Additional renames leave a pending preparation's machine row untouched. The
+TUI's accepted-launch path reloads the saved name, then synchronizes it only after
+`spawn_prepared` succeeds. Active tabs synchronize their machine title immediately.
+Cancellation therefore retains the original complete-row cleanup authority without
+changing the record's revision or file-identity checks.

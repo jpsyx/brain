@@ -1,6 +1,8 @@
 use super::*;
 use crate::ownership::model::{LaunchState, SessionRole};
 
+mod pending_rename;
+
 #[test]
 fn main_records_every_frontend_and_reserves_until_runtime_shutdown() {
     for kind in AgentKind::ALL {

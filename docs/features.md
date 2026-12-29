@@ -3367,5 +3367,7 @@ Closing Main reserves its conversation until this TUI quits. Reopening resumes
 that exact conversation when its frontend evidence exists; starting fresh gives
 back the previous claim. A failed reopen gives back its failed machine claim
 while keeping the workspace reservation for the next attempt. Renaming an
-Additional tab updates its recorded title. Ordinary and recovery receiver launches
+Additional tab updates its saved and visible title immediately. During a pending
+launch, its machine title updates after successful spawn; canceling preparation
+returns the unstarted conversation's claim. Ordinary and recovery receiver launches
 retain their existing cleanup, durable terminalization, and FIFO protections.
