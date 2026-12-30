@@ -491,10 +491,10 @@ are:
 | `Esc` or `Ctrl-C` | Close the modal |
 
 
-### Ownership checks on session actions (M3 staging)
+### Ownership checks on session actions
 
-In Task 7 test builds, existing Main, Additional and skill launch actions use the
+Main, Additional and skill launch actions use the
 same machine ownership checks from both shortcuts and palette commands. A known
 conversation open elsewhere reports its workspace and tab. Rename updates the
 recorded Additional title, and Close keeps Main reserved until reopen or TUI quit.
-This step adds no binding or palette command and remains test-only until Task 9.
+These checks add no shortcut. **Clear a stuck session** is a palette command without a shortcut.

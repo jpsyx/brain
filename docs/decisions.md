@@ -8003,6 +8003,14 @@ Older migrations keep their frozen OpenCode files, because their `down` steps
 still write them for the releases that expect them. The sync exclusions for
 `.opencode/` stay too: someone may use OpenCode in a workspace without Brain.
 
+## M3 approved ownership choices
+
+- **G1:** Use one machine-local database shared by TUIs, hooks and the server. Server memory would require rebuilding after a restart; per-workspace databases cannot directly enforce cross-workspace ownership.
+- **G2:** Once the TUI is proven gone, stop an identified leftover gradually; otherwise protect it and show recovery. Waiting for a request or natural exit leaves unattended work stuck.
+- **G3:** Stop a tab that switches into an owned conversation, retain the tab and offer its previous conversation. Warning while both write or transferring ownership would compromise the first owner.
+- **G4:** Defer migration until older TUIs restart and name them. Mixed versions would leave gaps in ownership protection.
+- **H1:** Require proof of agent termination or a computer restart for manual release. The rejected warning-and-force option could clear an unproven active claim; deferring the design was also rejected.
+
 ## Why live ownership uses one unreplaceable SQLite record per boot (M3)
 
 Machine-wide conversation exclusivity lives in a single SQLite record per boot

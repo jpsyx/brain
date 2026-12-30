@@ -2188,8 +2188,10 @@ Two more rows name who serves the receiver. `Owner` is `TUI <8 characters>`,
 record is lost, damaged or busy (`brain server status` names which) or a TUI's
 live lock cannot be checked. `Activity`
 is `idle`, `answering an email`, `answering an SMS`, `waiting for the server`
-(the server has no registration for that TUI) or `off`; without an owner it
-repeats `none` or `unknown`. The palette's **Show receiver server status**
+(the server reports no registration for the workspace) or `off`; without an owner it
+repeats `none` or `unknown`. The owner comes from a live lock; the receiver
+registration check is workspace-scoped and does not match its TUI ID. If no
+owner is found and a live lock cannot be checked, the owner is unknown. The palette's **Show receiver server status**
 shows the same as `owner TUI <8 characters>, <activity>`, `owner none` or
 `owner unknown`. `brain receiver --json` and `brain receiver status --json`
 print these facts as one object (see the data model), for every workspace and
@@ -2282,8 +2284,9 @@ process, but already committed jobs survive for the later durable consumer.
   selected workspace. A process that is alive but does not answer reads as not
   running. A server that answers but cannot send its list of TUIs, or runs
   another version, reads as running with each TUI's registration unknown, so no
-  TUI shows `reconnecting to the server`. Color appears only when stdout is a
-  terminal.
+  TUI shows `reconnecting to the server`. If the workspace registry cannot be
+  read, unlisted TUIs use receiver-disabled as the fallback; a listed TUI uses
+  the server value. Color appears only when stdout is a terminal.
 - `brain server logs` prints the machine-wide infrastructure log, including
   post-commit receiver lifecycle records, or says that no log exists. Receiver
   records use only finite event names, phases, ordinals, counts, delivery state,
@@ -3514,8 +3517,9 @@ An agent whose session ID is not known yet is named `launch:<8 characters>`, as 
 | Agent running below its guard | Asks, then stops the agent and clears the session. `--yes` skips the question. | 0, or 1 if the agent did not stop |
 | Agent running, no `--yes`, and nobody to ask | Stops nothing, and prints the command with `--yes` | 2 |
 | Brain has a question, but the terminal cannot be opened or read | Changes nothing, and prints the command for each session, with `--yes` where an agent runs | 2 |
-| Only some of the agent's processes remain, or an unproven process has its ID | Refuses, and lists the processes it saw as unverified | 1 |
-| Its TUI ended while starting the agent | Refuses: only a restart of the computer clears it | 1 |
+| Only some of the agent's processes remain, or an unproven process has its ID | Refuses. Stable group evidence permits a list marked unverified; changed evidence suppresses the list | 1 |
+| Its TUI ended before a process ID was recorded | Refuses: restarting the computer clears it | 1 |
+| Process evidence cannot be read or changes during the check | Refuses and asks to retry | 1 |
 | The ownership record is lost or damaged | Refuses with the record's message | 1 |
 
 There is no option that clears a session without proof.

@@ -15330,6 +15330,8 @@ without retries on the candidate based on `4efd861f` (SHA-256
 Both reports passed independent validation. O07 and O09 do not use this gate
 and retain their earlier evidence.
 
+**Accepted at `3a87580a` (0.128.13).** Separate unit spec and quality reviews approved. O07/O08/O09/O12 passed 3/1/3/1 with simulated providers. The spawn gate uses one absolute deadline including interrupted I/O and engages only after a successful ownership record transition. O08/O12 passed again on the corrected gate. The downgrade case verifies the ten persistent hook/settings paths and exact original digests; it excludes ephemeral launch copies. Forty-three controller tests, 34 offline M3 tests, both harness suites and strict Clippy passed. The deadline correction passed six focused tests and strict Clippy.
+
 **Files:**
 - Create: `tests/fixtures/m1/m3_crashes.py`, `tests/fixtures/m1/m3_update.py`, `tests/fixtures/m1/test_m3_launcher.py`
 - Modify: `src/agent/controller/{ownership,preparation}.rs`, `src/agent/controller/tests/ownership.rs`, `tests/fixtures/m1/{launcher,m3_matrix,test_m3_cases}.py`, `docs/testing.md`
@@ -15879,6 +15881,8 @@ HANDLERS = {"O12": lambda run, key: play_case(run, key, there_and_back, names=("
 - [x] **Step 10: Commit** with gate G. Version 0.128.12. Subject: `test(ownership): crash, recover, update and go back with real Brain (v0.128.12)`.
 
 ### Task 21: Documentation as built
+
+Documentation reconciled on the milestone branch. Development rows passed; the whole gate remains pending.
 
 help-me-pick: implement L2 (hours=2 cause=known material=familiar stakes=published verified=yes)
 

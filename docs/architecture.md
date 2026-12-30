@@ -79,7 +79,7 @@ bare `brain` and interactive task routes open the persistent TUI.
 
 The intentional stdout families are `config/env/version`, `workspace list`,
 `receiver` details and `receiver email` / `receiver phone` addresses,
-explicit plain-task output, and help. `--verbose` mirrors logs to stdout for
+`server status`, `server release`, explicit plain-task output, and help. `--verbose` mirrors logs to stdout for
 non-TUI commands. Clap errors and diagnostics go to stderr. The TUI renders to
 `/dev/tty`; TUI runs keep stdout quiet and expose the log through the tasks
 command palette.
@@ -209,6 +209,7 @@ rule applies across the large runtime families:
 | --- | --- | --- |
 | Agent compatibility | `agent/{claude,codex,pi}/probe.rs` | `agent/command_probe.rs` owns shared bounded subprocess execution; each frontend probe owns policy, caching, and characterization |
 | Ordinary task commands | `command/tasks.rs` | `tasks/set.rs` owns field mutation; `tasks/browse.rs` owns query resolution and browser launch |
+| Live ownership | `ownership/` | Per-boot record, pure decisions, guard, claims, recovery, release and read-only reports; the detailed module map is below. |
 | Clearing a stuck session | `command/server/release.rs`, `tui/app_ownership/clear.rs`, `tui/palette/stuck.rs` | Terminal questions and exit codes; the worker that lists and clears off the event loop; the picker. All call `ownership::release` on `Home` |
 | Receiver installation | `command/server/receiver/{hooks,setup}.rs` | `hooks/{artifact,json}.rs` own confined artifacts and atomic JSON; `setup/validation.rs` owns pure input validation |
 | Workspace startup | `workspace/{bootstrap,initialize}.rs` | `bootstrap/selection.rs` owns selector precedence; `initialize/seed.rs` owns empty-workspace detection and seeding |
@@ -2921,15 +2922,22 @@ See
 
 Machine-wide live conversation ownership: one owner per native conversation on
 the computer, independent of the shared server's message-routing authority.
+
+```text
+TUI, agent hooks, status/release ──► per-boot ownership record
+                                      (conversation ownership)
+TUI ── register, heartbeat ───────► shared server (message routing)
+                                      │
+                                      └── checks ownership registration
+```
+
+The server can disappear without freeing a conversation. A claim does not
+make a TUI reachable. The release command can mutate only after proof.
 Every ownership decision is a **pure function** in `decision.rs`; OS process
 probes, kernel locks, SQLite storage, and the guard stay thin shells around
 those decisions, and anything uncertain protects the conversation.
 
-Units of `src/ownership/` (M3; `model.rs`, `decision.rs`, `process.rs`,
-`guard/`, `witness.rs`, `schema/`, `store/`, `recovery.rs`, `handle.rs`,
-`lease.rs`, `abandoned.rs`, `service.rs`, and `release.rs` are implemented, with `report.rs`
-planned in
-`docs/superpowers/specs/2026-12-26-multi-tui-m3-live-ownership-design.md`):
+The implemented units of `src/ownership/` are:
 
 | Unit | Job |
 | --- | --- |
@@ -2946,7 +2954,7 @@ planned in
 | `lease.rs` | `LaunchLease` for one claimed launch: `mark_spawning` (creates `<nonce>.lock` and advances to `Spawning` before a process can exist, returning `Option<AgentGuard>`), `spawn_failed`, `mark_running` (records PID immediately and captures start time asynchronously on a worker thread), `mark_stopping`, `confirm_exit` (moves `Main` to `Reserved` and releases other roles, removing guard files), and `release`. Dropping a lease before `mark_spawning` releases its exact claim or queues retry custody. An explicit pre-spawn refusal may do the same with its captured `Spawning` row. Dropping a possibly spawned lease keeps its claim until confirmed exit or post-TUI recovery. |
 | `service.rs` | TUI upkeep on `Ownership`: `recover` (workspace- or machine-scoped sweep on its own verified connection, rejecting a lost or swapped record before reopening), `maintain` (takes this TUI's owned launch snapshots before invoking a receipt reader outside the record lock; settles only versioned `BindingReceipt` evidence matching both snapshot and current revision, then clears proven-stopped machine-wide claims), `protects` (checks `Held::{Session,Instance}` for other TUIs, failing closed on any unreadable record), `judge_refusal` (verifies hook refusal files against the record, settles dead-TUI leftovers, and re-checks current ownership on `Settled::Changed`), `rename`, `release_reserved_main`, and `leave` (releases reserved Main, drops an idle TUI row, and returns any launches whose agents did not stop). |
 | `release.rs` | Manual and bulk release on `Home`: `Target` (`Session` or unique/exact `launch:<nonce>` prefix of at least 8 characters), `address`, `Reason`, `StuckSession`, `Released` (with exit codes and user messages), `Home::stuck` (read-only list of dead-TUI launches not proven stopped; selection targets retain the full native ID or launch nonce independently of the abbreviated display address), `Home::release` (opens read-only first so live, protected, absent, or declined targets never create or touch the record; refuses live or unproven TUIs before checking their agents; passes `Reach::ClearStopped` when confirmation was not requested and `Reach::StopIdentified` only after confirmation; re-verifies record identity before mutating and cleans up an idle dead TUI after clearing), and `Home::clear_all` (sweeps with `Reach::StopIdentified` only when a record exists, then reports remaining stuck sessions). Protected-process diagnostics bracket member listing with fresh group evidence; changed evidence suppresses the list, and stable lists explicitly identify their ownership as unverified with no termination advice. |
-| `report.rs` | Planned thin read-only status shell around `store::read` and the server client. |
+| `report.rs` | Read-only status model and rendering from `store::read`, process evidence, registry fallback and the server client. |
 
 **Claim path (`Ownership::claim`):** runs off the UI thread with no transaction
 open while probing or waiting. It filters placeholders via `claimable`, then
@@ -4055,7 +4063,7 @@ pi and delegated receiver bridges accept the same grant version.
 
 - **Change log (2026-12-29, 0.125.18):** `server/control/server/rejection.rs` words every log line about a refused control request. A refusal by the lease table has a fixed reason per `LeaseError`, and its message no longer holds a lease or ingress ID, so neither the server's log nor the TUI's does. Refused `brain habits` registrations and registrations that the lease table refuses are logged too.
 
-- **Change log (2026-12-29, 0.125.19):** Corrects 0.125.17: a job that was being prepared when the server disappeared is no longer kept, because its claim and launch deadline ended during the outage. `tui/app_brain/receiver/hold.rs` and `state/receiver/store/claim/hold.rs` give it back without a counted attempt, or renew its deadlines while the ownership record is lost. A `StopIngress` that the server did not confirm is repeated by the heartbeat worker. `ControlRequest::op` names every refused control request in the server's log.
+- **Change log (2026-12-29, 0.125.19):** Corrects 0.125.17: a job that was being prepared when the server disappeared is no longer kept, because its claim and launch deadline ended during the outage. `tui/app_brain/receiver/hold.rs`, `tui/receiver/runtime/hold.rs` and `state/receiver/store/claim/hold.rs` give it back without a counted attempt, or renew its deadlines while the ownership record is lost. A `StopIngress` that the server did not confirm is repeated by the heartbeat worker. `ControlRequest::op` names every refused control request in the server's log.
 
 - **Change log (2026-12-29, 0.126.0):** `brain server release`, the palette's **Clear a stuck session** and `brain killall` call `Home::{stuck,release,clear_all}`. The palette does it on a worker (`tui/app_ownership/clear.rs`), and `App::show_clear_step` shows each result. `logging::redact_argv` shortens the session ID of `brain server release` to 8 characters.
 
@@ -4066,3 +4074,5 @@ pi and delegated receiver bridges accept the same grant version.
 - **Change log (2026-12-29, 0.127.1):** `brain server status` reports a server that answered its snapshot as running even when the TUI list fails, reports registration as unknown for a server of another version, and colors only a terminal stdout.
 
 - **Change log (2026-12-30, 0.128.9)** Corrected manual restore to check the saved conversation's ownership when the frontend declines resume.
+
+- **Change log (2026-12-30, 0.128.14):** Reconciled the M3 ownership module map and authority diagram with the implemented read-only report, corrected the receiver hold module map, and recorded the actual status and output contracts.

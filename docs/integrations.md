@@ -3160,6 +3160,10 @@ Main's agent while Brain reserves its conversation, then switches the
 Additional agent and submits a prompt to exercise Brain's refusal and reopen
 the previous conversation.
 
+Brain starts no managed Codex daemon. Codex writes from within the process
+group led by the launch guard, whose PID is the one recorded for that launch.
+Processes that leave the group are not tracked.
+
 Codex 0.180.0 also asks which directory to use when a saved conversation
 last ran in a different workspace. Its default is the session directory.
 Choosing **Use current directory** for this resume keeps the agent in the

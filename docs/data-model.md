@@ -3149,7 +3149,8 @@ metadata, counters, or remotes and without reporting a false clean state.
 ## Binary stdout (the output "schema")
 
 The intentional stdout families are `config/env/version`, `workspace list`,
-explicit plain-task output, and help. `--verbose` mirrors logs to stdout for
+receiver details and addresses, `server status`, `server release`, explicit
+plain-task output, and help. `--verbose` mirrors logs to stdout for
 non-TUI commands. Clap errors and diagnostics go to stderr. The TUI renders to
 `/dev/tty`. `brain logs path`, `brain logs list`, and `brain logs search`
 also print intentional stdout output (clean paths, tables, or JSON only).
@@ -3425,7 +3426,7 @@ never stored.
 | `server.state` | `running`, `not-running`, `different-version` |
 | `server.pid` | a number, or `null` when not running |
 | `record` | `readable`, `damaged`, `lost`, `busy`. Unless `readable`, both lists are empty |
-| `tuis[]` | `workspace`, `workspace_id`, `tui_id`, `pid`, `brain_version`, `registered`, `receiver`, `sessions[]` |
+| `tuis[]` | `workspace`, `workspace_id`, `tui_id`, `pid`, `brain_version`, `registered`, `receiver`, `sessions[]`. A TUI whose live lock cannot be checked is retained in this list, not treated as proven gone |
 | `tuis[].registered` | `true`, `false`, or `null` when the server could not say: it runs another version, or its list was not received (too long, or the request failed) |
 | `tuis[].receiver` | `off`, `idle`, `answering-email`, `answering-sms`, `waiting-for-server` |
 | `sessions[].role` | `main`, `additional`, `skill`, `email`, `sms` |
@@ -3438,7 +3439,11 @@ never stored.
 
 `Home::receiver_owner` answers the narrower question of which live TUI serves
 one workspace's receiver, and what it is doing, from the record and the live
-locks alone.
+locks alone. An unchecked live lock returns unavailable if no live owner is
+found. Receiver registration is a workspace-level observation: it is not
+matched to that TUI ID. Server status matches its registration by TUI ID; for
+an unlisted TUI, an unreadable workspace registry makes the receiver-enabled
+fallback false.
 
 ## Receiver status JSON (`command/server/receiver/json.rs`)
 

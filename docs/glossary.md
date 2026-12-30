@@ -158,6 +158,7 @@ ownership to clear. It is held by `BrainPanelState` and has no running tab yet.
 | **launch** | One attempt to start one agent. Its identity is the existing launch nonce. | `ownership::model::LaunchRow` |
 | **native conversation** | A frontend plus the session ID that frontend uses, such as `codex` and a UUID. | `ownership::model::NativeConversation` |
 | **ownership record** | The machine-local SQLite file that lists TUIs, launches, and claims. | `src/ownership/` |
+| **ownership note** | The per-boot witness outside the cache that names the original record or marks interrupted creation. | `ownership::witness`; `~/.config/brain/ownership/<boot-id>.json` |
 | **claim** | The row that says one launch owns one native conversation. | `ownership::decision::ClaimDecision` |
 | **leftover agent** | An agent whose TUI is proven gone. | `ownership::decision::TuiLife::Gone` |
 | **stuck session** | A conversation that an ended TUI still holds, because its agent runs or is not proven stopped. **Clear a stuck session** and `brain server release` list and clear them. | `ownership::release::StuckSession` |

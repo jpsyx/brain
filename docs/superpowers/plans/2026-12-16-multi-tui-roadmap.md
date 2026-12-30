@@ -11,7 +11,7 @@
 | --- | --- | --- | --- | --- | --- |
 | M1 | Prompt-free workspace and hook trust | - | None | M2, M3, M4 | [Verified on the milestone branch and integrated locally](#m1-verification) |
 | M2 | Close every session and reopen Main | - | None | M1, M3 | [Verified on the milestone branch and integrated locally](#m2-verification) |
-| M3 | Live ownership on the shared server | - | None | M1, M2 | [Designed and planned](#m3-live-ownership-on-the-shared-server). Implementation pending |
+| M3 | Live ownership on the shared server | - | None | M1, M2 | [Implemented on the milestone branch](#m3-live-ownership-on-the-shared-server). Verification pending |
 | M4 | Concurrent TUIs in one workspace | - | M2, M3 | M1 | Pending |
 | M5 | Automatic receiver takeover | - | M1, M4 | None | Pending |
 
@@ -111,7 +111,7 @@ frontend can start unattended.
   - Concurrent claims for the same native conversation have one winner. A delayed start, stop, completion, or unregister event from an old launch cannot replace, release, or complete a newer owner’s work. Starting a new conversation updates the correct tab.
   - Simultaneous startup and server recovery converge on one machine-wide Brain server. Surviving TUIs reestablish ownership before contested work resumes. A disconnected live controller retains protection. Verified termination makes eligible sessions reusable.
   - Closing one TUI preserves unrelated registrations. The final TUI’s departure follows the existing server shutdown rules, including the browser-only habits exception. Incompatible versions cannot create a competing server.
-- **Readiness & verification:** Use process-level server tests with competing registrations, stale process identities, delayed heartbeats, server loss, and reordered lifecycle events. Include a TUI with no sessions once M2 is available.
+- **Readiness & verification:** Development rows passed with simulated providers. The whole milestone gate, including all three matrices, remains pending. Use process-level server tests with competing registrations, stale process identities, delayed heartbeats, server loss, and reordered lifecycle events, including a TUI with no sessions.
 - **Deferred to milestone spec:** Registration protocol, identity representation, reconciliation timing, and status formatting.
 - **Spec and plan:** The [approved design](../specs/2026-12-26-multi-tui-m3-live-ownership-design.md) settles those points, and the [implementation plan](2026-12-26-multi-tui-m3-live-ownership.md) builds it.
 

@@ -322,5 +322,5 @@ must survive the older attempt, including same-conversation retries and receipt
 write failure. A successful empty-text settlement must still reach Stop for
 ownership protection, while producing no answer and suppressing duplicates.
 See `docs/integrations.md` for the transaction
-order and `docs/data-model.md` for the receipt schema. Product activation remains
-Task 9; Task 8 binaries are local test builds only.
+order and `docs/data-model.md` for the receipt schema. One launch is one
+process group led by its guard. A process that leaves that group is not tracked.

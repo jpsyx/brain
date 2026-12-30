@@ -30,7 +30,7 @@ only after validating its exact on-disk rollout.
 ## Output channels
 
 Reserve stdout for `config/env/version`, `workspace list`, the `receiver`
-details listing, `receiver email` and `receiver phone` addresses, explicit
+details listing, `receiver email` and `receiver phone` addresses, `server status` and `server release`, explicit
 plain-task output, help, and non-TUI logs mirrored by `--verbose`.
 Clap errors and diagnostics go to stderr. The TUI renders to `/dev/tty`.
 Never use `println!` for diagnostics.

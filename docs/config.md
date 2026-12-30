@@ -1193,10 +1193,9 @@ launch. This transient pending state introduces no configuration variable and is
 persisted across TUI restarts.
 
 
-### M3 ownership staging
+### Live ownership
 
-Task 7 test builds register TUI ownership automatically, without a config or env
-switch. Refreshing workspace config preserves the same runtime registration.
-The ownership database and witness are machine state under the home directory,
-independent of portable workspace settings. Deployment remains blocked until the
-Task 9 migration installs the matching lifecycle hooks.
+Live ownership adds no configuration or environment setting. The per-boot
+record and witness are machine state, not portable workspace configuration.
+Refreshing workspace config preserves the TUI runtime registration; migration
+23 installs and reconciles the matching lifecycle hooks.

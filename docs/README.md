@@ -79,6 +79,7 @@ src/
   workspace/     : WorkspaceContext, schema-v2 registry, requirements, and commands
   actor/         : immutable ActorContext for local and authenticated requests
   agent/         : AgentController, frontend registry, and Claude/Codex/pi adapters
+  ownership/     : per-boot conversation record, claims, guard, recovery, release and reporting
   users/         : portable people, normalized identities, and atomic users.json storage
   startup_migration/ : automatic machine up/down migrations and reconciliation
   migration/     : explicit journaled legacy-to-multi-workspace rollout
@@ -154,6 +155,7 @@ or terminal display, follow the [terminal rules](rules/terminal-output.md).
 | Interactive `brain config set <var>` checklists or scalar prompts | [config](config.md) | Check `config_set_interactive` in `src/command/configuration.rs` and the editors in `src/personalization/command.rs`. |
 | Skill bundling, rendering, installation, `brain skills sync`, `resync_skills()` or `skills_auto_sync` | [architecture](architecture.md), [features](features.md), [decisions](decisions.md) | Check `src/skills/` and bundled skills under `skills/`. |
 | HTTP server lifetime, election, cache, status, logs, habits, endpoints or web views | [architecture](architecture.md), [features](features.md), [integrations](integrations.md) | Keep routing and lifecycle in `src/server/`. Add each endpoint as an MVC module in `routes/<name>/` with one registration in `routes/mod.rs`. Embed `web/<name>/` views with `include_str!`. |
+| Live ownership: the record under `~/.cache/brain/ownership/`, its note under `~/.config/brain/ownership/`, the agent guard, what counts as proof that an agent stopped, what happens when the record is lost, `brain server status`, `brain server release`, or the refused switch | [architecture](architecture.md), [data model](data-model.md), [integrations](integrations.md), [features](features.md), [decisions](decisions.md) | Check decisions, store, guard and recovery in `src/ownership/`; claims in `src/agent/controller/ownership.rs` and the hooks; TUI side in `src/tui/app_ownership/`; commands in `src/command/server/`. |
 | A new agent frontend | [frontend guide](adding-an-agent-frontend.md) | Follow the full contract in the linked guide, including every additional doc and integration it names. |
 | Pigeon, including prompts, injected facts, tools, guard, UI, evals and Brain integrations | [Pigeon architecture](pigeon-architecture.md), [Pigeon](pigeon.md), [Pigeon roadmap](superpowers/plans/2026-12-06-pigeon-roadmap.md) | Update the architecture status, design and change log, current behavior and the roadmap status table. |
 | Testing strategy or coverage boundaries | [testing](testing.md) | Record what is tested and what is deliberately skipped. |
