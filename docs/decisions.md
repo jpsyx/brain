@@ -8422,7 +8422,9 @@ A recovery keeps its own five-minute window, so a longer outage still ends it.
 
 A lost ownership record is different. The preparation's cleanup needs that
 record, so the run stays where it is and only its claim and launch deadline are
-renewed. If its budget has ended when the record returns, the job is given back
+renewed, once less than half of the claim is left so that a tick does not write
+the database. Holding does not extend `recovery_expires_at_unix_ms`, so a held
+recovery still ends after its five-minute window while the record is lost. If its budget has ended when the record returns, the job is given back
 in the same way. The launch deadline is what tells the two cases apart: a
 preparation that nobody held reaches it first, and then costs an attempt.
 

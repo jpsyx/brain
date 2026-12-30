@@ -3421,7 +3421,9 @@ Every 30 seconds, and after a server reconnect, a worker checks receipts and
 clears proven-stopped claims. If the ownership record is lost or damaged, the
 open TUI reports the problem once and starts no new work; queued messages wait
 and pending receiver preparations retain their cleanup resources. The time they
-wait counts as no failed attempt. Existing
+wait counts as no failed attempt. A held
+recovery still ends after its five-minute window while the record is lost.
+Existing
 agents and answer delivery continue. Restoring the exact original record lets
 checks recover; Brain never replaces a lost record during the same boot.
 

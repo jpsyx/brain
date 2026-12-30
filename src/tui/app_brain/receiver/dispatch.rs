@@ -173,12 +173,20 @@ impl App {
 
     fn continue_claimed_receiver_run(&mut self, mut claimed: ClaimedReceiverRun) {
         let now = self.receiver_now_unix_ms();
-        match self.services.renew_receiver_claim(
-            claimed.claim.job().id(),
-            claimed.claim.claim().owner(),
-            now,
-            now.saturating_add(CLAIM_LIFETIME_MS),
-        ) {
+        // A run that may not start is held, which writes far less often. A lost
+        // claim goes on to the renewal, which drops the run.
+        let waits = !self.receiver.is_enabled() || !self.receiver_may_start();
+        let renewal = if waits && self.hold_receiver_launch(&claimed) {
+            Ok(true)
+        } else {
+            self.services.renew_receiver_claim(
+                claimed.claim.job().id(),
+                claimed.claim.claim().owner(),
+                now,
+                now.saturating_add(CLAIM_LIFETIME_MS),
+            )
+        };
+        match renewal {
             Ok(true) => {}
             Ok(false) => {
                 super::diag::note("dispatch", "claim-renewal-lost");
@@ -222,7 +230,6 @@ impl App {
                 "receiver-disabled"
             };
             super::diag::note_edge("dispatch-enabled", "dispatch", reason);
-            self.hold_receiver_launch(&claimed);
             self.services
                 .cancel_receiver_attachment_stage(claimed.claim.job().id());
             self.receiver

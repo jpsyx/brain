@@ -101,6 +101,28 @@ fn a_failed_discover_request_starts_the_run_at_once() {
     assert!(app.status.flash().is_none());
 }
 
+#[test]
+fn a_job_given_back_during_its_check_asks_again_when_it_is_claimed_again() {
+    let temporary = tempfile::tempdir().expect("temporary directory");
+    let (mut app, engine, clock) = v2_receiver(&temporary);
+    let _ownership = super::attach_ownership(&mut app, &temporary);
+    let (_db, _accepted, _transport) = accept(&mut app, "check me twice");
+    app.tick_receiver();
+
+    app.receiver.set_server_registered(false);
+    clock.advance(TICK);
+    app.tick_receiver();
+    app.receiver.set_server_registered(true);
+    clock.advance(TICK);
+    app.tick_receiver();
+
+    assert_eq!(
+        engine.kinds(),
+        [RequestKind::Discover, RequestKind::Discover]
+    );
+    assert!(launched(&app).is_empty(), "the second check has not landed");
+}
+
 /// True while the durable answer cleanup of `job` is still recorded.
 fn cleanup_recorded(app: &App, job: crate::state::ReceiverJobId) -> bool {
     rusqlite::Connection::open(app.context.state_db_path())

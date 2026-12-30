@@ -5,7 +5,7 @@
 //! because a preparation may take two minutes and an outage has no limit.
 
 use crate::tui::App;
-use crate::tui::receiver::{ClaimedReceiverRun, DurableReceiverRun};
+use crate::tui::receiver::{ClaimedReceiverRun, DurableReceiverRun, LaunchHold};
 
 impl App {
     /// Give a job whose agent has not started back when the server is gone. It
@@ -39,21 +39,41 @@ impl App {
             })
     }
 
-    /// Renew the claim and the launch deadline of a run that waits. Returns
-    /// `false` when the claim is gone. A store error leaves that open.
-    pub(super) fn hold_receiver_launch(&self, claimed: &ClaimedReceiverRun) -> bool {
+    /// Renew the claim and the launch deadline of a run that waits, once less
+    /// than half of the claim is left. Returns `false` when the claim is gone,
+    /// which does not change again. A store error leaves that open.
+    pub(super) fn hold_receiver_launch(&mut self, claimed: &ClaimedReceiverRun) -> bool {
         let now = self.receiver_now_unix_ms();
-        self.services
-            .hold_receiver_launch(
-                claimed.claim.job().id(),
-                claimed.claim.claim().owner(),
-                now,
-                now.saturating_add(super::dispatch::CLAIM_LIFETIME_MS),
-            )
-            .unwrap_or_else(|error| {
+        let owner = claimed.claim.claim().owner();
+        let expires_at = self.receiver.launch_hold(owner).map_or_else(
+            || Some(claimed.claim.claim().expires_at_unix_ms()),
+            |hold| hold.expires_at_unix_ms,
+        );
+        let Some(expires_at) = expires_at else {
+            return false;
+        };
+        if expires_at.saturating_sub(now) >= super::dispatch::CLAIM_LIFETIME_MS / 2 {
+            return true;
+        }
+        let renewed_until = now.saturating_add(super::dispatch::CLAIM_LIFETIME_MS);
+        match self.services.hold_receiver_launch(
+            claimed.claim.job().id(),
+            owner,
+            now,
+            renewed_until,
+        ) {
+            Ok(held) => {
+                self.receiver.note_launch_hold(LaunchHold {
+                    owner: owner.to_owned(),
+                    expires_at_unix_ms: held.then_some(renewed_until),
+                });
+                held
+            }
+            Err(error) => {
                 super::diag::failed("dispatch-hold", error.as_ref());
                 true
-            })
+            }
+        }
     }
 
     fn discard_unstarted_receiver_run(&mut self, run: DurableReceiverRun) {
@@ -89,6 +109,8 @@ impl App {
         }
         self.services
             .cancel_receiver_attachment_stage(claimed.claim.job().id());
+        // The next claim must ask for its own remote check.
+        self.receiver.clear_engine_freshness_request();
         let _ = self.cleanup_receiver_instance_files_checked(claimed.identity.instance());
     }
 }

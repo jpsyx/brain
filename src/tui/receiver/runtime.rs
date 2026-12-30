@@ -6,8 +6,10 @@ use super::{DurableReceiverRun, ReceiverAnswerControllerCleanup};
 
 const MAX_ANSWER_CONTROLLER_CLEANUPS: usize = 8;
 
+mod hold;
 mod sync;
 
+pub(crate) use hold::LaunchHold;
 pub(crate) use sync::{
     EngineFreshness, EngineFreshnessRequest, SyncGateObservation, SyncGatePoll, engine_freshness,
 };
@@ -62,6 +64,7 @@ pub(crate) struct ReceiverRuntime {
     sync_gate: Option<ReceiverSyncGate>,
     /// The v2 remote check the claimed run asked for (M5.7).
     engine_freshness: Option<sync::EngineFreshnessRequest>,
+    launch_hold: Option<LaunchHold>,
     // This effect state is revalidated against durable ownership on later ticks.
     durable_run: DurableReceiverRun,
     // Cleanup is bounded separately so completed answers cannot block the next claim.
@@ -101,6 +104,7 @@ impl ReceiverRuntime {
             server_registered: true,
             sync_gate: None,
             engine_freshness: None,
+            launch_hold: None,
             durable_run: DurableReceiverRun::Idle,
             answer_controller_cleanups: std::collections::VecDeque::new(),
             #[cfg(test)]

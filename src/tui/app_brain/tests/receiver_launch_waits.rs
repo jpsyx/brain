@@ -151,6 +151,18 @@ impl<'a> Waiting<'a> {
         self.db.receiver_job(self.job).unwrap().unwrap()
     }
 
+    /// When the job's row was last written.
+    fn stored_at(&self) -> i64 {
+        rusqlite::Connection::open(self.app.context.state_db_path())
+            .unwrap()
+            .query_row(
+                "SELECT updated_at_unix_ms FROM receiver_jobs WHERE job_id = ?1",
+                [self.job.to_string()],
+                |row| row.get(0),
+            )
+            .unwrap()
+    }
+
     #[track_caller]
     fn assert_only_waiting(&self) {
         let job = self.stored();
@@ -269,6 +281,49 @@ fn a_preparation_that_ran_out_while_it_waited_starts_again_without_a_retry() {
                     waiting.spend_preparation_budget();
                 });
                 waiting.assert_launches_once();
+            });
+        }
+    }
+}
+
+/// The event loop ticks every 50 ms; a held run must not write on each one.
+#[test]
+fn a_held_run_renews_only_in_the_second_half_of_its_claim() {
+    for recovery in [false, true] {
+        for phase in PHASES {
+            with_job(recovery, |waiting| {
+                waiting.enter(phase);
+                waiting.lose_the_record(|waiting| {
+                    let mut written = waiting.stored_at();
+                    let mut writes = 0;
+                    // 40 seconds in 50 ms ticks: one write per 15 seconds.
+                    for _ in 0..800 {
+                        waiting.clock.advance(Duration::from_millis(50));
+                        waiting.app.tick_receiver();
+                        let at = waiting.stored_at();
+                        writes += u32::from(at != written);
+                        written = at;
+                    }
+                    assert_eq!(writes, 2, "{recovery} {phase:?}");
+                    waiting.assert_only_waiting();
+                });
+            });
+        }
+    }
+}
+
+#[test]
+fn a_held_run_whose_claim_ran_out_logs_the_miss_once() {
+    for recovery in [false, true] {
+        for phase in [Phase::Probing, Phase::Preparing] {
+            with_job(recovery, |waiting| {
+                waiting.enter(phase);
+                waiting.lose_the_record(|waiting| {
+                    waiting.clock.advance(Duration::from_secs(31));
+                    let logs = crate::logging::capture_logs(|| waiting.pass(5)).join("\n");
+                    let misses = logs.matches("site=hold-launch reason=cas-miss").count();
+                    assert_eq!(misses, 1, "{recovery} {phase:?}: {logs}");
+                });
             });
         }
     }

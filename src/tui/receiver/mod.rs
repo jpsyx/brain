@@ -30,8 +30,8 @@ pub(crate) use run::{
     SpawnedRecoveryRun, SpawnedRecoveryStage,
 };
 pub(crate) use runtime::{
-    EngineFreshness, EngineFreshnessRequest, ReceiverRuntime, SyncGateObservation, SyncGatePoll,
-    engine_freshness,
+    EngineFreshness, EngineFreshnessRequest, LaunchHold, ReceiverRuntime, SyncGateObservation,
+    SyncGatePoll, engine_freshness,
 };
 #[cfg(test)]
 pub(crate) use runtime::{
