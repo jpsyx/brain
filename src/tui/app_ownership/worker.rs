@@ -4,7 +4,10 @@
 #[cfg(test)]
 mod abandoned_tests;
 
-use std::sync::mpsc::{Receiver, TryRecvError, sync_channel};
+use std::sync::{
+    Arc,
+    mpsc::{Receiver, TryRecvError, sync_channel},
+};
 use std::time::{Duration, Instant};
 
 use crate::agent::WatchedLaunch;
@@ -13,9 +16,16 @@ use crate::ownership::model::Owner;
 use crate::ownership::recovery::{Reach, Settled};
 use crate::ownership::schema::RecordError;
 use crate::ownership::service::Scope;
+use crate::workspace::WorkspaceContext;
 
 const MAINTENANCE: Duration = Duration::from_secs(30);
 const DEFERRED_RETRY: Duration = Duration::from_secs(1);
+
+enum MaintenanceResult {
+    Complete,
+    RecordFailed(RecordError),
+    WorkspaceFailed,
+}
 
 /// Nothing starts in this TUI until `recovery` is `None`.
 pub(crate) struct OwnershipWork {
@@ -24,7 +34,7 @@ pub(crate) struct OwnershipWork {
     clearing: super::clear::Clearing,
     status: super::status::Status,
     recovery: Option<Receiver<()>>,
-    maintenance: Option<Receiver<Result<(), RecordError>>>,
+    maintenance: Option<Receiver<MaintenanceResult>>,
     reaping: Option<Receiver<()>>,
     due: Option<Instant>,
     deferred_retry: Option<Instant>,
@@ -86,9 +96,11 @@ impl OwnershipWork {
 
     pub(super) fn poll_refusals(
         &mut self,
+        workspace: &Arc<WorkspaceContext>,
         launches: &[(crate::tui::model::SessionHandle, WatchedLaunch)],
     ) -> Vec<super::refusal::CheckedStop> {
-        self.refusals.poll(self.ownership.as_ref(), launches)
+        self.refusals
+            .poll(self.ownership.as_ref(), workspace, launches)
     }
 
     pub(super) fn accept_refused_stop(&mut self, checked: &super::refusal::CheckedStop) {
@@ -99,8 +111,13 @@ impl OwnershipWork {
         self.clearing.find(self.ownership.as_ref());
     }
 
-    pub(crate) fn clear_stuck(&mut self, session: crate::ownership::release::StuckSession) {
-        self.clearing.clear(self.ownership.as_ref(), session);
+    pub(crate) fn clear_stuck(
+        &mut self,
+        workspace: &Arc<WorkspaceContext>,
+        session: crate::ownership::release::StuckSession,
+    ) {
+        self.clearing
+            .clear(self.ownership.as_ref(), workspace, session);
     }
 
     pub(crate) const fn clearing(&mut self) -> &mut super::clear::Clearing {
@@ -149,16 +166,10 @@ impl OwnershipWork {
     }
 
     /// Free workspace locks on a worker before admitting any new agent.
-    pub(crate) fn reap_before_starting(
-        &mut self,
-        workspace: std::sync::Arc<crate::workspace::WorkspaceContext>,
-    ) {
+    pub(crate) fn reap_before_starting(&mut self, workspace: Arc<WorkspaceContext>) {
         let ownership = self.ownership.clone();
         self.reaping = Some(in_background("brain-ownership-locks", move || {
-            let result = crate::state::Db::open(&workspace)
-                .map(|db| db.with_ownership(ownership))
-                .and_then(|db| db.reap_dead_locks());
-            if let Err(error) = result {
+            if let Err(error) = reap_workspace_locks(&workspace, ownership.as_ref()) {
                 crate::logging::log(format!("locks were not freed after recovery: {error:#}"));
             }
         }));
@@ -171,10 +182,10 @@ impl OwnershipWork {
 
     /// Finish rotations and clear what is proven stopped every 30 seconds.
     /// Queued ownership changes wake this worker early; unsuccessful drains back off.
-    /// Returns what to tell the person, once, if the record cannot be used until
-    /// the computer restarts.
+    /// Returns workspace failures and the first notice of an unusable record.
     pub(crate) fn poll_maintenance(
         &mut self,
+        workspace: &Arc<WorkspaceContext>,
         now: Instant,
         launches: impl FnOnce() -> Vec<WatchedLaunch>,
     ) -> Option<String> {
@@ -208,27 +219,54 @@ impl OwnershipWork {
         }
         self.due = Some(now + MAINTENANCE);
         let (ownership, launches) = (ownership.clone(), launches());
+        let workspace = Arc::clone(workspace);
         self.maintenance = Some(in_background("brain-ownership-maintenance", move || {
-            ownership.maintain(|nonce| {
+            if let Err(error) = ownership.maintain(|nonce| {
                 launches
                     .iter()
                     .find(|launch| launch.nonce == nonce)?
                     .bound()
-            })
+            }) {
+                return MaintenanceResult::RecordFailed(error);
+            }
+            if let Err(error) = reap_workspace_locks(&workspace, Some(&ownership)) {
+                crate::logging::log(format!("locks were not freed after maintenance: {error:#}"));
+                return MaintenanceResult::WorkspaceFailed;
+            }
+            MaintenanceResult::Complete
         }));
         None
     }
 
-    fn tell(&mut self, result: Result<(), RecordError>) -> Option<String> {
-        match &result {
-            Ok(()) => self.broken = false,
-            Err(RecordError::Lost | RecordError::Damaged(_)) => self.broken = true,
-            Err(RecordError::Busy | RecordError::Unavailable(_)) => {}
+    fn tell(&mut self, result: MaintenanceResult) -> Option<String> {
+        match result {
+            MaintenanceResult::Complete => {
+                self.broken = false;
+                None
+            }
+            MaintenanceResult::WorkspaceFailed => {
+                self.broken = false;
+                Some("Brain could not check the workspace session locks. It will try again.".into())
+            }
+            MaintenanceResult::RecordFailed(error) => {
+                if matches!(error, RecordError::Lost | RecordError::Damaged(_)) {
+                    self.broken = true;
+                }
+                crate::logging::log(format!("ownership maintenance failed: {error:?}"));
+                (self.broken && !std::mem::replace(&mut self.told, true)).then(|| error.to_string())
+            }
         }
-        let error = result.err()?;
-        crate::logging::log(format!("ownership maintenance failed: {error:?}"));
-        (self.broken && !std::mem::replace(&mut self.told, true)).then(|| error.to_string())
     }
+}
+
+/// Reopen the selected workspace with its ownership guard. Call only on a worker.
+pub(in crate::tui) fn reap_workspace_locks(
+    workspace: &WorkspaceContext,
+    ownership: Option<&Ownership>,
+) -> anyhow::Result<()> {
+    crate::state::Db::open(workspace)?
+        .with_ownership(ownership.cloned())
+        .reap_dead_locks()
 }
 
 /// Run `work` on its own thread. A thread that cannot start reads as one that
@@ -266,6 +304,10 @@ fn report(result: Result<Vec<(Owner, Settled)>, RecordError>) {
 
 #[cfg(test)]
 impl OwnershipWork {
+    pub(crate) const fn maintenance_pending_for_test(&self) -> bool {
+        self.maintenance.is_some()
+    }
+
     pub(crate) fn recovered_for_test(ownership: Option<Ownership>) -> Self {
         Self {
             ownership,
@@ -315,16 +357,20 @@ mod tests {
     fn a_busy_check_does_not_forget_known_record_damage() {
         let mut work = OwnershipWork::recovered_for_test(None);
         assert!(
-            work.tell(Err(RecordError::Damaged("test".to_owned())))
-                .is_some()
+            work.tell(MaintenanceResult::RecordFailed(RecordError::Damaged(
+                "test".to_owned()
+            )))
+            .is_some()
         );
         assert!(!work.record_is_usable());
         assert_eq!(
-            work.tell(Err(RecordError::Unavailable("busy".to_owned()))),
+            work.tell(MaintenanceResult::RecordFailed(RecordError::Unavailable(
+                "busy".to_owned()
+            ))),
             None
         );
         assert!(!work.record_is_usable());
-        assert_eq!(work.tell(Ok(())), None);
+        assert_eq!(work.tell(MaintenanceResult::Complete), None);
         assert!(work.record_is_usable());
     }
 
@@ -334,7 +380,10 @@ mod tests {
         assert!(work.recovery_finished());
         assert!(!work.poll_recovery());
         assert!(work.record_is_usable());
-        let told = work.poll_maintenance(Instant::now(), || panic!("nothing to maintain"));
+        let home = tempfile::tempdir().unwrap();
+        let workspace = super::super::test_support::workspace(home.path());
+        let told =
+            work.poll_maintenance(&workspace, Instant::now(), || panic!("nothing to maintain"));
         assert_eq!(told, None);
     }
 
@@ -393,9 +442,10 @@ mod tests {
         let mut work = OwnershipWork::start(Some(mine));
         wait_for(|| work.poll_recovery());
         let start = Instant::now();
+        let workspace = super::super::test_support::workspace(home.path());
         let asked = std::cell::Cell::new(0);
         let poll = |work: &mut OwnershipWork, now| {
-            let told = work.poll_maintenance(now, || {
+            let told = work.poll_maintenance(&workspace, now, || {
                 asked.set(asked.get() + 1);
                 Vec::new()
             });
@@ -418,6 +468,10 @@ mod tests {
         work.run_soon();
         poll(&mut work, start + MAINTENANCE);
         assert_eq!(asked.get(), 3);
+        wait_for(|| {
+            poll(&mut work, start + MAINTENANCE);
+            work.maintenance.is_none()
+        });
     }
 
     /// Break the record, and return what two maintenances tell the person.
@@ -431,12 +485,13 @@ mod tests {
         wait_for(|| work.poll_recovery());
         assert!(work.record_is_usable());
         broken(&path);
+        let workspace = super::super::test_support::workspace(home.path());
         let mut told = Vec::new();
         for round in 0..2 {
             let now = Instant::now() + MAINTENANCE * round;
-            told.extend(work.poll_maintenance(now, Vec::new));
+            told.extend(work.poll_maintenance(&workspace, now, Vec::new));
             wait_for(|| {
-                told.extend(work.poll_maintenance(now, Vec::new));
+                told.extend(work.poll_maintenance(&workspace, now, Vec::new));
                 work.maintenance.is_none()
             });
         }
@@ -502,10 +557,11 @@ mod tests {
             conn.execute_batch(sql).unwrap();
             let before = std::fs::read(&path).unwrap();
             let now = Instant::now();
+            let workspace = super::super::test_support::workspace(home.path());
             let mut told = Vec::new();
-            told.extend(work.poll_maintenance(now, Vec::new));
+            told.extend(work.poll_maintenance(&workspace, now, Vec::new));
             wait_for(|| {
-                told.extend(work.poll_maintenance(now, Vec::new));
+                told.extend(work.poll_maintenance(&workspace, now, Vec::new));
                 work.maintenance.is_none()
             });
             assert!(!work.record_is_usable(), "{name}");

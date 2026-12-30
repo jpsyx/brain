@@ -223,6 +223,7 @@ impl App {
             }
         };
         let workspace = Arc::clone(&self.context.command().workspace);
+        let ownership = self.context.ownership();
         let access_mode = self.context.access_mode();
         let state_db_path = self.context.state_db_path().display().to_string();
         let responses_dir = self
@@ -322,6 +323,21 @@ impl App {
                 request = request.with_capability_plan(plan);
             }
             let prepared_launch = controller.prepare_launch(&request)?;
+            if resumed_session_id.is_some() {
+                // Preparing the machine claim may have cleared a leftover owner.
+                crate::tui::app_ownership::reap_workspace_locks(
+                    request.workspace(),
+                    ownership.as_ref(),
+                )
+                .map_err(|error| {
+                    crate::logging::log(format!(
+                        "locks were not freed before reopening a saved session: {error:#}"
+                    ));
+                    crate::agent::AgentError::Frontend(
+                        "Brain could not check the workspace session locks. Try again.".into(),
+                    )
+                })?;
+            }
             Ok(crate::tui::state::PendingLaunchOutcome::Manual(Box::new(
                 crate::tui::state::SettledManualLaunch {
                     handle,

@@ -1,11 +1,15 @@
 //! What happens to a launch that may not have the conversation it is in.
 
 use std::collections::HashSet;
-use std::sync::mpsc::{Receiver, TryRecvError};
+use std::sync::{
+    Arc,
+    mpsc::{Receiver, TryRecvError},
+};
 
 use crate::agent::{AgentError, WatchedLaunch};
 use crate::ownership::handle::Ownership;
 use crate::ownership::service::RefusalVerdict;
+use crate::workspace::WorkspaceContext;
 
 /// Why Brain stops an agent.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -18,6 +22,7 @@ pub(crate) enum Stop {
     LeftBehind,
     /// Its owner ended before Brain looked.
     FreeNow,
+    WorkspaceLocksUnavailable,
     Protected {
         address: String,
     },
@@ -38,6 +43,10 @@ impl Stop {
                 "This conversation was left behind by a TUI that ended. It is free now.".to_owned()
             }
             Self::FreeNow => "This conversation is free now.".to_owned(),
+            Self::WorkspaceLocksUnavailable => {
+                "Brain could not check the workspace session locks, so the switch stopped."
+                    .to_owned()
+            }
             Self::Protected { address } => AgentError::ConversationProtected {
                 address: address.clone(),
                 restart: false,
@@ -66,7 +75,11 @@ pub(super) struct CheckedStop {
     pub(super) reason: Stop,
 }
 
-fn judge(ownership: &Ownership, launch: &WatchedLaunch) -> Option<(crate::agent::Refusal, Stop)> {
+fn judge(
+    ownership: &Ownership,
+    launch: &WatchedLaunch,
+    reap_locks: impl FnOnce() -> anyhow::Result<()>,
+) -> Option<(crate::agent::Refusal, Stop)> {
     let report = launch.refusal()?;
     let bound = launch.bound();
     let completed = bound.as_ref().is_some_and(|receipt| {
@@ -89,8 +102,22 @@ fn judge(ownership: &Ownership, launch: &WatchedLaunch) -> Option<(crate::agent:
         return None;
     }
     let result = ownership.judge_refusal(&launch.nonce, &report.conversation);
+    let reap_failure = if matches!(
+        result,
+        Ok(RefusalVerdict::LeftBehind | RefusalVerdict::FreeNow)
+    ) {
+        reap_locks().err()
+    } else {
+        None
+    };
     if launch.refusal().as_ref() != Some(&report) || launch.bound() != bound {
         return None;
+    }
+    if let Some(error) = reap_failure {
+        crate::logging::log(format!(
+            "locks were not freed after a refused switch: {error:#}"
+        ));
+        return Some((report, Stop::WorkspaceLocksUnavailable));
     }
     let stop = match result {
         Ok(RefusalVerdict::Ours) => Stop::Unprotected,
@@ -135,6 +162,7 @@ impl Refusals {
     pub(super) fn poll(
         &mut self,
         ownership: Option<&Ownership>,
+        workspace: &Arc<WorkspaceContext>,
         launches: &[(crate::tui::model::SessionHandle, WatchedLaunch)],
     ) -> Vec<CheckedStop> {
         self.stopped
@@ -149,11 +177,14 @@ impl Refusals {
                 }
                 let mine = ownership.clone();
                 let found = launch.clone();
+                let workspace = Arc::clone(workspace);
                 self.judging.push((
                     *handle,
                     launch.clone(),
                     super::worker::in_background("brain-ownership-refusal", move || {
-                        judge(&mine, &found)
+                        judge(&mine, &found, || {
+                            super::worker::reap_workspace_locks(&workspace, Some(&mine))
+                        })
                     }),
                 ));
             }

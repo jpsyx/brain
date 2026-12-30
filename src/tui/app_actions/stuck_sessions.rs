@@ -20,7 +20,9 @@ impl App {
 
     pub(crate) fn clear_stuck_session(&mut self, session: StuckSession) {
         self.services.ownership_work().clearing().key_pressed = false;
-        self.services.ownership_work().clear_stuck(session);
+        self.services
+            .ownership_work()
+            .clear_stuck(&self.context.command().workspace, session);
         self.inform("Clearing the session...");
     }
 

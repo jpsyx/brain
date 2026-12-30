@@ -14,6 +14,10 @@ impl AppServices {
         self.ownership.record_is_usable()
     }
     #[cfg(test)]
+    pub(crate) const fn ownership_maintenance_pending_for_test(&self) -> bool {
+        self.ownership.maintenance_pending_for_test()
+    }
+    #[cfg(test)]
     pub(crate) fn set_ownership_work_for_test(&mut self, ownership: OwnershipWork) {
         self.ownership = ownership;
     }

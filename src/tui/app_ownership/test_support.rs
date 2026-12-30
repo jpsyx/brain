@@ -1,4 +1,20 @@
 use crate::tui::App;
+use crate::workspace::{WorkspaceContext, WorkspaceId, WorkspaceName};
+use std::{path::Path, sync::Arc};
+
+pub(super) fn workspace(home: &Path) -> Arc<WorkspaceContext> {
+    Arc::new(
+        WorkspaceContext::new(
+            home,
+            WorkspaceId::new(),
+            WorkspaceName::parse("brain").unwrap(),
+            home,
+            "pablo",
+            home,
+        )
+        .unwrap(),
+    )
+}
 
 /// Pause between the real judgment poll and its application on the event loop.
 pub(in crate::tui) fn poll_refusal(app: &mut App) -> Option<impl Fn(&mut App) + use<>> {
@@ -13,7 +29,10 @@ pub(in crate::tui) fn poll_refusal(app: &mut App) -> Option<impl Fn(&mut App) + 
                 .map(|handle| (handle, launch))
         })
         .collect();
-    let mut checked = app.services.ownership_work().poll_refusals(&watched);
+    let mut checked = app
+        .services
+        .ownership_work()
+        .poll_refusals(&app.context.command().workspace, &watched);
     assert!(checked.len() <= 1, "fixture expects one refused launch");
     checked
         .pop()

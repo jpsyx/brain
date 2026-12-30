@@ -8141,6 +8141,14 @@ without an override:
   `--yes`, `brain server release` prints the command that would stop the agent
   and exits 2, so a script cannot stop somebody's agent by accident. `--yes`
   answers the question and never overrides a refusal.
+- **Machine settlement and workspace reuse are separate checks.** A protected
+  dead-PID workspace row can outlive startup. The TUI reuses the guarded
+  workspace reaper after palette clearance, maintenance, saved manual claim
+  preparation and a refusal that finds the target free. Saved preparation
+  checks after taking the machine claim so it covers external release and
+  settlement during that preparation. A failed workspace check cannot justify
+  a success notice or a launch. The regular workspace claim still requires a
+  free row.
 - **Choosing a row agrees only to what the row says.** The palette's picker asks
   no second question. Only the row of a running agent says that choosing it
   stops the agent. If the agent of another row turns out to run, Brain stops

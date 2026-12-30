@@ -78,6 +78,10 @@ fn responsive_rename(maintenance: bool) {
                 .as_str(),
             "Ledger"
         );
+        // The title commit is visible before the maintenance worker finishes.
+        super::recovery::tick_until(&mut app, |app| {
+            !app.services.ownership_maintenance_pending_for_test()
+        });
         app.close_manual_session(tab);
         assert!(mine.leave().unwrap().is_empty());
     }

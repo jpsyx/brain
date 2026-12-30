@@ -3483,7 +3483,9 @@ before starting agents. Saved or newly requested manual and skill tabs show
 recovery receiver jobs wait too. Brain also clears claims proven stopped in
 other workspaces, without stopping those workspaces' running agents.
 Every 30 seconds, and after a server reconnect, a worker checks receipts and
-clears proven-stopped claims. If the ownership record is lost or damaged, the
+clears proven-stopped claims, then checks for dead locks in this workspace. If
+it cannot check those locks, Brain reports the workspace error and retries on
+the next maintenance pass. If the ownership record is lost or damaged, the
 open TUI reports the problem once and starts no new work; queued messages wait
 and pending receiver preparations retain their cleanup resources. The time they
 wait counts as no failed attempt. A held
@@ -3573,6 +3575,10 @@ When a running tab switches into a conversation that another TUI owns, Brain che
 
 If reopening a stopped manual tab fails during launch setup, Brain removes the tab and keeps its saved conversation available through **Retry failed session**. The stopped tab names the workspace and tab that own the conversation. If a leftover owner was proven stopped and cleared, it says to reopen the previous conversation and switch again. If ownership could not be checked, it says, “Brain could not protect this conversation, so it was stopped.” A shutdown that cannot yet confirm exit keeps the tab Closing and retains its controller and claims for retry. Shutdown waits do not block navigation. Text typed immediately after the refused switch can be lost; ordinary typing in the stopped tab is ignored.
 
+Before telling you to switch again, Brain also clears eligible dead locks in
+the workspace. If it cannot check those locks, the stopped tab explains the
+workspace problem and lets you reopen the previous manual conversation.
+
 A workspace database or launch-receipt failure during a conversation switch also stops the affected agent. Acquired claims remain protected until shutdown. The saved conversation stays unchanged when rollback succeeds; if the workspace transition already committed and cannot be compensated, its exact pending binding is retained for recovery. A later successful binding prevents an older failure from stopping the current conversation. Renaming the tab during a switch leaves that outcome unchanged.
 
 ### Clearing a stuck session
@@ -3607,5 +3613,11 @@ There is no option that clears a session without proof.
 **Clear a stuck session** in the command palette does the same. It lists the stuck sessions of the whole machine in a picker, or says "No stuck sessions." Choosing a row that says "still running, choosing it stops it" stops that agent. If another row's agent turns out to run, nothing is stopped and the list opens again with the new state. Each row starts with what choosing it means, then names the session by both ends of its ID, or by `launch:<8 characters>`, and ends with the workspace.
 
 The search takes a moment. If you press any key before the list opens, it stays closed, so that an Enter meant for something else cannot choose a row. Brain then says "Stuck sessions found. Run Clear a stuck session again." A refusal stays in the error banner until `Esc`, or until this command succeeds.
+
+The palette checks dead locks in its workspace before reporting that a
+cleared conversation can reopen. It reports a workspace error if that check
+fails. Opening a saved conversation checks those locks again after the
+machine claim is acquired, so you can retry in the same TUI after an external
+`brain server release`.
 
 `brain killall` names what it could not clear in the same way. It suggests no command for a session that only a restart of the computer clears.

@@ -3249,11 +3249,22 @@ binding or skill publication after binding. `Ownership::maintain` snapshots
 before the callback and atomically validates that proof before releasing any
 previous claim. Claude, Codex and pi use this same reader and service path.
 
+After successful machine maintenance, the worker reopens the selected
+workspace database with the current TUI's ownership handle and reaps eligible
+dead locks. Palette clearance and saved manual preparation use the same check.
+Preparation runs it after taking the machine claim, before the workspace claim
+and before launching the frontend.
+
 ### Refused-switch reports and stopped tabs
 
 The start and stop bridges publish `binding-refused.json` under the launch's private lifecycle directory with `launch_nonce`, `session_id`, and `reason` (`conflict`, `unavailable`, or Start's `binding-failed`). Operational Start reports also carry the previous final receipt revision and the failed attempt's captured claim revision, each nullable when none exists. This is distinct from the versioned binding receipt, which also carries TUI identity, frontend, and the transition revision. The controller validates the refusal's exact launch nonce and a small private regular file. It compares publication identity and uses the hooks' `binding-refused.lock` when forgetting an obsolete report, preserving even a newer report with identical payload.
 
 The TUI checks the machine record on a worker before requesting a stop. Dismissing an operational failure requires a final receipt for the failed attempt or a later binding. The launch must still hold the exact conversation. Before the bind the revision must match. After the bind a higher revision is valid only while the launch names that same conversation. A newer valid binding supersedes an older failed attempt, and receipt changes also fence the final application of a checked stop. It checks both the refusal publication and binding receipt again after slow checks, then fences application by the exact watched launch and admission handle. A stale or malformed report cannot stop another launch. Normal maintenance without a refused switch leaves agents running through record loss or damage. A valid refused switch whose ownership check returns an error stops with an explanation. A judgment worker that disconnects without a result supplies no ownership decision; Brain retries the record check on a later tick, never stopping from the file alone. Polling a judgment does not suppress the launch: suppression begins only after the UI accepts the current publication and exact admission/controller into shutdown custody. Replacing or removing the report, or changing the admission, between poll and application leaves the current refusal eligible for a new record check.
+
+When a refusal finds a proven-stopped leftover or a now-free conversation, the
+judgment worker reaps eligible dead workspace locks before rechecking the
+refusal publication and binding receipt. If the workspace check fails,
+Brain stops the affected launch with a workspace explanation.
 
 Controller shutdown also runs on a worker. The complete tab slot and controller remain in retained custody until shutdown confirms exit and cleanup; receiver claim renewal continues while its controller is stopping. Late shutdown results restore only their exact Closing admission into an empty controller slot; unmatched slots retain cleanup custody without overwriting a replacement. Orderly receiver shutdown first cancels absent-cleanup, answer-delivery, and start-notice workers, then waits for the suspended slot before cleaning launch files. This cancellation still happens when unfinished shutdown defers ordinary cleanup. If shutdown remains unfinished, the slot, durable run, and files stay retained for cleanup retry or restart. Manual tabs keep their previous workspace mapping, skills clear their completion slot after stopping, and receivers return to the existing child-exit path. Claude, Codex, and pi use the same refusal decision and shutdown boundary.
 

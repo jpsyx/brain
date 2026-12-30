@@ -29,6 +29,45 @@ fn publish_receipt(launch: &WatchedLaunch, value: &serde_json::Value) {
 }
 
 #[test]
+fn a_free_conversation_judgment_rechecks_the_report_and_receipt_after_reaping() {
+    let home = tempfile::tempdir_in("/tmp").unwrap();
+    let mine = owned::ownership(home.path(), "brain", true, std::process::id());
+    let lifecycle_dir = home.path().join("launch");
+    std::fs::create_dir(&lifecycle_dir).unwrap();
+    std::fs::set_permissions(&lifecycle_dir, std::fs::Permissions::from_mode(0o700)).unwrap();
+    let launch = WatchedLaunch {
+        tui_id: mine.tui_id(),
+        nonce: "mine".into(),
+        frontend: AgentKind::Codex,
+        lifecycle_dir,
+    };
+    notice(&launch, "held", "conflict");
+    let prior = launch.refusal().unwrap();
+    assert!(
+        judge(&mine, &launch, || {
+            // Replace the publication with an identical payload.
+            std::fs::rename(
+                launch.lifecycle_dir.join("binding-refused.json"),
+                launch.lifecycle_dir.join("first-refusal.json"),
+            )?;
+            notice(&launch, "held", "conflict");
+            Ok(())
+        })
+        .is_none()
+    );
+    assert_ne!(launch.refusal().unwrap(), prior);
+    assert!(
+        judge(&mine, &launch, || {
+            publish_receipt(&launch, &receipt(&launch, "new", 2));
+            Ok(())
+        })
+        .is_none()
+    );
+    assert!(launch.was_refused());
+    assert_eq!(launch.bound().unwrap().conversation.native_id, "new");
+}
+
+#[test]
 fn the_record_decides_refusals_for_all_frontends_and_keeps_live_owners() {
     for frontend in AgentKind::ALL {
         let home = tempfile::tempdir_in("/tmp").unwrap();
@@ -51,9 +90,9 @@ fn the_record_decides_refusals_for_all_frontends_and_keeps_live_owners() {
             frontend,
             lifecycle_dir: dir,
         };
-        assert!(judge(&mine, &launch).is_none());
+        assert!(judge(&mine, &launch, || Ok(())).is_none());
         notice(&launch, "held", "conflict");
-        let reason = judge(&mine, &launch).unwrap().1;
+        let reason = judge(&mine, &launch, || Ok(())).unwrap().1;
         assert_eq!(
             reason,
             Stop::OpenElsewhere {
@@ -64,21 +103,27 @@ fn the_record_decides_refusals_for_all_frontends_and_keeps_live_owners() {
         let record = crate::ownership::schema::Record::open(home.path(), owned::BOOT).unwrap();
         assert_eq!(record.contents().unwrap().owners.len(), 2);
         notice(&launch, "nobody", "conflict");
-        assert_eq!(judge(&mine, &launch).unwrap().1, Stop::FreeNow);
+        assert_eq!(judge(&mine, &launch, || Ok(())).unwrap().1, Stop::FreeNow);
         notice(&launch, "nobody", "unavailable");
-        assert_eq!(judge(&mine, &launch).unwrap().1, Stop::Unprotected);
+        assert_eq!(
+            judge(&mine, &launch, || Ok(())).unwrap().1,
+            Stop::Unprotected
+        );
         let revision = record.launch("mine").unwrap().unwrap().launch.revision;
         publish_receipt(&launch, &receipt(&launch, "ours", revision));
         for reason in ["conflict", "unavailable"] {
             notice(&launch, "ours", reason);
-            assert!(judge(&mine, &launch).is_none());
+            assert!(judge(&mine, &launch, || Ok(())).is_none());
             assert!(!launch.was_refused());
         }
         // Only a refused switch stops a launch when the record is lost.
         std::fs::remove_file(&mine.record_file().path).unwrap();
-        assert!(judge(&mine, &launch).is_none());
+        assert!(judge(&mine, &launch, || Ok(())).is_none());
         notice(&launch, "new", "unavailable");
-        assert_eq!(judge(&mine, &launch).unwrap().1, Stop::Unprotected);
+        assert_eq!(
+            judge(&mine, &launch, || Ok(())).unwrap().1,
+            Stop::Unprotected
+        );
     }
 }
 
@@ -107,7 +152,7 @@ fn leftovers_are_cleared_only_when_proven_stopped() {
             lifecycle_dir: dir,
         };
         notice(&launch, "held", "conflict");
-        let stop = judge(&mine, &launch).unwrap().1;
+        let stop = judge(&mine, &launch, || Ok(())).unwrap().1;
         assert_eq!(
             stop,
             if protected {
@@ -151,13 +196,14 @@ fn a_disconnected_refusal_check_retries_without_treating_the_file_as_authority()
     let launches = [(handle, launch.clone())];
     let (sender, worker) = std::sync::mpsc::channel();
     drop(sender);
+    let workspace = super::super::test_support::workspace(home.path());
     let mut refusals = Refusals::default();
     refusals.judging.push((handle, launch.clone(), worker));
-    assert!(refusals.poll(Some(&mine), &launches).is_empty());
+    assert!(refusals.poll(Some(&mine), &workspace, &launches).is_empty());
     assert!(launch.was_refused());
     let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
     loop {
-        let checked = refusals.poll(Some(&mine), &launches);
+        let checked = refusals.poll(Some(&mine), &workspace, &launches);
         if !checked.is_empty() {
             assert_eq!(checked.len(), 1);
             assert_eq!(checked[0].handle, handle);
@@ -209,7 +255,10 @@ fn a_completed_switch_stays_bound_after_a_rename_and_delayed_start_time() {
 
         mine.rename("tab", "Renamed").unwrap();
         notice(&launch, "new", "conflict");
-        assert!(judge(&mine, &launch).is_none(), "rename lost binding proof");
+        assert!(
+            judge(&mine, &launch, || Ok(())).is_none(),
+            "rename lost binding proof"
+        );
         assert!(!launch.was_refused());
 
         record
@@ -217,7 +266,7 @@ fn a_completed_switch_stays_bound_after_a_rename_and_delayed_start_time() {
             .unwrap();
         notice(&launch, "new", "unavailable");
         assert!(
-            judge(&mine, &launch).is_none(),
+            judge(&mine, &launch, || Ok(())).is_none(),
             "start time lost binding proof"
         );
         assert!(!launch.was_refused());
@@ -262,10 +311,13 @@ fn a_binding_failure_needs_exact_current_proof_even_when_the_claim_is_ours() {
             let refusal_path = directory.path().join("binding-refused.json");
             for reason in ["unavailable", "conflict"] {
                 notice(&launch, "new", reason);
-                assert_eq!(judge(&mine, &launch).expect(reason).1, Stop::Unprotected);
+                assert_eq!(
+                    judge(&mine, &launch, || Ok(())).expect(reason).1,
+                    Stop::Unprotected
+                );
             }
             std::fs::write(&refusal_path, failure.to_string()).unwrap();
-            let (checked, reason) = judge(&mine, &launch).expect("failure must stop");
+            let (checked, reason) = judge(&mine, &launch, || Ok(())).expect("failure must stop");
             assert_eq!(reason, Stop::Unprotected);
             assert!(launch.still_refused(&checked));
             let proof = receipt(&launch, "new", revision);
@@ -280,11 +332,14 @@ fn a_binding_failure_needs_exact_current_proof_even_when_the_claim_is_ours() {
                 let mut invalid = proof.clone();
                 invalid[key] = wrong;
                 publish_receipt(&launch, &invalid);
-                assert_eq!(judge(&mine, &launch).expect(key).1, Stop::Unprotected);
+                assert_eq!(
+                    judge(&mine, &launch, || Ok(())).expect(key).1,
+                    Stop::Unprotected
+                );
             }
             publish_receipt(&launch, &proof);
             assert!(!launch.still_refused(&checked));
-            assert!(judge(&mine, &launch).is_none());
+            assert!(judge(&mine, &launch, || Ok(())).is_none());
             assert!(!launch.was_refused());
 
             // A newer switch finished, including the post-receipt bind.
@@ -303,7 +358,7 @@ fn a_binding_failure_needs_exact_current_proof_even_when_the_claim_is_ours() {
                     .settle_rotation(mine.tui_id(), &snapshot, &launch.bound().unwrap())
                     .unwrap()
             );
-            assert!(judge(&mine, &launch).is_none());
+            assert!(judge(&mine, &launch, || Ok(())).is_none());
             assert!(!launch.was_refused());
         }
     }

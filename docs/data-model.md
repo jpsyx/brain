@@ -3805,6 +3805,16 @@ sufficient to release an owned lock or acknowledge stale receiver cleanup.
 A pending receiver retains its controller preparation and registration while
 record health blocks starts; running attempts keep their existing cleanup rules.
 
+After machine settlement, the TUI workers for startup recovery, palette clear,
+maintenance and free-conversation refusal judgment reap dead workspace locks.
+Saved manual preparation also reaps after acquiring its machine claim. Each
+pass opens the selected workspace database with the current ownership handle.
+It checks the PID and other-TUI protection before opening the workspace write
+transaction, then clears only the sampled frontend, native ID, instance,
+workspace, actor, channel, and PID tuple. Existing claims and exact workspace
+locks protected by another TUI stay intact. Workspace reaping errors are
+separate from boot-record health.
+
 Absent receiver cleanup keeps one `PendingLaunch<()>` in `AppServices`, with a
 private result channel and captured command context, ownership handle, and exact
 job/token/instance/session effect. The worker samples SQLite `data_version`

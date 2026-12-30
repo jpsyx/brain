@@ -2665,14 +2665,23 @@ its owned launch snapshot before the private receipt is read. `WatchedLaunch`
 requires schema 1, the exact TUI/nonce/frontend/session identity and the hook's
 positive captured revision. It never substitutes today's record revision.
 Only a matching current revision can settle interrupted binding; the pass then
-clears proven-stopped machine-wide claims. Process probes, guard stop waits,
-receipt reads and post-recovery lock reaping stay off the event loop.
+clears proven-stopped machine-wide claims. After successful maintenance, the
+worker opens the current workspace database and reaps dead locks using that
+TUI's ownership handle. Palette clearance does the same before reporting
+success. Saved manual preparation reaps after taking the machine claim and
+before handing off to the workspace claim. This also covers an external
+`brain server release`, which clears the machine claim independently.
+Refusal judgment reaps after a `LeftBehind` or `FreeNow` verdict, before
+rechecking the original refusal publication and binding receipt. Process probes,
+guard stop waits, receipt reads, and workspace reaping stay off the event loop.
 
 A lost file is detected by the fast identity check before receiver starts; a
 damaged record is detected by checked claims or maintenance. Maintenance reports
 the lost/damaged diagnostic once and gates new work. A later busy check retains
 known damage until a successful check proves the record usable. Existing agents and answer
-delivery continue. No record is recreated for that boot. `state::protection`
+delivery continue. Workspace reaping can fail after successful machine
+maintenance. That failure reports a workspace error and leaves the machine
+record usable. No record is recreated for that boot. `state::protection`
 keeps a dead-PID session lock or receiver cleanup registration while another
 TUI's conversation/instance remains protected, including unreadable records.
 
@@ -4249,3 +4258,5 @@ pi and delegated receiver bridges accept the same grant version.
 - **Change log (2026-12-30, 0.128.32, F49)** An explicit Main open survives ownership contention during retirement of its exited child. Documented the admission, lease and navigation checks and corrected the Main close description in the integration guide.
 
 - **Change log (2026-12-30, 0.128.33, F49)** Corrected the pending-stop contract: simultaneous workspace grant-revocation failure and machine contention retains cleanup custody while returning the genuine error. Initial and already-deferred Main opens both end without a replacement launch; pure contention keeps its existing continuation.
+
+- **Change log (2026-12-30, 0.128.34, F64)** Reused the guarded workspace lock reaper on palette clearance, maintenance, saved manual preparation, and free-conversation refusal judgment. Documented worker ordering, post-reap refusal checks, and separate workspace error feedback.
