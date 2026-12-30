@@ -977,9 +977,12 @@ removal, lease-table transitions and status views only filter by expiry, as HTTP
 routing always does. A lease that stopped its ingress is live but not accepting,
 so `Accepting` reads `no` from then on. That does not fail a local
 habits or session completion already in progress: only the end of its lease's
-registration does. A refused registration is logged by the server with the
-short message the TUI gets and, if the ownership record could not be used, the
-reason. The log line names no workspace or file.
+registration does. A refused registration, also one for `brain habits`, is
+logged by the server with the short message the TUI gets and, if the ownership
+record could not be used, the reason. The log line names no workspace or file.
+A refusal by the lease table is logged as a fixed reason such as
+`lease-not-live`. Its message names no lease or ingress either, because the TUI
+writes that message to its own log.
 
 The externally observable lifetime is exact. Personal and family TUIs can hold
 two leases in the same generation and receive messages through their own

@@ -232,6 +232,7 @@ pub struct LiveTui {
     pub workspace_id: WorkspaceId,
     pub workspace_name: String,
     pub tui_pid: u32,
+    /// The saved setting, also while the TUI is quitting.
     pub receiver_enabled: bool,
     /// Whether the server gives this TUI new messages.
     pub accepting: bool,

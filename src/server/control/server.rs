@@ -99,8 +99,8 @@ impl ControlServer {
             },
             Err(error) => {
                 crate::logging::log(format!(
-                    "shared-server control rejected reason=error detail={}",
-                    crate::logging::format_error_chain(error.as_ref())
+                    "shared-server control rejected {}",
+                    rejection::describe(&error)
                 ));
                 ControlResponse::Rejected {
                     message: error.to_string(),
@@ -270,6 +270,8 @@ mod live_tuis;
 mod receiver_authority;
 #[path = "server/registration.rs"]
 mod registration;
+#[path = "server/rejection.rs"]
+mod rejection;
 #[path = "server/shared_request.rs"]
 mod shared_request;
 

@@ -10,6 +10,7 @@ use crate::workspace::WorkspaceId;
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) struct LeaseStatusView {
     pub(crate) live_leases: usize,
+    /// Whether the workspace gets new messages, unlike [`LiveTui::receiver_enabled`].
     pub(crate) receiver_enabled: Option<bool>,
 }
 

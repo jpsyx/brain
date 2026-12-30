@@ -183,13 +183,14 @@ pub enum ControlResponse {
         /// Ephemeral local capability owned by that exact live lease.
         lease_id: Option<LeaseId>,
     },
-    /// Receiver enablement snapshot of an exact live workspace lease.
+    /// Whether an exact live workspace lease gets new messages.
     WorkspaceStatus {
         /// Current process generation.
         generation: ServerGeneration,
         /// Number of unexpired leases in this generation.
         live_leases: usize,
-        /// `None` when that workspace has no live lease in this generation.
+        /// False when its receiver is off, and once its TUI is quitting. `None`
+        /// when that workspace has no live lease in this generation.
         receiver_enabled: Option<bool>,
     },
     /// The request targeted a previous process generation.

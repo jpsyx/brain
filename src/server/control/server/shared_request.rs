@@ -70,9 +70,9 @@ impl ControlServer {
                     now,
                     deadline,
                 ) {
-                    Ok(lease) => Some(PreparedControl::Register(lease)),
+                    Ok(lease) => Some(PreparedControl::Register("register", lease)),
                     Err(error) => {
-                        super::registration::log_rejection(&error);
+                        super::rejection::log("register", &error);
                         return ControlResponse::Rejected {
                             message: error.to_string(),
                         };
@@ -88,8 +88,9 @@ impl ControlServer {
                     registration,
                     now,
                 ) {
-                    Ok(lease) => Some(PreparedControl::Register(lease)),
+                    Ok(lease) => Some(PreparedControl::Register("background-start", lease)),
                     Err(error) => {
+                        super::rejection::log("background-start", &error);
                         return ControlResponse::Rejected {
                             message: error.to_string(),
                         };
@@ -163,12 +164,16 @@ impl ControlServer {
             return deadline_rejection();
         }
         match prepared {
-            Some(PreparedControl::Register(lease)) => {
+            Some(PreparedControl::Register(op, lease)) => {
                 match server.leases.apply(LeaseAction::Register { lease, now }) {
                     Ok(decision) => server.decision_response(decision),
-                    Err(error) => ControlResponse::Rejected {
-                        message: error.to_string(),
-                    },
+                    Err(error) => {
+                        let error = error.into();
+                        super::rejection::log(op, &error);
+                        ControlResponse::Rejected {
+                            message: error.to_string(),
+                        }
+                    }
                 }
             }
             Some(PreparedControl::Refresh(workspace_id, enabled)) => {
@@ -188,7 +193,8 @@ impl ControlServer {
 }
 
 enum PreparedControl {
-    Register(WorkspaceLease),
+    /// The name of the request in the log, and its checked lease.
+    Register(&'static str, WorkspaceLease),
     Refresh(crate::workspace::WorkspaceId, bool),
 }
 

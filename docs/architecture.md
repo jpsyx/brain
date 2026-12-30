@@ -3113,7 +3113,8 @@ consumer, or agent launcher.
   transitions and HTTP routing only filter by expiry. The
   focused `server/` children keep the state machine separated by responsibility:
   `listener.rs` owns socket IO, `registration.rs` owns live-TUI filesystem
-  validation, `shared_request.rs` owns two-phase deadline-bounded requests, and
+  validation, `shared_request.rs` owns two-phase deadline-bounded requests,
+  `rejection.rs` words the log line of a refused request, and
   `receiver_authority.rs` owns route/admission transitions plus the only
   expiry-removal path, which control requests and the watchdog share. Their tests are split into request/deadline, route-authority,
   receiver-admission, and shared-fixture modules. The watchdog supplies periodic pruning and guarantees final crashed-lease
@@ -4033,3 +4034,5 @@ pi and delegated receiver bridges accept the same grant version.
 - **Change log (2026-12-29, 0.125.16):** A symlinked or foreign root with a missing `.brain`, `.claude` or `.codex` directory gets the refusal that names the cause and the remedy, because `ready_roots.rs` looks at the root before it checks any destination. Corrected how the skill refresh treats a symlinked root.
 
 - **Change log (2026-12-29, 0.125.17):** A quit stops new messages first and unregisters only after its agents have stopped and their claims are settled. `HeartbeatWorker` tells the TUI whether the server has it, and `App::receiver_may_start` holds new receiver work until it does.
+
+- **Change log (2026-12-29, 0.125.18):** `server/control/server/rejection.rs` words every log line about a refused control request. A refusal by the lease table has a fixed reason per `LeaseError`, and its message no longer holds a lease or ingress ID, so neither the server's log nor the TUI's does. Refused `brain habits` registrations and registrations that the lease table refuses are logged too.

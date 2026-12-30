@@ -41,7 +41,8 @@ pub struct WorkspaceStatusSnapshot {
     pub generation: ServerGeneration,
     /// Number of unexpired TUI leases in that generation.
     pub live_leases: usize,
-    /// Exact workspace receiver state, or `None` without a live lease.
+    /// Whether the server gives this workspace new messages: false when its
+    /// receiver is off, and once its TUI is quitting. `None` without a live lease.
     pub receiver_enabled: Option<bool>,
 }
 
@@ -186,18 +187,6 @@ impl ServerClient {
                 anyhow::bail!("unexpected shared-server workspace route response: {response:?}")
             }
         }
-    }
-
-    /// Read receiver enablement from an exact live workspace lease.
-    ///
-    /// # Errors
-    ///
-    /// Returns an error when the process changes or the control response is
-    /// invalid. `Ok(None)` means that workspace has no live TUI lease.
-    pub fn workspace_receiver_enabled(&self, workspace_id: WorkspaceId) -> Result<Option<bool>> {
-        Ok(self
-            .workspace_status(workspace_id)?
-            .and_then(|status| status.receiver_enabled))
     }
 
     /// Read process and exact-workspace receiver state in one generation-bound probe.

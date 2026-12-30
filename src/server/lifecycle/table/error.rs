@@ -29,14 +29,31 @@ pub enum LeaseError {
     AuthorityRevisionOverflow,
 }
 
+impl LeaseError {
+    /// What a log line calls this refusal.
+    #[must_use]
+    pub const fn reason(&self) -> &'static str {
+        match self {
+            Self::LeaseAlreadyLeased { .. } => "lease-already-leased",
+            Self::WorkspaceAlreadyLeased { .. } => "workspace-already-leased",
+            Self::IngressAlreadyLeased { .. } => "ingress-already-leased",
+            Self::IngressAlreadyKnown { .. } => "ingress-already-known",
+            Self::WorkspaceIngressMismatch { .. } => "workspace-ingress-mismatch",
+            Self::LeaseExpired { .. } => "lease-expired",
+            Self::LeaseNotLive { .. } => "lease-not-live",
+            Self::ExpiryOverflow => "expiry-overflow",
+            Self::AuthorityRevisionOverflow => "authority-revision-overflow",
+        }
+    }
+}
+
+/// Names no lease and no ingress: the server sends this text to the TUI, which
+/// logs it.
 impl Display for LeaseError {
     fn fmt(&self, formatter: &mut Formatter<'_>) -> std::fmt::Result {
         match self {
-            Self::LeaseAlreadyLeased { lease_id } => {
-                write!(
-                    formatter,
-                    "lease {lease_id} already belongs to a live workspace"
-                )
+            Self::LeaseAlreadyLeased { .. } => {
+                formatter.write_str("this lease already belongs to a live workspace")
             }
             Self::WorkspaceAlreadyLeased { workspace_id } => {
                 write!(
@@ -44,14 +61,11 @@ impl Display for LeaseError {
                     "workspace {workspace_id} already has a live lease"
                 )
             }
-            Self::IngressAlreadyLeased { ingress_id } => {
-                write!(formatter, "ingress {ingress_id} already has a live lease")
+            Self::IngressAlreadyLeased { .. } => {
+                formatter.write_str("this ingress already has a live lease")
             }
-            Self::IngressAlreadyKnown { ingress_id } => {
-                write!(
-                    formatter,
-                    "ingress {ingress_id} belongs to another workspace"
-                )
+            Self::IngressAlreadyKnown { .. } => {
+                formatter.write_str("this ingress belongs to another workspace")
             }
             Self::WorkspaceIngressMismatch { workspace_id } => {
                 write!(
@@ -59,10 +73,8 @@ impl Display for LeaseError {
                     "workspace {workspace_id} cannot change its ingress ID"
                 )
             }
-            Self::LeaseExpired { lease_id } => {
-                write!(formatter, "lease {lease_id} is already expired")
-            }
-            Self::LeaseNotLive { lease_id } => write!(formatter, "lease {lease_id} is not live"),
+            Self::LeaseExpired { .. } => formatter.write_str("this lease is already expired"),
+            Self::LeaseNotLive { .. } => formatter.write_str("this lease is not live"),
             Self::ExpiryOverflow => {
                 formatter.write_str("lease expiry exceeds the monotonic clock range")
             }
@@ -74,3 +86,34 @@ impl Display for LeaseError {
 }
 
 impl Error for LeaseError {}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_refusal_names_no_lease_or_ingress_and_has_its_own_reason() {
+        let lease_id = LeaseId::new();
+        let ingress_id = IngressId::new();
+        let workspace_id = WorkspaceId::new();
+        let errors = [
+            LeaseError::LeaseAlreadyLeased { lease_id },
+            LeaseError::WorkspaceAlreadyLeased { workspace_id },
+            LeaseError::IngressAlreadyLeased { ingress_id },
+            LeaseError::IngressAlreadyKnown { ingress_id },
+            LeaseError::WorkspaceIngressMismatch { workspace_id },
+            LeaseError::LeaseExpired { lease_id },
+            LeaseError::LeaseNotLive { lease_id },
+            LeaseError::ExpiryOverflow,
+            LeaseError::AuthorityRevisionOverflow,
+        ];
+        for error in errors {
+            let text = error.to_string();
+            assert!(!text.contains(&lease_id.to_string()), "{text}");
+            assert!(!text.contains(&ingress_id.to_string()), "{text}");
+        }
+        let reasons: std::collections::BTreeSet<_> =
+            errors.iter().map(LeaseError::reason).collect();
+        assert_eq!(reasons.len(), errors.len());
+    }
+}
