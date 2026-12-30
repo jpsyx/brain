@@ -124,9 +124,15 @@ impl App {
             #[cfg(test)]
             Ok(PendingLaunchOutcome::Unit) => {}
             Err(error) => {
+                let role = match &settled.target {
+                    PendingLaunchTarget::Main => "main",
+                    PendingLaunchTarget::Additional(_) => "additional",
+                    PendingLaunchTarget::Skill(_) => "skill",
+                };
                 crate::logging::log(format!(
-                    "pending launch failed target={:?} generation={} error={}",
-                    settled.target, settled.generation, error.log_detail()
+                    "pending launch failed target={role} generation={} error={}",
+                    settled.generation,
+                    error.log_detail()
                 ));
                 if matches!(settled.target, PendingLaunchTarget::Main) {
                     let _ = self.brain.discard_main_requests();

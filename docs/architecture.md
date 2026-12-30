@@ -1244,6 +1244,9 @@ ordinary and recovery callers inspect already pending owned cleanup before
 trying shutdown; unowned failures still receive their first caller attempt.
 Ownership errors retain actionable user messages but log only closed diagnostic
 labels, including pending launch failures and their TUI error banners.
+The pending preparation failure log identifies the tab by its fixed Main,
+Additional, or Skill role and its generation. Admission and retry use the
+exact typed target.
 
 `PtyPane` implements `AgentTransport`. The main panel stores an
 `Option<AgentController>` because its controller may be unavailable; every live
@@ -4265,3 +4268,5 @@ pi and delegated receiver bridges accept the same grant version.
 - **Change log (2026-12-30, 0.128.34, F64)** Reused the guarded workspace lock reaper on palette clearance, maintenance, saved manual preparation, and free-conversation refusal judgment. Documented worker ordering, post-reap refusal checks, and separate workspace error feedback.
 
 - **Change log (2026-12-30, 0.128.35, F64)** Limited workspace lock worker diagnostics to the operation and failure stage. The guarded reaper's own failure log is also content-free.
+
+- **Change log (2026-12-30, 0.128.36, F64)** Pending launch failure diagnostics record the tab role and generation. The exact saved target stays in admission and retry state.

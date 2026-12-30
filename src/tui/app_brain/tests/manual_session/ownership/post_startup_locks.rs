@@ -7,6 +7,7 @@ use crate::tui::app_ownership::OwnershipWork;
 use crate::tui::modal_state::FlashKind;
 
 mod failures;
+mod pending_log;
 mod support;
 mod switches;
 use support::*;

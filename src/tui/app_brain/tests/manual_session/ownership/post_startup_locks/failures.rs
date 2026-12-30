@@ -72,16 +72,7 @@ fn saved_preparation_refuses_spawn_when_workspace_reap_fails() {
     let mut fixture = Fixture::new(AgentKind::Claude);
     fixture.agent.take();
     let _history = fixture.history(TARGET);
-    // Refuse only the stale lock update. Reading the workspace and preparing
-    // the exact machine claim must still succeed.
-    let workspace = rusqlite::Connection::open(fixture.app.context.state_db_path()).unwrap();
-    workspace
-        .execute_batch(&format!(
-            "CREATE TRIGGER reject_reap BEFORE UPDATE OF locked_pid ON brain_sessions
-             WHEN OLD.agent_session_id = '{TARGET}' AND NEW.locked_pid IS NULL
-             BEGIN SELECT RAISE(ABORT, 'reap denied by test'); END;"
-        ))
-        .unwrap();
+    reject_stale_lock_update(&fixture.app);
     let recording = TransportRecording::default();
     fixture
         .app
@@ -108,6 +99,20 @@ fn saved_preparation_refuses_spawn_when_workspace_reap_fails() {
     );
     assert!(fixture.app.services.ownership_is_usable());
     fixture.assert_control();
+}
+
+pub(super) const SQLITE_REJECTION: &str = "reap denied by test";
+
+pub(super) fn reject_stale_lock_update(app: &App) {
+    // Reject only the stale lock update so reads and machine preparation succeed.
+    rusqlite::Connection::open(app.context.state_db_path())
+        .unwrap()
+        .execute_batch(&format!(
+            "CREATE TRIGGER reject_reap BEFORE UPDATE OF locked_pid ON brain_sessions
+             WHEN OLD.agent_session_id = '{TARGET}' AND NEW.locked_pid IS NULL
+             BEGIN SELECT RAISE(ABORT, '{SQLITE_REJECTION}'); END;"
+        ))
+        .unwrap();
 }
 
 #[test]

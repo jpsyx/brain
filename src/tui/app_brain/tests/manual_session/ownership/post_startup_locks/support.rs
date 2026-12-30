@@ -1,4 +1,5 @@
 use super::*;
+use crate::manual_session::ManualSessionRecord;
 use std::os::unix::fs::DirBuilderExt as _;
 
 pub(super) const TARGET: &str = "33333333-3333-4333-8333-333333333333";
@@ -19,15 +20,19 @@ pub(super) struct Fixture {
 
 impl Fixture {
     pub(super) fn new(kind: AgentKind) -> Self {
+        let saved =
+            super::super::super::restoration::saved_record("saved-main", TARGET, "Brain", 0);
+        Self::with_saved(kind, &saved)
+    }
+
+    pub(super) fn with_saved(kind: AgentKind, saved: &ManualSessionRecord) -> Self {
         let temporary = tempfile::tempdir_in("/tmp").unwrap();
         let cli = Cli::parse_from(["tasks"]);
         let prior = test_app(&temporary, &cli, kind);
-        let saved =
-            super::super::super::restoration::saved_record("saved-main", TARGET, "Brain", 0);
         let pid = i32::try_from(owned::ended_pid()).unwrap();
         prior
             .services
-            .register_fresh_manual_session(&saved, pid, &interactive_scope(&prior))
+            .register_fresh_manual_session(saved, pid, &interactive_scope(&prior))
             .unwrap();
         drop(prior);
         let mut app = test_app(&temporary, &cli, kind);
@@ -42,9 +47,13 @@ impl Fixture {
         app.services.set_db_ownership_for_test(mine.clone());
         app.context = app.context.with_ownership_for_test(mine.clone());
         let clock = test_clock(&mut app);
-        let mut target = owned::identity("old-launch", TARGET, SessionRole::Main);
+        let role = match saved.role {
+            ManualSessionRole::Main => SessionRole::Main,
+            ManualSessionRole::Additional => SessionRole::Additional,
+        };
+        let mut target = owned::identity("old-launch", TARGET, role);
         target.frontend = kind;
-        target.instance_id = Some("saved-main".into());
+        target.instance_id = Some(saved.id.as_str().to_owned());
         let mut lease = owned::ended(&mine.home().path, "family-2")
             .claim(target)
             .unwrap();
