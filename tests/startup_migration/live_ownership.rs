@@ -313,6 +313,12 @@ mod reconciliation {
     include!("live_ownership/reconciliation.rs");
 }
 
+mod linked_roots {
+    use super::*;
+
+    include!("live_ownership/linked_roots.rs");
+}
+
 mod creation {
     use super::*;
 

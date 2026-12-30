@@ -978,7 +978,8 @@ routing always does. A lease that stopped its ingress is live but not accepting,
 so `Accepting` reads `no` from then on. That does not fail a local
 habits or session completion already in progress: only the end of its lease's
 registration does. A refused registration is logged by the server with the
-reason the ownership record could not be used; the TUI gets the short message.
+short message the TUI gets and, if the ownership record could not be used, the
+reason. The log line names no workspace or file.
 
 The externally observable lifetime is exact. Personal and family TUIs can hold
 two leases in the same generation and receive messages through their own
@@ -1703,7 +1704,7 @@ releases left, and nothing it finds stops Brain from starting:
 
 | What was left | What the upgrade does |
 | --- | --- |
-| `.brain/hooks/opencode_brain_plugin.js`, the older `.opencode/plugins/brain.js`, and Brain's links in `.opencode/skills` | Removes them from every ready workspace, along with folders that end up empty. A file whose contents Brain never shipped, or a symlink, stays where it is and is named once in a warning. |
+| `.brain/hooks/opencode_brain_plugin.js`, the older `.opencode/plugins/brain.js`, and Brain's links in `.opencode/skills` | Removes them from every ready workspace, along with folders that end up empty. A file whose contents Brain never shipped, or a symlink, stays where it is and is named once in a warning. Nothing is removed from a workspace whose own directory is a symlink. |
 | Saved OpenCode sessions in each `state.db` | Moves the rows to the `retired_frontend_rows` table. A receiver conversation keeps its transcript and loses only its OpenCode session, so its next message starts a new session on the current frontend. |
 | `opencode_cmd`, and `default_agent_frontend` set to OpenCode | Removes them from the machine registry after saving them to `<machine config>/migrations/opencode-frontend.json` (mode `0600`), and says which workspace now launches Claude. |
 
@@ -2967,9 +2968,12 @@ Python files use mode `0755` and the extension uses `0644`.
 
 Startup recognizes earlier shipped bytes and checks every ready workspace
 before replacing a file. Local edits to the scripts block replacement.
-Brain writes only to a workspace root that is a real directory of this user.
-If a root became a symlink after its hooks were installed, commands keep
-working until one workspace needs a managed file replaced.
+At startup Brain writes these files, the settings and their lock files, the
+older script names in `.claude/brain-hooks/` and `capture/` only below a root
+that is a real directory of this user. If a root became a symlink after its
+hooks were installed, commands keep working until one of them must be written
+there. Brain then names the file and changes no workspace. Bundled skills have
+their own installer, which resolves the root and verifies its identity.
 Both ordinary and installer upgrades reconcile each script's mode and
 the rendered `.claude/settings.json` and `.codex/hooks.json` independently.
 On macOS, flags and access controls that prevent a required rename or

@@ -18,7 +18,6 @@
 
 use std::collections::BTreeSet;
 use std::fs;
-use std::os::unix::fs::MetadataExt as _;
 use std::path::{Path, PathBuf};
 
 use anyhow::{Context as _, Result, ensure};
@@ -28,6 +27,7 @@ use serde_json::Value;
 use crate::workspace::{MachineRegistry, RegistryError, RegistryStore};
 
 use super::prompt_free::transition;
+use super::ready_roots::{RESTORE_HOOKS, verify_ready_roots, verify_safe_workspace_root};
 
 /// Validate the active registry and ALL targeted roots, then publish schema v5
 /// as a durable old-refused transition barrier BEFORE any earlier migration or
@@ -55,15 +55,13 @@ pub(super) fn up(home: &Path) -> Result<()> {
         return Ok(());
     };
     let needs_registry_upgrade = registry_needs_v5_upgrade(&store)?;
-    if !verify_ready_roots(&roots, home, needs_registry_upgrade)? {
-        return Ok(());
-    }
+    let install = verify_ready_roots(&roots, home, needs_registry_upgrade)?;
     // D52 durable old-refused barrier FIRST: once schema v5 is committed,
     // any interrupted prefix before all hooks finish is fenced from M1 clients.
     if needs_registry_upgrade {
         upgrade_registry_in_transaction(&store)?;
     }
-    for root in &roots {
+    for root in install {
         transition::apply_up(root)?;
     }
     Ok(())
@@ -128,7 +126,7 @@ pub(super) fn down(home: &Path) -> Result<()> {
         return Ok(());
     };
     for root in &roots {
-        verify_safe_workspace_root(root, home)?;
+        verify_safe_workspace_root(root, home, RESTORE_HOOKS)?;
         transition::verify_workspace_for_downgrade(root)?;
     }
     for root in &roots {
@@ -211,48 +209,6 @@ pub(super) fn validate_registry_and_roots(
         roots.insert(record.root.clone());
     }
     Ok(Some(roots.into_iter().collect()))
-}
-
-/// Verify every root before the first write to any of them, and return whether
-/// there is one.
-///
-/// A root must be a real directory of this user only to be written. One that
-/// was replaced by a link after its hooks were installed stays usable: every
-/// command comes through here, also those that only read.
-pub(super) fn verify_ready_roots(
-    roots: &[PathBuf],
-    home: &Path,
-    upgrades_registry: bool,
-) -> Result<bool> {
-    let mut writes = upgrades_registry;
-    for root in roots {
-        writes |= transition::verify_workspace(root)?;
-    }
-    if writes {
-        for root in roots {
-            verify_safe_workspace_root(root, home)?;
-        }
-    }
-    Ok(writes)
-}
-
-pub(super) fn verify_safe_workspace_root(root: &Path, home: &Path) -> Result<()> {
-    let meta = fs::symlink_metadata(root)
-        .with_context(|| format!("inspect workspace root {}", root.display()))?;
-    ensure!(
-        !meta.file_type().is_symlink() && meta.file_type().is_dir(),
-        "refusing unsafe workspace root (symlink or non-directory): {}",
-        root.display()
-    );
-    let expected_uid = fs::metadata(home)
-        .with_context(|| format!("inspect home directory {}", home.display()))?
-        .uid();
-    ensure!(
-        meta.uid() == expected_uid,
-        "refusing workspace root not owned by current user: {}",
-        root.display()
-    );
-    Ok(())
 }
 
 fn upgrade_registry_in_transaction(store: &RegistryStore) -> Result<()> {

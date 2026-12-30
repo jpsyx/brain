@@ -12,7 +12,7 @@ pub(in crate::startup_migration) use atomic::{atomic_write, verify_write};
 use std::fs::{self, OpenOptions};
 use std::io::Read as _;
 use std::os::unix::fs::{MetadataExt as _, OpenOptionsExt as _};
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 use anyhow::{Context as _, Result, bail};
 use serde_json::Value;
@@ -75,8 +75,8 @@ const OPENCODE_M2_PREDECESSOR: &[u8] = include_bytes!("../assets/m2/opencode_bra
 const OPENCODE_LAST: &[u8] = include_bytes!("../assets/v0_123_1/opencode_brain_plugin.js");
 
 /// Verify every managed path and every required replacement before the first write.
-/// Returns whether [`apply_up`] has anything to write.
-pub(in crate::startup_migration) fn verify_workspace(root: &Path) -> Result<bool> {
+/// Returns the first file [`apply_up`] would write, if any.
+pub(in crate::startup_migration) fn verify_workspace(root: &Path) -> Result<Option<PathBuf>> {
     check_workspace(root, true)
 }
 
@@ -85,8 +85,8 @@ pub(in crate::startup_migration) fn verify_before_restore(root: &Path) -> Result
     check_workspace(root, false).map(drop)
 }
 
-fn check_workspace(root: &Path, installing_current: bool) -> Result<bool> {
-    let mut writes = false;
+fn check_workspace(root: &Path, installing_current: bool) -> Result<Option<PathBuf>> {
+    let mut first = None;
     if !root.is_dir() {
         bail!("workspace root is unavailable: {}", root.display());
     }
@@ -102,8 +102,8 @@ fn check_workspace(root: &Path, installing_current: bool) -> Result<bool> {
             asset.current,
             asset.prior_sha256,
         )?;
-        if installing_current {
-            writes |= verify_write(&path, asset.current, asset.executable)?;
+        if installing_current && verify_write(&path, asset.current, asset.executable)? {
+            first.get_or_insert(path);
         }
     }
     for (rel_json, style) in [
@@ -116,11 +116,11 @@ fn check_workspace(root: &Path, installing_current: bool) -> Result<bool> {
         // Validate the JSON shape even when restoring only the scripts.
         replace_managed_event_commands(&mut parsed, style, HookLayout::Private)
             .with_context(|| format!("validate managed hook settings {}", path.display()))?;
-        if installing_current {
-            writes |= verify_write(&path, &render_hook_json(&parsed)?, false)?;
+        if installing_current && verify_write(&path, &render_hook_json(&parsed)?, false)? {
+            first.get_or_insert(path);
         }
     }
-    Ok(writes)
+    Ok(first)
 }
 
 /// [`verify_before_restore`], plus the OpenCode plugin paths older releases manage.

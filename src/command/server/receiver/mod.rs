@@ -28,7 +28,9 @@ pub(crate) fn refresh_missing_agent_hooks(root: &std::path::Path) -> Result<()> 
     hooks::install_missing(root)
 }
 
-pub(crate) use hooks::{update_json_file, write_workspace_artifact};
+pub(crate) use hooks::{
+    artifact_differs, pending_write, update_json_file, write_workspace_artifact,
+};
 
 pub fn run_receiver(
     args: &crate::cli::ReceiverArgs,

@@ -15,6 +15,7 @@ mod opencode_removal;
 pub mod pending;
 mod pi_frontend;
 mod prompt_free;
+mod ready_roots;
 mod receive;
 mod receiver_delivery;
 mod receiver_launch;

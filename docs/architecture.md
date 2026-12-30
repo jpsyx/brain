@@ -584,8 +584,14 @@ checks every ready root and managed hook before even the older lifecycle
 writers run. `prompt_free/transition/atomic.rs` compares target bytes and modes
 for each script and the rendered Claude and Codex settings. Every ready
 workspace gets this check even when all four scripts already match.
-`session_grant::verify_ready_roots` reports whether anything is to be written.
-Only then must every root be a real directory of this user.
+`ready_roots.rs` decides which roots may be written before any write. A root
+that is a symlink or belongs to another user is refused if one of the steps
+would write to it: the managed scripts and settings, the settings' lock files,
+the older script names in `.claude/brain-hooks/` or `capture/`. Such a root that
+needs nothing does not stop the repair of another. A registry upgrade refuses it
+in any case. Leftover OpenCode files stay in it, and a workspace waiting for its
+first sync gets no `capture/` through a symlink. Bundled skills are outside this
+check: their installer resolves the root and verifies its workspace identity.
 `destination.rs` checks search and creation rights in the nearest existing
 directory for each replacement. On macOS it asks the kernel about existing
 targets and distinguishes creating a file from creating a subdirectory.
@@ -4014,3 +4020,5 @@ pi and delegated receiver bridges accept the same grant version.
 - **Change log (2026-12-29, 0.125.13):** Task 12 advances shared control to protocol 4 with read-only ownership validation, private registered-TUI projections and draining leases. Epoch 5 and its 0.125.0 threshold remain unchanged.
 
 - **Change log (2026-12-29, 0.125.14):** A root that became a symlink after setup blocks commands only when a managed file or the registry has to be written, as before 0.125.0. Local routes bind to one registration rather than to receiver authority, status counts a draining lease as not accepting, and refused registrations are logged with their cause. Corrected who removes expired leases.
+
+- **Change log (2026-12-29, 0.125.15):** The check for symlinked or foreign workspace roots moved to `startup_migration/ready_roots.rs`. It now covers every file a start may write except bundled skills, decides per root instead of for all roots at once, and names the file and the remedy. The log line for a refused registration holds only the short message and the record's own detail, neither of which names a file.

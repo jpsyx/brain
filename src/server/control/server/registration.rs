@@ -86,7 +86,8 @@ pub(super) fn validate_registration_with(
 }
 
 /// The answer only says that the ownership record is damaged or busy. Its
-/// `Debug` form says why.
+/// `Debug` form says why. No other cause is logged, because those name files in
+/// the workspace.
 pub(super) fn log_rejection(error: &anyhow::Error) {
     let record = error
         .chain()
@@ -94,8 +95,7 @@ pub(super) fn log_rejection(error: &anyhow::Error) {
         .map(|cause| format!(" record={cause:?}"))
         .unwrap_or_default();
     crate::logging::log(format!(
-        "shared-server control rejected op=register reason=error detail={}{record}",
-        crate::logging::format_error_chain(error.as_ref())
+        "shared-server control rejected op=register reason=error detail={error}{record}"
     ));
 }
 

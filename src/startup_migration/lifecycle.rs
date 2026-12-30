@@ -284,6 +284,15 @@ fn ready_workspace_roots_from(
         .collect()
 }
 
+/// The first shim [`up`] would create or replace in `root`.
+pub(super) fn pending_shim(root: &Path) -> Option<PathBuf> {
+    ACTIVE_SESSION_SHIMS
+        .iter()
+        .map(|(relative, contents)| (root.join(relative), contents))
+        .find(|(path, contents)| crate::command::server::agent_artifact_differs(path, contents))
+        .map(|(path, _)| path)
+}
+
 fn install_active_session_shims(root: &Path, missing_only: bool) -> Result<()> {
     for (relative, contents) in ACTIVE_SESSION_SHIMS {
         if missing_only && std::fs::symlink_metadata(root.join(relative)).is_ok() {

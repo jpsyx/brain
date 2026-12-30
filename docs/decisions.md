@@ -8414,8 +8414,22 @@ registration changes it.
 Every ordinary command reconciles the hooks, also one that only reads. From
 0.125.0 to 0.125.13 that check refused any workspace root that had become a
 symlink, even with nothing to replace, so `brain receiver status` failed. The
-check exists to keep managed files from being written somewhere else. Brain now
-first compares all managed files and settings, exact bytes and modes, and
-requires real directories as soon as one of them, in any workspace, must be
-replaced. It then writes nothing at all if there is nothing to replace. A root
-that is a symlink and needs a new hook is still refused before the first write.
+check exists to keep managed files from being written somewhere else, so it now
+asks per root whether this start would write there. A root that is a symlink or
+belongs to another user is refused only then, before the first write to any
+workspace. Another workspace that needs a repair still gets it. A registry
+upgrade still requires a real directory for every ready workspace, since it
+shuts older Brain versions out before the hooks are replaced.
+
+The question has to cover every writer, not only the hook transition. 0.125.14
+compared the managed scripts and settings, and then the older lifecycle
+installer still rewrote a repeated hook entry, restored a lock file or replaced
+a script in `.claude/brain-hooks/` through the symlink. Each writer now has a
+read-only counterpart that names the first file it would write. The comparison
+is exact, so a settings file that was only reformatted counts as well: Brain
+would rewrite it.
+
+Bundled skills are deliberately left out. Their installer resolves a symlinked
+root itself and verifies the workspace identity behind it before it writes.
+Removing leftover OpenCode files is optional, so it skips such a root instead of
+stopping the command.

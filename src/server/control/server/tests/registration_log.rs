@@ -1,3 +1,4 @@
+use std::path::Path;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
@@ -9,10 +10,9 @@ use crate::server::control::{ControlRequest, ControlResponse, ControlServer, Lea
 use crate::server::lifecycle::{LeaseId, ServerGeneration};
 use crate::workspace::{RegistryStore, WorkspaceManifest, WorkspacePaths};
 
-/// The answer a TUI gets is meant for its user. Only the log says why the
-/// record could not be used.
-#[test]
-fn a_registration_refused_over_a_damaged_record_logs_what_is_wrong_with_it() {
+/// Register a TUI after `damage` changed its home and workspace. Returns the
+/// answer and the one line the server logged, which names nothing private.
+fn refused_after(damage: impl FnOnce(&Path, &Path)) -> (String, String) {
     let home = tempfile::tempdir().unwrap();
     let root = home.path().join("workspace");
     let manifest = WorkspaceManifest::new(workspace_id());
@@ -26,9 +26,7 @@ fn a_registration_refused_over_a_damaged_record_logs_what_is_wrong_with_it() {
     let lock = WorkspacePaths::new(home.path(), workspace_id()).tui_lock();
     std::fs::create_dir_all(lock.parent().unwrap()).unwrap();
     std::fs::write(lock, std::process::id().to_string()).unwrap();
-    let record = Record::open(home.path(), &boot_id().unwrap()).unwrap();
-    std::fs::write(&record.file.path, "broken").unwrap();
-    drop(record);
+    damage(home.path(), &root);
 
     let generation = ServerGeneration::new();
     let registration = LeaseRegistration {
@@ -63,19 +61,39 @@ fn a_registration_refused_over_a_damaged_record_logs_what_is_wrong_with_it() {
         ));
     });
 
-    assert_eq!(
-        response,
-        Some(ControlResponse::Rejected {
-            message: RecordError::Damaged(String::new()).to_string(),
-        })
-    );
-    let rejections = logs
-        .iter()
+    for private in private {
+        assert!(!logs.join("\n").contains(&private), "{logs:?}");
+    }
+    let mut rejections = logs
+        .into_iter()
         .filter(|line| line.contains("shared-server control rejected op=register"))
         .collect::<Vec<_>>();
-    assert_eq!(rejections.len(), 1, "{logs:?}");
-    assert!(rejections[0].contains("record=Damaged(\""), "{logs:?}");
-    for private in private {
-        assert!(!rejections[0].contains(&private), "{logs:?}");
+    assert_eq!(rejections.len(), 1, "{rejections:?}");
+    match response {
+        Some(ControlResponse::Rejected { message }) => (message, rejections.remove(0)),
+        response => panic!("the registration was not refused: {response:?}"),
     }
+}
+
+/// The answer a TUI gets is meant for its user. Only the log says why the
+/// record could not be used.
+#[test]
+fn a_registration_refused_over_a_damaged_record_logs_what_is_wrong_with_it() {
+    let (message, line) = refused_after(|home, _| {
+        let record = Record::open(home, &boot_id().unwrap()).unwrap();
+        std::fs::write(&record.file.path, "broken").unwrap();
+    });
+
+    assert_eq!(message, RecordError::Damaged(String::new()).to_string());
+    assert!(line.contains("record=Damaged(\""), "{line}");
+}
+
+/// The causes of this refusal name the workspace directory.
+#[test]
+fn a_registration_refused_over_its_manifest_logs_no_path() {
+    let (message, line) =
+        refused_after(|_, root| std::fs::remove_file(WorkspaceManifest::path(root)).unwrap());
+
+    assert_eq!(message, "reopening the registered workspace manifest");
+    assert!(line.ends_with(&message), "{line}");
 }

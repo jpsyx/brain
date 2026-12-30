@@ -6,6 +6,7 @@ use std::path::{Path, PathBuf};
 use anyhow::Result;
 
 use crate::startup_migration::prompt_free::transition;
+use crate::startup_migration::ready_roots::{RESTORE_HOOKS, verify_safe_workspace_root};
 use crate::startup_migration::{active_registry_store, lifecycle, session_grant};
 
 /// The managed files 0.123.1 installs that differ from this release's.
@@ -28,10 +29,12 @@ const LAST_RELEASE: [(&str, &[u8], bool); 3] = [
 ];
 
 /// Remove Brain's OpenCode files from every ready workspace, returning one
-/// notice for each file left behind.
+/// notice for each file left behind. They are harmless, so a root that must not
+/// be written keeps them and does not stop the start.
 pub(super) fn remove(home: &Path) -> Vec<String> {
     lifecycle::ready_workspace_roots(home)
         .iter()
+        .filter(|root| verify_safe_workspace_root(root, home, "remove OpenCode files").is_ok())
         .flat_map(|root| remove_from(root))
         .collect()
 }
@@ -125,7 +128,7 @@ pub(super) fn verify_restorable(home: &Path) -> Result<Vec<PathBuf>> {
         session_grant::validate_registry_and_roots(&active_registry_store(home), home, false)?
             .unwrap_or_default();
     for root in &roots {
-        session_grant::verify_safe_workspace_root(root, home)?;
+        verify_safe_workspace_root(root, home, RESTORE_HOOKS)?;
         transition::verify_workspace_for_downgrade(root)?;
         let hooks = root.join(".brain/hooks");
         if hooks.try_exists()? {

@@ -14,6 +14,7 @@ use std::path::Path;
 use anyhow::{Context as _, Result, bail, ensure};
 
 use super::prompt_free::transition;
+use super::ready_roots::{RESTORE_HOOKS, verify_ready_roots, verify_safe_workspace_root};
 use super::{destination, live, session_grant};
 use crate::ownership::decision::{AgentLife, TuiLife};
 use crate::ownership::handle::Home;
@@ -50,7 +51,7 @@ pub(super) fn up(home: &Path) -> Result<()> {
     let Some(roots) = session_grant::validate_registry_and_roots(&store, home, true)? else {
         return Ok(());
     };
-    let writes = session_grant::verify_ready_roots(&roots, home, false)?;
+    let install = verify_ready_roots(&roots, home, false)?;
 
     // A TUI must open the exact record again before launching. An unavailable
     // record must not block commands that start no agents.
@@ -59,10 +60,8 @@ pub(super) fn up(home: &Path) -> Result<()> {
             "startup migration: no ownership record yet: {error:#}"
         ));
     }
-    if writes {
-        for root in &roots {
-            transition::apply_up(root)?;
-        }
+    for root in install {
+        transition::apply_up(root)?;
     }
     Ok(())
 }
@@ -105,7 +104,7 @@ pub(super) fn down(home: &Path) -> Result<()> {
     let roots =
         session_grant::validate_registry_and_roots(&store, home, false)?.unwrap_or_default();
     for root in &roots {
-        session_grant::verify_safe_workspace_root(root, home)?;
+        verify_safe_workspace_root(root, home, RESTORE_HOOKS)?;
         transition::verify_before_restore(root)?;
         let hooks = root.join(".brain/hooks");
         if hooks.try_exists()? {

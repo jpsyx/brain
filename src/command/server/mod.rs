@@ -9,6 +9,8 @@ pub use habits::run_habits;
 pub use killall::killall;
 pub use lifecycle::{run_server, run_server_with_guard};
 pub(crate) use receiver::apply_startup_receiver_flag;
+pub(crate) use receiver::artifact_differs as agent_artifact_differs;
+pub(crate) use receiver::pending_write as pending_agent_hook;
 pub(crate) use receiver::read_receiver_status;
 pub(crate) use receiver::receiver_enabled;
 pub(crate) use receiver::refresh_agent_hooks;

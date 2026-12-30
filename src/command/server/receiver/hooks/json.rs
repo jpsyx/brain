@@ -60,41 +60,48 @@ pub(super) fn update_json_file_with_temporary_and_lock(
             .execute_batch("PRAGMA journal_mode = OFF; BEGIN IMMEDIATE")
             .with_context(|| format!("acquire hook settings lock {}", lock_path.display()))?;
 
-        let existing = match std::fs::read(path) {
-            Ok(bytes) => Some(bytes),
-            Err(error) if error.kind() == std::io::ErrorKind::NotFound => None,
-            Err(error) => {
-                return Err(error)
-                    .with_context(|| format!("read hook settings {}", path.display()));
-            }
-        };
-        let mut settings = match existing.as_deref() {
-            Some(bytes) => serde_json::from_slice(bytes)
-                .with_context(|| format!("parse hook settings {}", path.display()))?,
-            None => serde_json::json!({}),
-        };
-        let original = settings.clone();
-        mutation(&mut settings);
-        // Reinstallation is idempotent on disk: settings that already say what
-        // this Brain wants keep their exact bytes and mtime (including custom
-        // formatting or key order), so the workspace watcher has nothing to
-        // push. See `needs_rewrite`.
-        if existing.is_some() && settings == original {
+        let Some(bytes) = replacement(path, mutation)? else {
             return Ok(());
-        }
-        let mut bytes = serde_json::to_vec_pretty(&settings)
-            .with_context(|| format!("serialize hook settings {}", path.display()))?;
-        bytes.push(b'\n');
-        if existing.as_deref() == Some(bytes.as_slice()) {
-            return Ok(());
-        }
-
+        };
         write_and_replace_json(temporary, path, &bytes)
     })();
     if result.is_err() && !lock_existed {
         let _ = std::fs::remove_file(lock_path);
     }
     result
+}
+
+/// What `mutation` turns the settings at `path` into, or `None` if that is what
+/// they already say.
+///
+/// Settings that already say what this Brain wants keep their exact bytes and
+/// mtime (including custom formatting or key order), so the workspace watcher
+/// has nothing to push. See `needs_rewrite`.
+pub(super) fn replacement(
+    path: &Path,
+    mutation: impl FnOnce(&mut serde_json::Value),
+) -> Result<Option<Vec<u8>>> {
+    let existing = match std::fs::read(path) {
+        Ok(bytes) => Some(bytes),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => None,
+        Err(error) => {
+            return Err(error).with_context(|| format!("read hook settings {}", path.display()));
+        }
+    };
+    let mut settings = match existing.as_deref() {
+        Some(bytes) => serde_json::from_slice(bytes)
+            .with_context(|| format!("parse hook settings {}", path.display()))?,
+        None => serde_json::json!({}),
+    };
+    let original = settings.clone();
+    mutation(&mut settings);
+    if existing.is_some() && settings == original {
+        return Ok(None);
+    }
+    let mut bytes = serde_json::to_vec_pretty(&settings)
+        .with_context(|| format!("serialize hook settings {}", path.display()))?;
+    bytes.push(b'\n');
+    Ok((existing.as_deref() != Some(bytes.as_slice())).then_some(bytes))
 }
 
 fn write_and_replace_json(temporary: &Path, destination: &Path, bytes: &[u8]) -> Result<()> {

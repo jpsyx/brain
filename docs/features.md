@@ -3372,8 +3372,10 @@ upgrade finish by running any ordinary Brain command. Brain checks the
 required hook destinations in every workspace before making replacements.
 Startup repairs executable permissions and missing Claude and Codex hook
 settings even when the scripts themselves are current. If you replaced a
-workspace directory with a symlink, commands work until such a file has to be
-written; then Brain stops and names the workspace. A downgrade checks
+workspace directory with a symlink, commands work until Brain has to write a
+managed file there. It then stops, names the file, and asks you to put the real
+directory back. Reformatting `.claude/settings.json` or `.codex/hooks.json` is
+enough, since Brain keeps its own formatting. A downgrade checks
 that Brain can remove its ownership files and update the version stamp
 before asking leftover agents to stop. If it needs to clear ownership rows,
 Brain also checks that it can write to the database and use its journal.

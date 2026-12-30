@@ -30,6 +30,20 @@ impl std::fmt::Display for RecordError {
 
 impl std::error::Error for RecordError {}
 
+/// Describe a failure for the log, which names no file. `SQLite` adds the path
+/// to the message of a failed open.
+fn detail(error: &rusqlite::Error) -> String {
+    match error {
+        rusqlite::Error::SqliteFailure(failure, _)
+            if failure.code == rusqlite::ErrorCode::CannotOpen =>
+        {
+            failure.to_string()
+        }
+        rusqlite::Error::InvalidPath(_) => "invalid path".to_owned(),
+        _ => error.to_string(),
+    }
+}
+
 impl From<rusqlite::Error> for RecordError {
     fn from(error: rusqlite::Error) -> Self {
         use rusqlite::ErrorCode::{DatabaseCorrupt, NotADatabase, Unknown};
@@ -49,11 +63,11 @@ impl From<rusqlite::Error> for RecordError {
                 | rusqlite::Error::Utf8Error(..)
                 | rusqlite::Error::SqlInputError { .. }
         ) {
-            return Self::Damaged(error.to_string());
+            return Self::Damaged(detail(&error));
         }
         match error.sqlite_error_code() {
-            Some(DatabaseCorrupt | NotADatabase | Unknown) => Self::Damaged(error.to_string()),
-            _ => Self::Unavailable(error.to_string()),
+            Some(DatabaseCorrupt | NotADatabase | Unknown) => Self::Damaged(detail(&error)),
+            _ => Self::Unavailable(detail(&error)),
         }
     }
 }
@@ -61,5 +75,28 @@ impl From<rusqlite::Error> for RecordError {
 impl From<std::io::Error> for RecordError {
     fn from(error: std::io::Error) -> Self {
         Self::Unavailable(error.to_string())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use rusqlite::{Connection, OpenFlags};
+
+    use super::RecordError;
+
+    #[test]
+    fn a_failed_open_is_explained_without_naming_the_file() {
+        let home = tempfile::tempdir().unwrap();
+        let path = home.path().join("missing/record.db");
+        let error =
+            Connection::open_with_flags(path, OpenFlags::SQLITE_OPEN_READ_ONLY).unwrap_err();
+        assert!(error.to_string().contains("record.db"), "{error}");
+
+        let error = RecordError::from(error);
+
+        let detail = format!("{error:?}");
+        assert!(matches!(error, RecordError::Unavailable(_)), "{detail}");
+        assert!(detail.contains("open"), "{detail}");
+        assert!(!detail.contains("record.db"), "{detail}");
     }
 }

@@ -1,6 +1,6 @@
 //! Workspace-sensitive lifecycle integration for configured agent frontends.
 
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 use anyhow::{Context, Result};
 
@@ -47,6 +47,44 @@ fn replace_managed_event(
         !items.is_empty()
     });
     list.push(serde_json::json!({"hooks": [{"type": "command", "command": command}]}));
+}
+
+fn replace_managed_events(settings: &mut serde_json::Value, style: crate::agent::HookCommandStyle) {
+    for event in crate::agent::ManagedEvent::ALL {
+        // Both styles name the script through a root variable, so no command
+        // embeds this machine's resolved path.
+        let command =
+            crate::agent::render_hook_command(style, crate::agent::HookLayout::Private, event);
+        replace_managed_event(settings, style, event, &command);
+    }
+}
+
+/// The first file [`install`] would create or replace in a root whose managed
+/// files have already been validated.
+pub(crate) fn pending_write(root: &Path, home: &Path) -> Result<Option<PathBuf>> {
+    for installation in lifecycle_installations() {
+        let path = installation.path(root, home);
+        let missing_lock = installation
+            .auxiliary_paths(root, home)
+            .into_iter()
+            .find(|lock| !lock.exists());
+        if missing_lock.is_some() {
+            return Ok(missing_lock);
+        }
+        let pending = match installation.payload() {
+            crate::agent::LifecyclePayload::StaticFile { contents, .. } => {
+                artifact_differs(&path, contents)
+            }
+            crate::agent::LifecyclePayload::HookSettings { style, .. } => {
+                json::replacement(&path, |settings| replace_managed_events(settings, style))?
+                    .is_some()
+            }
+        };
+        if pending {
+            return Ok(Some(path));
+        }
+    }
+    Ok(None)
 }
 
 #[cfg(test)]
@@ -154,7 +192,7 @@ mod artifact;
 
 #[cfg(test)]
 use artifact::needs_rewrite;
-pub(crate) use artifact::write_workspace_artifact;
+pub(crate) use artifact::{artifact_differs, write_workspace_artifact};
 use artifact::{resolve_confined_write_destination, write_static_file};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -276,21 +314,10 @@ fn install_for_home_with_policy(
                 )?;
             }
             crate::agent::LifecyclePayload::HookSettings { style, .. } => {
-                // Both styles name the script through a root variable, so no
-                // command embeds this machine's resolved path.
                 update_json_file_with_temporary_and_lock(
                     &path,
                     &hook_temporary_path(&path),
-                    |settings| {
-                        for event in crate::agent::ManagedEvent::ALL {
-                            let command = crate::agent::render_hook_command(
-                                style,
-                                crate::agent::HookLayout::Private,
-                                event,
-                            );
-                            replace_managed_event(settings, style, event, &command);
-                        }
-                    },
+                    |settings| replace_managed_events(settings, style),
                     || after_step(LifecycleInstallStep::Lock(installation)),
                 )?;
             }

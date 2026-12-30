@@ -16,13 +16,18 @@ pub(super) fn needs_rewrite(existing: Option<&[u8]>, contents: &str) -> bool {
     existing != Some(contents.as_bytes())
 }
 
+/// Whether installing `contents` at `path` would write.
+pub(crate) fn artifact_differs(path: &Path, contents: &str) -> bool {
+    needs_rewrite(std::fs::read(path).ok().as_deref(), contents)
+}
+
 pub(super) fn write_static_file(
     destination: &Path,
     write_destination: &Path,
     contents: &str,
     mode: u32,
 ) -> Result<()> {
-    if !needs_rewrite(std::fs::read(write_destination).ok().as_deref(), contents) {
+    if !artifact_differs(write_destination, contents) {
         return Ok(());
     }
     let parent = write_destination.parent().unwrap_or_else(|| Path::new("."));

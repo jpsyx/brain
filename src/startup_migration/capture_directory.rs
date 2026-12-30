@@ -10,13 +10,27 @@ use std::path::{Path, PathBuf};
 
 use anyhow::{Context as _, Result};
 
+use super::ready_roots::verify_safe_workspace_root;
 use crate::workspace::{CAPTURE_DIRECTORY, ensure_capture_directory};
 
 pub(super) fn up(home: &Path) -> Result<()> {
     for root in workspace_roots(home) {
+        // A ready root was verified before the first write of this start. One
+        // that still waits for its first contact was not, and can wait longer.
+        if missing(&root).is_some()
+            && verify_safe_workspace_root(&root, home, "create capture").is_err()
+        {
+            continue;
+        }
         ensure_capture_directory(&root)?;
     }
     Ok(())
+}
+
+/// The in-basket of `root`, if [`up`] would create it.
+pub(super) fn missing(root: &Path) -> Option<PathBuf> {
+    let capture = root.join(CAPTURE_DIRECTORY);
+    (!capture.is_dir()).then_some(capture)
 }
 
 /// Remove the in-basket a rollback leaves behind — but only when it is empty.
