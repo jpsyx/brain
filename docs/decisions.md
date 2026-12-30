@@ -2580,7 +2580,7 @@ make a status probe mutate the thing it is measuring.
 through a pure command classifier before logger initialization. Receiver status
 uses a read-only selected-workspace bootstrap that validates existing registry,
 manifest, and users bytes through non-recovering readers. It returns the same
-four status facts without migration, repair, lock creation, skill rendering,
+status facts, including `Owner` and `Activity`, without migration, repair, lock creation, skill rendering,
 stamp writes, process election, or live refresh. When a process record names a
 live PID, receiver status sends one generation-bound workspace-status request;
 that response supplies both process lease count and exact-workspace state.

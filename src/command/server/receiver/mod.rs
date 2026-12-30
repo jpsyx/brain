@@ -53,6 +53,14 @@ pub(crate) fn run_receiver_with_refresher(
     refresher: &dyn ReceiverIntentRefresher,
 ) -> Result<()> {
     use crate::cli::ReceiverServerAction;
+    if args.json
+        && !matches!(
+            args.action,
+            None | Some(ReceiverServerAction::Status { .. })
+        )
+    {
+        anyhow::bail!("--json works only with `brain receiver` and `brain receiver status`");
+    }
     let Some(action) = &args.action else {
         crate::logging::log("receiver command action=details");
         return details::run(context, explicit_workspace, args.json);

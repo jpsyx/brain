@@ -884,9 +884,10 @@ for both direct assignment and interactive entry.
 
 `receiver_enabled` is only persistent intent. Current acceptance is the
 conjunction of that selected-record value and an unexpired exact-workspace TUI
-lease. The four `brain receiver status -w <workspace>` rows keep those facts
-separate: `Receiver`, `TUI`, `Server`, and `Accepting`. Bare `brain receiver`
-repeats those four rows per registered workspace and adds the configured
+lease. The `brain receiver status -w <workspace>` rows keep those facts
+separate: `Receiver`, `TUI`, `Server`, and `Accepting`, then `Owner` and
+`Activity` name the TUI that serves the receiver. Bare `brain receiver`
+repeats those rows per registered workspace and adds the configured
 `resend_from_email` and `twilio_from_number` — the addresses that route a
 message to that workspace — above which it prints the machine's own
 `brain_receiver_public_url` and the one webhook URL per channel derived from it;

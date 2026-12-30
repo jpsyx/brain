@@ -220,6 +220,15 @@ fn a_machine_without_a_record_or_with_an_unusable_one_is_reported_and_left_alone
     assert_eq!(owner(true, true), Some((id, Activity::AnsweringEmail)));
     assert_eq!(computer.receiver_owner("other", true, true).unwrap(), None);
 
+    // A lock that cannot be checked is not a lock that is free.
+    let mut unsure = computer.clone();
+    unsure.lock_held = |_, _| None;
+    assert!(matches!(
+        unsure.receiver_owner("brain-id", true, true),
+        Err(crate::ownership::schema::RecordError::Unavailable(_))
+    ));
+    assert_eq!(unsure.receiver_owner("other", true, true).unwrap(), None);
+
     let path = record_path(home.path(), BOOT);
     std::fs::write(
         &path,

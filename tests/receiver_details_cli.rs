@@ -6,6 +6,9 @@
 #[path = "receiver_cli_support/mod.rs"]
 mod support;
 
+#[path = "support/live_tui.rs"]
+mod live_tui;
+
 use support::Machine;
 
 /// A machine with one public origin and two workspaces, each answering on its
@@ -199,4 +202,65 @@ fn json_covers_the_same_workspaces_without_an_address() {
             "activity": null
         })
     );
+}
+
+#[test]
+fn a_recorded_live_tui_is_the_owner_until_the_record_cannot_be_read() {
+    let machine = Machine::new();
+    machine.ok(&["receiver", "start", "-w", "family"]);
+    let tui = live_tui::own_tui(machine.home(), machine.workspace_id("family"), "family");
+    let id = tui.id.to_string();
+    let status = ["receiver", "status", "-w", "family"];
+    let json = || -> serde_json::Value {
+        let text = machine.ok(&["receiver", "status", "-w", "family", "--json"]);
+        serde_json::from_str::<serde_json::Value>(&text).expect("JSON")["workspaces"][0].clone()
+    };
+
+    let text = machine.ok(&status);
+    assert!(
+        text.contains(&format!("Owner     TUI {}\n", &id[..8])),
+        "{text}"
+    );
+    assert!(
+        text.contains("Activity  waiting for the server\n"),
+        "{text}"
+    );
+    let owned = json();
+    assert_eq!(owned["state"], "ready");
+    assert_eq!(owned["owner"], id.as_str());
+    assert_eq!(owned["activity"], "waiting-for-server");
+
+    let boot = brain::ownership::process::boot_id().expect("boot ID");
+    std::fs::write(
+        brain::ownership::schema::record_path(machine.home(), &boot),
+        b"not a database, and long enough to be read as one....",
+    )
+    .expect("damage the record");
+
+    let text = machine.ok(&status);
+    assert!(text.contains("Owner     unknown\n"), "{text}");
+    assert!(text.contains("Activity  unknown\n"), "{text}");
+    let unknown = json();
+    assert_eq!(unknown["state"], "live-state-unavailable");
+    assert!(unknown["owner"].is_null() && unknown["activity"].is_null());
+}
+
+#[test]
+fn json_is_refused_by_every_action_but_status() {
+    let machine = Machine::new();
+
+    for arguments in [
+        ["receiver", "--json", "start"],
+        ["receiver", "--json", "url"],
+        ["receiver", "--json", "email"],
+    ] {
+        let output = machine.run(&arguments);
+
+        assert!(!output.status.success(), "{arguments:?}: {output:?}");
+        assert!(output.stdout.is_empty(), "{arguments:?}: {output:?}");
+        let stderr = String::from_utf8(output.stderr).expect("UTF-8 stderr");
+        assert!(stderr.contains("--json"), "{arguments:?}: {stderr}");
+    }
+    let listing = machine.ok(&["receiver", "-w", "brain"]);
+    assert!(listing.contains("disabled"), "{listing}");
 }

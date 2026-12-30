@@ -18,7 +18,7 @@ struct Document {
 #[serde(rename_all = "kebab-case")]
 enum State {
     Ready,
-    /// The server did not answer, so what is live is unknown.
+    /// The server did not answer, or the ownership record could not be read.
     LiveStateUnavailable,
     NeedsSetup,
 }

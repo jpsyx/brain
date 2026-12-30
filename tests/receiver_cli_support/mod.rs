@@ -51,6 +51,11 @@ impl Machine {
         machine
     }
 
+    #[allow(dead_code)]
+    pub fn home(&self) -> &std::path::Path {
+        self.home.path()
+    }
+
     pub fn run(&self, args: &[&str]) -> Output {
         Command::new(env!("CARGO_BIN_EXE_brain"))
             .args(args)

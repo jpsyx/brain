@@ -172,10 +172,25 @@ impl Home {
         registered: bool,
     ) -> Result<Option<ReceiverOwner>, RecordError> {
         let contents = self.contents()?;
-        let live = contents.tuis.iter().find(|tui| {
-            tui.workspace_id == workspace_id
-                && (self.lock_held)(&self.path, &tui.live_lock) == Some(true)
-        });
+        let (mut live, mut unchecked) = (None, false);
+        for tui in &contents.tuis {
+            if tui.workspace_id != workspace_id {
+                continue;
+            }
+            match (self.lock_held)(&self.path, &tui.live_lock) {
+                Some(true) => {
+                    live = Some(tui);
+                    break;
+                }
+                Some(false) => {}
+                None => unchecked = true,
+            }
+        }
+        if live.is_none() && unchecked {
+            return Err(RecordError::Unavailable(
+                "a TUI's live lock could not be checked".to_owned(),
+            ));
+        }
         Ok(live.map(|tui| ReceiverOwner {
             tui_id: tui.tui_id,
             activity: Activity::of(answering(tui, &contents), enabled, Some(registered)),

@@ -2181,14 +2181,15 @@ reports `Accepting yes`; a live but disabled lease reports `TUI live` and
 
 Two more rows name who serves the receiver. `Owner` is `TUI <8 characters>`,
 `none` when the workspace has no live TUI, or `unknown` when the ownership
-record is lost, damaged or busy (`brain server status` names which). `Activity`
+record is lost, damaged or busy (`brain server status` names which) or a TUI's
+live lock cannot be checked. `Activity`
 is `idle`, `answering an email`, `answering an SMS`, `waiting for the server`
 (the server has no registration for that TUI) or `off`; without an owner it
 repeats `none` or `unknown`. The palette's **Show receiver server status**
 shows the same as `owner TUI <8 characters>, <activity>`, `owner none` or
 `owner unknown`. `brain receiver --json` and `brain receiver status --json`
 print these facts as one object (see the data model), for every workspace and
-for the selected one.
+for the selected one. Every other receiver command refuses `--json`.
 
 Bare `brain receiver` answers the machine-wide version of that question. It
 opens with the machine's own block — the public base URL and the one webhook URL
@@ -2240,7 +2241,7 @@ coordinated read-only connection: an existing state database may gain a shared-m
 coordination file or an empty WAL file. These files do not change durable queue,
 task, receipt, or configuration data.
 
-Receiver status preserves its four lifecycle rows, then adds receiver, SMS,
+Receiver status preserves its lifecycle, `Owner` and `Activity` rows, then adds receiver, SMS,
 and email health for the selected workspace. Persisted receiver intent is the
 feature switch. When it is off, both channels are off even if stale provider
 fields remain. When intent is on, a channel becomes active from any provider
