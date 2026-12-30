@@ -1855,6 +1855,12 @@ database path. Bare `brain receiver`, `brain receiver status`, and the TUI
 receiver-status action consume the same summary and formatting decisions;
 missing peer state remains explicitly unavailable.
 
+A script tells an idle receiver from a busy one with `brain receiver status
+--json`: `activity` is `idle` when the owning TUI waits for a message, and
+`answering-email` or `answering-sms` while it works on one. `owner` and
+`activity` come from the ownership record and its live locks, read only; the
+other live fields come from the same single request to the server.
+
 Committed receiver transitions publish typed lifecycle lines to the ordinary
 diagnostic logger and the machine-wide server log viewed by `brain server logs`.
 The append happens after the corresponding durable commit at ingress, claim,

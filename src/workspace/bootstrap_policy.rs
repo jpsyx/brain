@@ -214,7 +214,7 @@ pub fn invocation_for(cli: &crate::cli::Cli) -> Invocation {
             // needs setup can answer the very questions that describe it.
             None
             | Some(
-                crate::cli::ReceiverServerAction::Status
+                crate::cli::ReceiverServerAction::Status { .. }
                 | crate::cli::ReceiverServerAction::Url(_)
                 | crate::cli::ReceiverServerAction::Email
                 | crate::cli::ReceiverServerAction::Phone,

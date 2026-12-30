@@ -1,7 +1,11 @@
+use super::super::enablement::OwnerRow;
+use super::super::json::render;
 use super::{
     ReceiverDetails, ReceiverStatus, ReceiverWorkState, WorkspaceReport, listing, machine_block,
     receiver_status_flash, report_block, work_rows,
 };
+use crate::ownership::model::TuiId;
+use crate::ownership::report::{Activity, ReceiverOwner};
 use crate::state::{
     MAX_RECEIVER_RECOVERY_ATTEMPTS, ReceiverDeliveryCounts, ReceiverWorkPhase, ReceiverWorkSummary,
 };
@@ -12,12 +16,14 @@ const PUBLIC_URL: &str = "https://brain.example.test";
 fn configured() -> ReceiverDetails {
     ReceiverDetails {
         workspace: "family".to_owned(),
+        workspace_id: "e806258e-491a-436d-9db4-a5ca9903e0d4".to_owned(),
         enabled: true,
         live: Some(ReceiverStatus {
             enabled: true,
             tui_live: true,
             server_running: true,
             accepting: true,
+            owner: OwnerRow::Nobody,
         }),
         work: ReceiverWorkState::Unavailable,
         email: Some("brain@example.test".to_owned()),
@@ -124,6 +130,7 @@ fn palette_status_uses_the_same_durable_summary_decisions_without_private_conten
             tui_live: true,
             server_running: true,
             accepting: true,
+            owner: OwnerRow::Nobody,
         },
         &ReceiverWorkState::Available(work_summary()),
         Theme::dark(false),
@@ -131,7 +138,7 @@ fn palette_status_uses_the_same_durable_summary_decisions_without_private_conten
 
     assert_eq!(
         rendered,
-        "receiver enabled; TUI live; server running; accepting yes; agent queue 3; oldest processing; recovery 1/1; cleanup gated 1; answer-ready 4; delivering 5; retrying 6; ambiguous 7; failed 8; done 9; retry-exhausted 10; permanent-rejection 11; ambiguous-acknowledgement 12; idempotency-window-expired 13; no-safe-fallback 14"
+        "receiver enabled; TUI live; server running; accepting yes; owner none; agent queue 3; oldest processing; recovery 1/1; cleanup gated 1; answer-ready 4; delivering 5; retrying 6; ambiguous 7; failed 8; done 9; retry-exhausted 10; permanent-rejection 11; ambiguous-acknowledgement 12; idempotency-window-expired 13; no-safe-fallback 14"
     );
     for private in ["private-prompt", "private-answer", "private-actor"] {
         assert!(!rendered.contains(private));
@@ -169,6 +176,7 @@ fn an_unconfigured_channel_reads_as_not_set_rather_than_a_blank_column() {
             tui_live: false,
             server_running: false,
             accepting: false,
+            owner: OwnerRow::Nobody,
         }),
         email: None,
         phone: None,
@@ -261,4 +269,112 @@ fn the_listing_leads_with_the_machine_urls_then_one_block_per_workspace() {
     assert!(rendered.contains("personal"), "{rendered}");
     assert!(rendered.contains("\n\n"), "{rendered}");
     assert!(rendered.ends_with('\n'), "{rendered}");
+}
+
+fn owned_by(activity: Activity) -> ReceiverStatus {
+    ReceiverStatus {
+        enabled: true,
+        tui_live: true,
+        server_running: true,
+        accepting: true,
+        owner: OwnerRow::Tui(ReceiverOwner {
+            tui_id: TuiId::parse("7f3a5c21-0000-4000-8000-000000000000").unwrap(),
+            activity,
+        }),
+    }
+}
+
+#[test]
+fn both_commands_name_the_owner_and_what_it_does() {
+    for (activity, text) in [
+        (Activity::Idle, "idle"),
+        (Activity::AnsweringEmail, "answering an email"),
+        (Activity::AnsweringSms, "answering an SMS"),
+        (Activity::WaitingForServer, "waiting for the server"),
+        (Activity::Off, "off"),
+    ] {
+        let status = owned_by(activity);
+        let rows = super::status_rows(status, Theme::dark(false));
+        assert!(rows.contains("Owner     TUI 7f3a5c21\n"), "{rows}");
+        assert!(rows.ends_with(&format!("Activity  {text}")), "{rows}");
+        let block = block_of(ReceiverDetails {
+            live: Some(status),
+            ..configured()
+        });
+        assert!(block.contains(&format!("Activity   {text}")), "{block}");
+        let flash =
+            receiver_status_flash(status, &ReceiverWorkState::Unavailable, Theme::dark(false));
+        assert!(
+            flash.contains(&format!("accepting yes; owner TUI 7f3a5c21, {text};")),
+            "{flash}"
+        );
+    }
+}
+
+#[test]
+fn a_workspace_without_a_tui_has_no_owner_and_an_unreadable_record_is_not_a_no() {
+    let rows = |owner| {
+        let status = ReceiverStatus {
+            owner,
+            ..owned_by(Activity::Idle)
+        };
+        super::status_rows(status, Theme::dark(false))
+    };
+    let nobody = rows(OwnerRow::Nobody);
+    assert!(
+        nobody.ends_with("Owner     none\nActivity  none"),
+        "{nobody}"
+    );
+    let unknown = rows(OwnerRow::Unknown);
+    assert!(
+        unknown.ends_with("Owner     unknown\nActivity  unknown"),
+        "{unknown}"
+    );
+}
+
+#[test]
+fn json_names_the_owner_and_calls_an_unreadable_record_unavailable() {
+    let read = |owner| -> serde_json::Value {
+        let report = WorkspaceReport::Details(Box::new(ReceiverDetails {
+            live: Some(ReceiverStatus {
+                owner,
+                ..owned_by(Activity::Idle)
+            }),
+            ..configured()
+        }));
+        let text = render(&[report]).expect("render");
+        assert!(!text.contains("@example.test"), "{text}");
+        serde_json::from_str::<serde_json::Value>(&text).expect("JSON")["workspaces"][0].clone()
+    };
+
+    let owned = read(owned_by(Activity::AnsweringSms).owner);
+    assert_eq!(owned["state"], "ready");
+    assert_eq!(owned["owner"], "7f3a5c21-0000-4000-8000-000000000000");
+    assert_eq!(owned["activity"], "answering-sms");
+
+    let unknown = read(OwnerRow::Unknown);
+    assert_eq!(unknown["state"], "live-state-unavailable");
+    assert!(unknown["owner"].is_null() && unknown["activity"].is_null());
+}
+
+#[test]
+fn json_says_what_it_cannot_know() {
+    let text = render(&[
+        WorkspaceReport::Details(Box::new(ReceiverDetails {
+            live: None,
+            ..configured()
+        })),
+        WorkspaceReport::Unavailable {
+            workspace: "personal".to_owned(),
+            reason: "workspace needs setup".to_owned(),
+        },
+    ])
+    .expect("render");
+    let all: serde_json::Value = serde_json::from_str(&text).expect("JSON");
+
+    assert_eq!(all["workspaces"][0]["state"], "live-state-unavailable");
+    assert_eq!(all["workspaces"][0]["enabled"], true);
+    assert!(all["workspaces"][0]["tui_live"].is_null());
+    assert_eq!(all["workspaces"][1]["state"], "needs-setup");
+    assert!(all["workspaces"][1]["enabled"].is_null());
 }

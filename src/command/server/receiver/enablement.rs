@@ -2,6 +2,8 @@
 
 use anyhow::{Context, Result};
 
+use crate::ownership::report::ReceiverOwner;
+
 #[cfg(test)]
 mod tests;
 
@@ -169,6 +171,45 @@ pub(crate) struct ReceiverStatus {
     pub(crate) tui_live: bool,
     pub(crate) server_running: bool,
     pub(crate) accepting: bool,
+    pub(crate) owner: OwnerRow,
+}
+
+/// Who serves a workspace's receiver, from the ownership record.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum OwnerRow {
+    Nobody,
+    /// The record could not be read, which is not the same as nobody.
+    Unknown,
+    Tui(ReceiverOwner),
+}
+
+impl OwnerRow {
+    /// Reads files only: no process is looked at and nothing is written.
+    fn read(workspace_id: crate::workspace::WorkspaceId, enabled: bool, registered: bool) -> Self {
+        let owner = crate::command::server::release::computer().and_then(|computer| {
+            Ok(computer.receiver_owner(&workspace_id.to_string(), enabled, registered)?)
+        });
+        match owner {
+            Ok(Some(owner)) => Self::Tui(owner),
+            Ok(None) => Self::Nobody,
+            Err(error) => {
+                crate::logging::log(format!("receiver owner is unknown: {error:#}"));
+                Self::Unknown
+            }
+        }
+    }
+
+    /// The Owner and Activity values.
+    pub(super) fn values(self) -> (String, &'static str) {
+        match self {
+            Self::Nobody => ("none".to_owned(), "none"),
+            Self::Unknown => ("unknown".to_owned(), "unknown"),
+            Self::Tui(owner) => (
+                format!("TUI {}", owner.tui_id.short()),
+                owner.activity.label(),
+            ),
+        }
+    }
 }
 
 pub(crate) const fn receiver_status(
@@ -182,6 +223,7 @@ pub(crate) const fn receiver_status(
         tui_live,
         server_running,
         accepting: enabled && matches!(live_receiver_enabled, Some(true)),
+        owner: OwnerRow::Nobody,
     }
 }
 
@@ -191,13 +233,20 @@ pub(crate) fn read_receiver_status(
     let enabled = receiver_enabled(context)?;
     let client = crate::server::lifecycle::ServerClient::default();
     let live_status = client.workspace_status(context.workspace.id())?;
-    let server_running = live_status.is_some();
-    let live_receiver_enabled = live_status.and_then(|status| status.receiver_enabled);
-    Ok(receiver_status(
-        enabled,
-        server_running,
-        live_receiver_enabled,
-    ))
+    Ok(status_of(context.workspace.id(), enabled, live_status))
+}
+
+/// Everything one status question needs, from one answer of the server.
+pub(super) fn status_of(
+    workspace_id: crate::workspace::WorkspaceId,
+    enabled: bool,
+    live: Option<crate::server::control::WorkspaceStatusSnapshot>,
+) -> ReceiverStatus {
+    let live_enabled = live.and_then(|status| status.receiver_enabled);
+    ReceiverStatus {
+        owner: OwnerRow::read(workspace_id, enabled, live_enabled.is_some()),
+        ..receiver_status(enabled, live.is_some(), live_enabled)
+    }
 }
 
 fn print_receiver_status_snapshot(status: ReceiverStatus) {

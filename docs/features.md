@@ -567,8 +567,8 @@ before opening the brain panel.
 | `brain --with-receiver` | Persistently enable receiver ingress for the selected workspace before its TUI lease registers, then open the TUI. |
 | `brain config set enable_daily_triage_check=false` | Open the TUI without ever showing the daily-triage startup nudge. Portable config, so every machine on the workspace agrees; the palette still toggles it per session. |
 | `brain config set show_hidden_files=true` | Open the brain-directory tree with dotted names showing (dimmed). Portable config; the tree's `.` key and the palette's Show / Hide hidden files row flip it and write it back. |
-| `brain receiver {setup\|set\|start\|stop\|status\|url\|email\|phone\|logs}` | Configure receiver providers, persistently enable or disable the selected workspace, inspect intent and live availability, print the provider webhook URLs or configured addresses, or read shared-process logs. No receiver command starts or restarts a process. |
-| `brain receiver` | Report this machine's one webhook URL per channel (with the public base URL it is built from), then every registered workspace's receiver details: intent, live TUI/server/accepting state, and the configured email and phone — the addresses that route a message to that workspace. `-w` narrows the workspace blocks to one; the URL block is machine-wide either way. Informational and read-only: an unconfigured value reads `not set` and an unreadable workspace names its repair command rather than failing the whole listing. Provider secrets are never printed. |
+| `brain receiver {setup\|set\|start\|stop\|status\|url\|email\|phone\|logs}` | Configure receiver providers, persistently enable or disable the selected workspace, inspect intent, live availability and the TUI that serves it, print the provider webhook URLs or configured addresses, or read shared-process logs. No receiver command starts or restarts a process. |
+| `brain receiver` | Report this machine's one webhook URL per channel (with the public base URL it is built from), then every registered workspace's receiver details: intent, live TUI/server/accepting state, the owning TUI and what it is doing, and the configured email and phone — the addresses that route a message to that workspace. `-w` narrows the workspace blocks to one; the URL block is machine-wide either way. Informational and read-only: an unconfigured value reads `not set` and an unreadable workspace names its repair command rather than failing the whole listing. Provider secrets are never printed. `--json` prints the same workspaces as one object without addresses or URLs. |
 | `brain receiver {email\|phone}` | Print the bare address the selected workspace's receiver answers on (`resend_from_email` / `twilio_from_number`), on stdout with no styling, so a script or an agent can read it without parsing a status block. This address is also the **routing key**: it is what selects this workspace out of every workspace sharing the machine's one URL. `-w` picks another workspace. An unset address names the variable and both ways to set it, and exits non-zero. |
 | `brain receiver url [--sms\|--email]` | Print the exact webhook URLs to paste into the Twilio/Resend portals. There is **one URL per channel for the whole machine** (`<public-url>/sms`, `<public-url>/email`); nothing in a URL names a workspace, so `-w` cannot change the answer and every workspace's portal gets the same pair. The output says so, alongside the paste-exactly rule. Informational: it reads this machine's machine-global `brain_receiver_public_url`, so it works before receiver ingress is ever enabled or running. Both channels by default. |
 
@@ -2179,13 +2179,24 @@ Status requires both persisted intent and an enabled exact live lease before it
 reports `Accepting yes`; a live but disabled lease reports `TUI live` and
 `Accepting no`.
 
+Two more rows name who serves the receiver. `Owner` is `TUI <8 characters>`,
+`none` when the workspace has no live TUI, or `unknown` when the ownership
+record is lost, damaged or busy (`brain server status` names which). `Activity`
+is `idle`, `answering an email`, `answering an SMS`, `waiting for the server`
+(the server has no registration for that TUI) or `off`; without an owner it
+repeats `none` or `unknown`. The palette's **Show receiver server status**
+shows the same as `owner TUI <8 characters>, <activity>`, `owner none` or
+`owner unknown`. `brain receiver --json` and `brain receiver status --json`
+print these facts as one object (see the data model), for every workspace and
+for the selected one.
+
 Bare `brain receiver` answers the machine-wide version of that question. It
 opens with the machine's own block — the public base URL and the one webhook URL
 per channel built from it, plus the rule that explains why one URL can serve
 every workspace — because no URL names a workspace any more. Then, with no `-w`,
 one block per registered workspace in registry order; `-w` narrows those blocks
 to the one workspace that was asked about while the URL block stays machine-wide.
-Each workspace block reports the same four intent-and-liveness rows as
+Each workspace block reports the same intent, liveness and owner rows as
 `receiver status`, then the configured email and phone, which are exactly what
 route an inbound message to it. An unconfigured value reads `not set`; with no
 public base URL the machine block prints no webhook row and names the

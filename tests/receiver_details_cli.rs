@@ -159,3 +159,44 @@ fn the_listing_reports_addresses_but_never_a_provider_secret() {
     }
     assert!(listing.contains("brain@example.test"), "{listing}");
 }
+
+#[test]
+fn json_covers_the_same_workspaces_without_an_address() {
+    let machine = configured();
+    let read = |arguments: &[&str]| -> serde_json::Value {
+        let text = machine.ok(arguments);
+        for private in ["@example.test", "+12125550", "https://"] {
+            assert!(!text.contains(private), "{text}");
+        }
+        serde_json::from_str(&text).expect("JSON")
+    };
+    let all = read(&["receiver", "--json"]);
+    assert_eq!(all["schema_version"], 1);
+    let names: Vec<_> = all["workspaces"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|workspace| workspace["workspace"].as_str().unwrap())
+        .collect();
+    assert_eq!(names, ["brain", "family"]);
+
+    let one = read(&["receiver", "status", "-w", "family", "--json"]);
+    let workspaces = one["workspaces"].as_array().unwrap();
+    assert_eq!(workspaces.len(), 1);
+    let mut family = workspaces[0].clone();
+    assert!(family["workspace_id"].take().is_string());
+    assert_eq!(
+        family,
+        serde_json::json!({
+            "workspace": "family",
+            "workspace_id": null,
+            "state": "ready",
+            "enabled": false,
+            "tui_live": false,
+            "server_running": false,
+            "accepting": false,
+            "owner": null,
+            "activity": null
+        })
+    );
+}

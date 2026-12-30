@@ -6,6 +6,7 @@ mod details;
 mod enablement;
 mod hooks;
 mod identity;
+mod json;
 mod setup;
 mod url;
 
@@ -54,14 +55,14 @@ pub(crate) fn run_receiver_with_refresher(
     use crate::cli::ReceiverServerAction;
     let Some(action) = &args.action else {
         crate::logging::log("receiver command action=details");
-        return details::run(context, explicit_workspace);
+        return details::run(context, explicit_workspace, args.json);
     };
     let label = match action {
         ReceiverServerAction::Setup(_) => "setup",
         ReceiverServerAction::Set { .. } => "set",
         ReceiverServerAction::Start => "start",
         ReceiverServerAction::Stop => "stop",
-        ReceiverServerAction::Status => "status",
+        ReceiverServerAction::Status { .. } => "status",
         ReceiverServerAction::Url(_) => "url",
         ReceiverServerAction::Email => "email",
         ReceiverServerAction::Phone => "phone",
@@ -97,7 +98,11 @@ pub(crate) fn run_receiver_with_refresher(
             print_receiver_change(&outcome);
             Ok(())
         }
-        ReceiverServerAction::Status => print_receiver_status(context),
+        // The JSON form is the listing's document for the selected workspace.
+        ReceiverServerAction::Status { json } if args.json || *json => {
+            details::run(context, true, true)
+        }
+        ReceiverServerAction::Status { .. } => print_receiver_status(context),
         ReceiverServerAction::Url(args) => url::run(args, context),
         ReceiverServerAction::Email => {
             identity::run(context, crate::server::receiver::Channel::Email)

@@ -3,7 +3,7 @@ use std::path::PathBuf;
 use std::sync::Arc;
 
 use super::{
-    ReceiverIntentRefresher, ReceiverStatus, apply_receiver_action_with,
+    OwnerRow, ReceiverIntentRefresher, ReceiverStatus, apply_receiver_action_with,
     apply_startup_receiver_flag_with, receiver_status,
 };
 use crate::workspace::{
@@ -38,6 +38,7 @@ fn status_requires_persistent_intent_and_an_enabled_exact_lease_to_accept() {
             tui_live: true,
             server_running: true,
             accepting: false,
+            owner: OwnerRow::Nobody,
         }
     );
     assert_eq!(
@@ -47,6 +48,7 @@ fn status_requires_persistent_intent_and_an_enabled_exact_lease_to_accept() {
             tui_live: true,
             server_running: true,
             accepting: true,
+            owner: OwnerRow::Nobody,
         }
     );
     assert_eq!(
@@ -56,6 +58,7 @@ fn status_requires_persistent_intent_and_an_enabled_exact_lease_to_accept() {
             tui_live: false,
             server_running: false,
             accepting: false,
+            owner: OwnerRow::Nobody,
         }
     );
 }

@@ -3440,6 +3440,23 @@ never stored.
 one workspace's receiver, and what it is doing, from the record and the live
 locks alone.
 
+## Receiver status JSON (`command/server/receiver/json.rs`)
+
+`brain receiver --json` and `brain receiver status --json` print one object,
+`schema_version` 1, with a `workspaces` array: every registered workspace (or
+the `-w` one) for the first, the selected workspace for the second. It holds no
+address, URL or credential, and is never stored.
+
+| Field | Values |
+| --- | --- |
+| `workspace` | the workspace name |
+| `workspace_id` | the workspace UUID, or `null` when it needs setup |
+| `state` | `ready`, `live-state-unavailable` (the server could not be asked, or the ownership record could not be read), `needs-setup` |
+| `enabled` | persisted intent, or `null` when it needs setup |
+| `tui_live`, `server_running`, `accepting` | `true`, `false`, or `null` when the server could not be asked or the workspace needs setup |
+| `owner` | the full ID of the live TUI that serves the receiver, or `null` when there is none or it is unknown |
+| `activity` | `off`, `idle`, `answering-email`, `answering-sms`, `waiting-for-server`, or `null` without an owner |
+
 ## Live ownership types (`ownership/model.rs`)
 
 Plain data structures shared by the ownership record, pure ownership decisions,

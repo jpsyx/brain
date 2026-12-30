@@ -38,6 +38,7 @@ const PUBLIC_URL_LABEL: &str = "Public URL";
 /// Everything the listing reports about one workspace's receiver.
 pub(crate) struct ReceiverDetails {
     pub(crate) workspace: String,
+    pub(crate) workspace_id: String,
     pub(crate) enabled: bool,
     /// `None` when the live shared process could not be asked.
     pub(crate) live: Option<ReceiverStatus>,
@@ -65,6 +66,7 @@ fn row(label: &str, value: &str, width: usize, theme: Theme) -> String {
 
 /// The intent-and-liveness rows shared by the listing and `receiver status`. Pure.
 fn liveness_rows(status: ReceiverStatus, width: usize, theme: Theme) -> String {
+    let (owner, activity) = status.owner.values();
     [
         (
             "Receiver",
@@ -84,6 +86,8 @@ fn liveness_rows(status: ReceiverStatus, width: usize, theme: Theme) -> String {
             },
         ),
         ("Accepting", if status.accepting { "yes" } else { "no" }),
+        ("Owner", owner.as_str()),
+        ("Activity", activity),
     ]
     .into_iter()
     .map(|(label, value)| row(label, &theme.value(value), width, theme))
@@ -97,7 +101,7 @@ fn address_row(label: &str, value: Option<&str>, theme: Theme) -> String {
     row(label, &rendered, DETAIL_LABEL_WIDTH, theme)
 }
 
-/// The four intent-and-liveness rows `brain receiver status` prints. Pure.
+/// The intent, liveness and owner rows `brain receiver status` prints. Pure.
 #[must_use]
 pub(super) fn status_rows(status: ReceiverStatus, theme: Theme) -> String {
     liveness_rows(status, STATUS_LABEL_WIDTH, theme)
@@ -247,7 +251,7 @@ pub(crate) fn listing(
 }
 
 /// Bare `brain receiver`, for every registered workspace or just the selected one.
-pub(super) fn run(context: &CommandContext, explicit_workspace: bool) -> Result<()> {
+pub(super) fn run(context: &CommandContext, explicit_workspace: bool, json: bool) -> Result<()> {
     let registry = crate::workspace::RegistryStore::load_readable(context.registry_store.path())?;
     let selected = context.workspace.id();
     let reports = registry
@@ -265,6 +269,10 @@ pub(super) fn run(context: &CommandContext, explicit_workspace: bool) -> Result<
             )
         })
         .collect::<Vec<_>>();
+    if json {
+        println!("{}", super::json::render(&reports)?);
+        return Ok(());
+    }
     print!(
         "{}",
         listing(
@@ -290,6 +298,7 @@ fn workspace_report(
     };
     WorkspaceReport::Details(Box::new(ReceiverDetails {
         workspace,
+        workspace_id: record.workspace_id.to_string(),
         enabled: record.receiver_enabled,
         live: live_status(record.receiver_enabled, record.workspace_id),
         work: read_work_state(context),
@@ -313,11 +322,7 @@ fn live_status(enabled: bool, workspace_id: WorkspaceId) -> Option<ReceiverStatu
     let live = crate::server::lifecycle::ServerClient::default()
         .workspace_status(workspace_id)
         .ok()?;
-    Some(super::enablement::receiver_status(
-        enabled,
-        live.is_some(),
-        live.and_then(|status| status.receiver_enabled),
-    ))
+    Some(super::enablement::status_of(workspace_id, enabled, live))
 }
 
 #[cfg(test)]

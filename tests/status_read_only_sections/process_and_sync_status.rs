@@ -19,7 +19,7 @@ fn server_status_is_a_literal_read_only_process_probe() {
 }
 
 #[test]
-fn receiver_status_reads_four_fields_without_mutating_workspace_or_machine_state() {
+fn receiver_status_reads_its_fields_without_mutating_workspace_or_machine_state() {
     let home = tempfile::tempdir().expect("temporary home");
     seed_ready_workspace(home.path());
     let before = snapshot(home.path());
@@ -40,6 +40,8 @@ fn receiver_status_reads_four_fields_without_mutating_workspace_or_machine_state
         "TUI       not live",
         "Server    not running",
         "Accepting no",
+        "Owner     none",
+        "Activity  none",
         "Workspace brain",
         "receiver: incomplete",
         "SMS: off",

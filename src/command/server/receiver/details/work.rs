@@ -1,3 +1,4 @@
+use crate::command::server::receiver::enablement::OwnerRow;
 use crate::theme::Theme;
 
 use super::{ReceiverStatus, WORK_LABEL_WIDTH, row};
@@ -121,6 +122,13 @@ pub(crate) fn receiver_status_flash(
         },
         if status.accepting { "yes" } else { "no" },
     );
+    let (owner, activity) = status.owner.values();
+    text.push_str("; owner ");
+    text.push_str(&owner);
+    if matches!(status.owner, OwnerRow::Tui(_)) {
+        text.push_str(", ");
+        text.push_str(activity);
+    }
     match work {
         ReceiverWorkState::Available(summary) => {
             use std::fmt::Write as _;

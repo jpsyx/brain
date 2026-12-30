@@ -13,6 +13,9 @@ pub struct ReceiverArgs {
     /// Omit for every registered workspace's receiver details (`-w` narrows to one).
     #[command(subcommand)]
     pub action: Option<ReceiverServerAction>,
+    /// Print one JSON object.
+    #[arg(long)]
+    pub json: bool,
 }
 
 #[derive(Subcommand, Debug)]
@@ -27,7 +30,11 @@ pub enum ReceiverServerAction {
     /// Persistently enable receiver ingress for the selected workspace.
     Start,
     /// Show persistent receiver intent and current availability.
-    Status,
+    Status {
+        /// Print one JSON object.
+        #[arg(long)]
+        json: bool,
+    },
     /// Print the email address the selected workspace's receiver answers on.
     ///
     /// The bare value on stdout, so a script or an agent can read it without
@@ -260,6 +267,18 @@ mod tests {
         ] {
             let cli = Cli::try_parse_from(&arguments).expect("parse");
 
+            assert!(crate::workspace::is_read_only_status(&cli), "{arguments:?}");
+        }
+    }
+
+    #[test]
+    fn receiver_json_is_a_read_only_status_invocation() {
+        for arguments in [
+            vec!["brain", "receiver", "--json"],
+            vec!["brain", "receiver", "status", "--json"],
+        ] {
+            let cli = Cli::try_parse_from(&arguments)
+                .unwrap_or_else(|error| panic!("{arguments:?}: {error}"));
             assert!(crate::workspace::is_read_only_status(&cli), "{arguments:?}");
         }
     }
