@@ -2565,8 +2565,19 @@ something to stop.
 
 The helper waits for that agent's readiness line before reporting a successful
 start. This ensures a stubborn agent installed its signal handler before the
-test kills its TUI. Process state is polled with a deadline; a short pause
-between observations only limits probe load, and never establishes readiness.
+test kills its TUI. Helper replies and agent readiness use the same pipe reader:
+it polls available bytes against an absolute deadline, including while a line
+is incomplete or the harness prints unrelated lines. It needs no reader thread.
+Readiness and the following process-state observation share one 20-second
+deadline. A short pause between state observations only limits probe load, and
+never establishes readiness. Timeout and closed-pipe failures name the wait;
+ordinary fixture teardown then stops the owned helper and clears its temporary
+home through the guards.
+
+Five deadline regressions cover silent helper replies, silent agents, incomplete
+lines at both sites, and continuous harness noise. They use 100 ms deadlines
+and a two-second watchdog that stops and reaps only its own shell child before
+joining the reader and asserting, so a broken reader cannot strand the test.
 
 A test ends only the helpers it holds. Agents end through their guard: with their
 TUI, or when the test clears its own temporary home. A guard outlives every
@@ -2587,11 +2598,12 @@ means that nothing was left behind.
 | Order of a quit | `a_tui_that_ends_normally_leaves_nothing`, `a_quit_stops_its_agents_before_it_gives_up_the_lease_and_needs_no_server`, and the quit cases of `tests/server_lifecycle/recovery.rs` |
 | Compatibility | `tests/live_updates/upgrade.rs`, `tests/startup_migration/live_ownership.rs`, and `control_protocol_v4_wire_fence_rejects_older_registers_and_allows_snapshot` |
 | Read-only commands | `looking_and_refusing_leave_the_record_byte_for_byte` |
+| Bounded synchronization | `helper::deadlines`: silent children, partial lines, and continuous noise cannot extend a wait |
 
 Run `cargo test --profile fast-test --test ownership_processes`, then repeat it
 20 times with `TMPDIR` pointing to a fresh, private directory. Retain each run's
 exit code and check that no process command still names that directory. The
-suite has eight tests and one ignored entry point used only by its helpers.
+suite has thirteen tests and one ignored entry point used only by its helpers.
 
 Negative controls change one production guard at a time, require the named test
 to fail, and restore the production file before proceeding:

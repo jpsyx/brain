@@ -1,15 +1,23 @@
 //! A TUI process that does one step at a time, and the test's end of it.
 
-use std::io::{BufRead as _, BufReader, Write as _};
+#[path = "deadlines.rs"]
+mod deadlines;
+#[path = "pipe.rs"]
+mod pipe;
+
+use std::io::{self, BufRead as _, Write as _};
 use std::os::unix::process::CommandExt as _;
 use std::path::{Path, PathBuf};
-use std::process::{Child, ChildStdin, ChildStdout, Command, Stdio};
+use std::process::{Child, ChildStdin, Command, Stdio};
+use std::time::Instant;
 
+use super::WAIT;
 use brain::ownership::handle::{ClaimRefusal, Ownership};
 use brain::ownership::model::{AgentProcess, TuiId, TuiRow};
 use brain::ownership::schema::RecordError;
 use brain::startup_migration::live::LiveGuard;
 use brain::workspace::WorkspaceId;
+use pipe::Lines;
 
 const HOME: &str = "BRAIN_TEST_OWNERSHIP_HOME";
 const WORKSPACE: &str = "BRAIN_TEST_OWNERSHIP_WORKSPACE";
@@ -46,7 +54,7 @@ pub struct Tui {
     home: PathBuf,
     child: Child,
     commands: ChildStdin,
-    answers: BufReader<ChildStdout>,
+    answers: Lines,
     agent: Option<u32>,
 }
 
@@ -74,7 +82,7 @@ impl Tui {
         let mut tui = Self {
             home: home.to_path_buf(),
             commands: child.stdin.take().unwrap(),
-            answers: BufReader::new(child.stdout.take().unwrap()),
+            answers: Lines::new(child.stdout.take().unwrap()),
             child,
             agent: None,
         };
@@ -87,18 +95,11 @@ impl Tui {
     }
 
     pub fn answer(&mut self) -> String {
-        loop {
-            let mut line = String::new();
-            assert_ne!(self.answers.read_line(&mut line).unwrap(), 0, "it ended");
-            // The harness may leave its own text in front, without a newline.
-            if let Some((_, answer)) = line.split_once(MARK) {
-                let answer = answer.trim_end().to_owned();
-                if let Some(pid) = answer.strip_prefix("agent ") {
-                    self.agent = pid.parse().ok();
-                }
-                return answer;
-            }
+        let answer = helper_answer(&mut self.answers, Instant::now() + WAIT).unwrap();
+        if let Some(pid) = answer.strip_prefix("agent ") {
+            self.agent = pid.parse().ok();
         }
+        answer
     }
 
     pub fn ask(&mut self, command: &str) -> String {
@@ -114,6 +115,28 @@ impl Tui {
     pub fn kill(&mut self) {
         self.child.kill().unwrap();
         self.child.wait().unwrap();
+    }
+}
+
+fn helper_answer(answers: &mut Lines, deadline: Instant) -> io::Result<String> {
+    loop {
+        let line = answers.next(deadline, "TUI helper reply")?;
+        // The harness may leave its own text in front, without a newline.
+        if let Some((_, answer)) = line.split_once(MARK) {
+            return Ok(answer.trim_end().to_owned());
+        }
+    }
+}
+
+fn agent_ready(output: &mut Lines, deadline: Instant) -> io::Result<()> {
+    let line = output.next(deadline, "agent readiness")?;
+    if line == "up\n" {
+        Ok(())
+    } else {
+        Err(io::Error::new(
+            io::ErrorKind::InvalidData,
+            format!("expected agent readiness, found {line:?}"),
+        ))
     }
 }
 
@@ -194,11 +217,10 @@ pub fn run() {
 /// Until it runs, below its guard, and its start time is recorded.
 fn wait_for_agent(home: &Path, agent: &mut Child) {
     // A guard holds its lock before it starts an agent.
-    let mut up = String::new();
-    let mut output = BufReader::new(agent.stdout.take().unwrap());
-    output.read_line(&mut up).unwrap();
-    assert_eq!(up, "up\n");
-    super::wait_until("the agent's start time", || {
+    let deadline = Instant::now() + WAIT;
+    let mut output = Lines::new(agent.stdout.take().unwrap());
+    agent_ready(&mut output, deadline).unwrap();
+    super::wait_until("the agent's start time", deadline, || {
         super::contents(home)
             .owners
             .iter()

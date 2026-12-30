@@ -21,6 +21,8 @@ use brain::ownership::store::Contents;
 use brain::startup_migration::live;
 use helper::{Tui, own};
 
+const WAIT: Duration = Duration::from_secs(20);
+
 fn computer(home: &Path) -> Home {
     Home::new(home.to_path_buf(), live::lock_held).unwrap()
 }
@@ -54,8 +56,7 @@ fn runs(pid: u32) -> bool {
     !state.trim().is_empty() && !state.trim_start().starts_with('Z')
 }
 
-fn wait_until(what: &str, mut done: impl FnMut() -> bool) {
-    let deadline = Instant::now() + Duration::from_secs(20);
+fn wait_until(what: &str, deadline: Instant, mut done: impl FnMut() -> bool) {
     while !done() {
         assert!(Instant::now() < deadline, "timed out: {what}");
         std::thread::sleep(Duration::from_millis(5));
@@ -233,7 +234,7 @@ fn late_writes_of_a_replaced_launch_change_nothing() {
     assert_eq!(new.ask("claim n2 a"), "claimed");
     new.ask("spawning");
     new.ask("agent");
-    wait_until("the new agent's start time", || {
+    wait_until("the new agent's start time", Instant::now() + WAIT, || {
         let owners = contents(home.path()).owners;
         owners[0]
             .launch
