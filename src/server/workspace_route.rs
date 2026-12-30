@@ -101,6 +101,7 @@ impl ResolvedWorkspaceRoute {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct WorkspaceRouteTicket {
     generation: ServerGeneration,
+    /// The receiver authority for a message, the registration for a local route.
     authority_revision: AuthorityRevision,
     lease: WorkspaceLease,
 }
@@ -192,14 +193,15 @@ impl WorkspaceRouteAuthority {
         now: Instant,
     ) -> Result<WorkspaceRouteTicket, WorkspaceRouteError> {
         let lease = local_lease(leases, ingress, now)?;
-        let ticket =
-            WorkspaceRouteTicket {
-                generation,
-                authority_revision: leases.authority_revision(lease.workspace_id).ok_or_else(
-                    || WorkspaceRouteError::new(503, "workspace route authority is stale"),
-                )?,
-                lease,
-            };
+        let ticket = WorkspaceRouteTicket {
+            generation,
+            authority_revision: leases
+                .registration_revision(lease.workspace_id)
+                .ok_or_else(|| {
+                    WorkspaceRouteError::new(503, "workspace route authority is stale")
+                })?,
+            lease,
+        };
         if ticket.lease.lease_id != capability
             && !leases.honors_local_capability(ticket.lease.workspace_id, capability)
         {
@@ -235,6 +237,9 @@ impl WorkspaceRouteAuthority {
     }
 
     /// Revalidate a local capability route without consulting receiver intent.
+    ///
+    /// Agents finish while their TUI no longer takes messages, so only the end
+    /// of the registration ends the route.
     pub(crate) fn finish_local(
         leases: &LeaseTable,
         generation: ServerGeneration,
@@ -248,7 +253,7 @@ impl WorkspaceRouteAuthority {
             ));
         }
         let current = local_lease(leases, ticket.lease.ingress_id, now)?;
-        let current_revision = leases.authority_revision(current.workspace_id);
+        let current_revision = leases.registration_revision(current.workspace_id);
         if current_revision != Some(ticket.authority_revision)
             || !same_authority(&current, &ticket.lease)
         {

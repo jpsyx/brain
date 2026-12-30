@@ -8,6 +8,7 @@ use anyhow::{Context, Result};
 
 use super::ControlServer;
 use crate::ownership::model::TuiId;
+use crate::ownership::schema::RecordError;
 use crate::server::control::LeaseRegistration;
 use crate::server::lifecycle::{LEASE_TTL, WorkspaceLease};
 use crate::workspace::{RegistryStore, WorkspaceManifest, WorkspaceName};
@@ -82,6 +83,20 @@ pub(super) fn validate_registration_with(
         receiver_enabled: record.receiver_enabled,
         expires_at,
     })
+}
+
+/// The answer only says that the ownership record is damaged or busy. Its
+/// `Debug` form says why.
+pub(super) fn log_rejection(error: &anyhow::Error) {
+    let record = error
+        .chain()
+        .find_map(|cause| cause.downcast_ref::<RecordError>())
+        .map(|cause| format!(" record={cause:?}"))
+        .unwrap_or_default();
+    crate::logging::log(format!(
+        "shared-server control rejected op=register reason=error detail={}{record}",
+        crate::logging::format_error_chain(error.as_ref())
+    ));
 }
 
 pub(super) fn validate_background_with(

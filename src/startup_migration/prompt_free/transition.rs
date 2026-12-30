@@ -75,16 +75,18 @@ const OPENCODE_M2_PREDECESSOR: &[u8] = include_bytes!("../assets/m2/opencode_bra
 const OPENCODE_LAST: &[u8] = include_bytes!("../assets/v0_123_1/opencode_brain_plugin.js");
 
 /// Verify every managed path and every required replacement before the first write.
-pub(in crate::startup_migration) fn verify_workspace(root: &Path) -> Result<()> {
+/// Returns whether [`apply_up`] has anything to write.
+pub(in crate::startup_migration) fn verify_workspace(root: &Path) -> Result<bool> {
     check_workspace(root, true)
 }
 
 /// The reverse step supplies its own frozen target bytes and checks those writes.
 pub(in crate::startup_migration) fn verify_before_restore(root: &Path) -> Result<()> {
-    check_workspace(root, false)
+    check_workspace(root, false).map(drop)
 }
 
-fn check_workspace(root: &Path, installing_current: bool) -> Result<()> {
+fn check_workspace(root: &Path, installing_current: bool) -> Result<bool> {
+    let mut writes = false;
     if !root.is_dir() {
         bail!("workspace root is unavailable: {}", root.display());
     }
@@ -101,7 +103,7 @@ fn check_workspace(root: &Path, installing_current: bool) -> Result<()> {
             asset.prior_sha256,
         )?;
         if installing_current {
-            verify_write(&path, asset.current, asset.executable)?;
+            writes |= verify_write(&path, asset.current, asset.executable)?;
         }
     }
     for (rel_json, style) in [
@@ -115,10 +117,10 @@ fn check_workspace(root: &Path, installing_current: bool) -> Result<()> {
         replace_managed_event_commands(&mut parsed, style, HookLayout::Private)
             .with_context(|| format!("validate managed hook settings {}", path.display()))?;
         if installing_current {
-            verify_write(&path, &render_hook_json(&parsed)?, false)?;
+            writes |= verify_write(&path, &render_hook_json(&parsed)?, false)?;
         }
     }
-    Ok(())
+    Ok(writes)
 }
 
 /// [`verify_before_restore`], plus the OpenCode plugin paths older releases manage.

@@ -406,6 +406,12 @@ fn a_stopped_ingress_keeps_its_lease_but_takes_no_messages() {
         (listed[0].receiver_enabled, listed[0].accepting),
         (true, false)
     );
+    // `brain receiver status` must not call this lease accepting either.
+    let status = table.status_view(family_id(), now);
+    assert_eq!(
+        (status.live_leases, status.receiver_enabled),
+        (1, Some(false))
+    );
     assert!(matches!(
         table.stop_ingress(lease_id(2), now),
         Err(LeaseError::LeaseNotLive { .. })

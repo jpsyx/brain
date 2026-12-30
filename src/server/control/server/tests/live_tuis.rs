@@ -3,8 +3,8 @@ use std::time::{Duration, Instant};
 use super::fixtures::{ingress, lease, workspace_id};
 use crate::ownership::model::TuiId;
 use crate::server::control::{ControlRequest, ControlResponse, ControlServer, codec};
-use crate::server::lifecycle::{LiveTui, ServerGeneration};
-use crate::workspace::RegistryStore;
+use crate::server::lifecycle::{IngressId, LeaseId, LiveTui, ServerGeneration};
+use crate::workspace::{RegistryStore, WorkspaceId, WorkspaceManifest};
 
 #[test]
 fn live_tuis_names_each_tui_without_its_lease_or_ingress() {
@@ -18,6 +18,15 @@ fn live_tuis_names_each_tui_without_its_lease_or_ingress() {
     registered.tui_id = Some(tui_id);
     let lease_id = registered.lease_id;
     server.leases.register(registered, now).unwrap();
+    // `brain habits` holds a lease for a browser page, and no TUI.
+    let mut browser_only = lease(now + Duration::from_secs(30));
+    browser_only.lease_id = LeaseId::new();
+    browser_only.workspace_id = WorkspaceId::new();
+    browser_only.ingress_id =
+        IngressId::from(WorkspaceManifest::new(browser_only.workspace_id).receiver_ingress_id());
+    browser_only.tui_pid = 0;
+    assert_eq!(browser_only.tui_id, None);
+    server.leases.register(browser_only, now).unwrap();
 
     let mut list = || server.apply(ControlRequest::LiveTuis { generation }, now);
     let response = list();

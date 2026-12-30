@@ -2214,8 +2214,9 @@ status observations themselves do not write a diagnostic run log, repair
 configuration, create a users transaction lock, refresh skills, write the skill
 render stamp, or elect/start/churn the shared process. Receiver
 status uses one generation-bound control response for both server and exact
-workspace facts. A live control failure is reported, and neither status request
-expires leases or changes server lifecycle state. Receiver queue reads use SQLite's
+workspace facts. A live control failure is reported. Asking the server also
+makes it drop leases of TUIs that already timed out, as any request does. A TUI
+that is quitting is live but no longer `Accepting`. Receiver queue reads use SQLite's
 coordinated read-only connection: an existing state database may gain a shared-memory
 coordination file or an empty WAL file. These files do not change durable queue,
 task, receipt, or configuration data.
@@ -3370,7 +3371,9 @@ update. Before downgrading, close all TUIs and servers and let a pending
 upgrade finish by running any ordinary Brain command. Brain checks the
 required hook destinations in every workspace before making replacements.
 Startup repairs executable permissions and missing Claude and Codex hook
-settings even when the scripts themselves are current. A downgrade checks
+settings even when the scripts themselves are current. If you replaced a
+workspace directory with a symlink, commands work until such a file has to be
+written; then Brain stops and names the workspace. A downgrade checks
 that Brain can remove its ownership files and update the version stamp
 before asking leftover agents to stop. If it needs to clear ownership rows,
 Brain also checks that it can write to the database and use its journal.

@@ -391,8 +391,11 @@ the revision. Registration and receiver enablement refreshes advance the
 workspace's remembered revision. Removal or expiry leaves no accepting
 authority, and any later registration advances that remembered revision, so
 even a later lease that reuses the same ID, workspace, ingress, and TUI PID
-cannot match a ticket from before revocation. An unregister,
-disable, replacement, or expiry makes the ticket stale. An address no workspace
+cannot match a ticket from before revocation. A local ticket instead records
+the revision its lease was registered at (`registration_revision`), which
+receiver changes and `StopIngress` leave alone. An unregister, replacement, or
+expiry makes either ticket stale; a disable or a stopped ingress makes only a
+provider ticket stale. An address no workspace
 publishes, or a workspace this process has never leased, maps to 404; a known
 workspace with receiver disabled or no live TUI maps to 503; one address
 published by two workspaces maps to 503 as ambiguous. The returned context and lease remain paired with the original ticket
@@ -487,7 +490,8 @@ After that common boundary, status preserves the four-field receiver projection
 state. One generation-bound control response carries the process lease count
 and exact-workspace lease state. The underlying lease-table view filters
 expired entries without removing them or changing revisions and shutdown
-state; watchdog expiry remains a separate mutation.
+state. The control request that carries the question removes expired leases
+first, as every control request does. `Accepting` is `no` for a draining lease.
 
 `WorkspacePaths` derives its full base from the ID:
 

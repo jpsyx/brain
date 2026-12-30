@@ -2579,8 +2579,9 @@ stamp writes, process election, or live refresh. When a process record names a
 live PID, receiver status sends one generation-bound workspace-status request;
 that response supplies both process lease count and exact-workspace state.
 Transport, protocol, and generation errors remain errors. The server computes
-status through immutable lease-table projections, so status cannot reap TTLs,
-advance revisions, or latch shutdown. An incomplete workspace must be repaired
+status through immutable lease-table projections, so the answer itself cannot
+advance revisions or change a live lease. Like every control request it first
+removes expired leases, which the next watchdog tick would do anyway. An incomplete workspace must be repaired
 explicitly. This keeps process state and persistent receiver intent observable
 without hidden state churn.
 
@@ -8395,3 +8396,26 @@ revokes pending admission while keeping the lease alive. Its draining state
 survives replay, heartbeat and receiver-intent refresh until unregister/expiry.
 The content-free TUI listing omits all entries when it cannot fit one frame,
 rather than exposing partial status as a complete view.
+
+## A local completion belongs to a registration, not to receiver authority (2026-12-29)
+
+A TUI that quits stops its ingress first and keeps its lease so that agents can
+report back. `StopIngress` advances the authority revision to cancel messages
+that are being checked. Local routes compared the same revision, so a habit or
+session completion that was loading at that moment got a 503 from a live lease.
+Comparing only the lease's identity would accept too much: the same TUI can
+register the same lease ID again after losing it, and losing a lease retires the
+browser capability it had inherited. Local tickets therefore record the revision
+of the registration itself. Receiver changes leave it alone; any later
+registration changes it.
+
+## A linked workspace root is refused only when Brain would write (2026-12-29)
+
+Every ordinary command reconciles the hooks, also one that only reads. From
+0.125.0 to 0.125.13 that check refused any workspace root that had become a
+symlink, even with nothing to replace, so `brain receiver status` failed. The
+check exists to keep managed files from being written somewhere else. Brain now
+first compares all managed files and settings, exact bytes and modes, and
+requires real directories as soon as one of them, in any workspace, must be
+replaced. It then writes nothing at all if there is nothing to replace. A root
+that is a symlink and needs a new hook is still refused before the first write.

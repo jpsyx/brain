@@ -38,8 +38,9 @@ fn a_tui_list_from_a_replaced_generation_is_refused() {
     });
     let result = ServerClient::new(paths).live_tuis(generation);
     worker.join().unwrap();
-    assert!(
-        result.is_err(),
-        "a replacement cannot answer for the requested generation"
+    let error = result.expect_err("a replacement cannot answer for the requested generation");
+    assert_eq!(
+        error.to_string(),
+        "shared brain server generation changed while listing TUIs"
     );
 }

@@ -970,11 +970,15 @@ workspace bytes. They never acquire election ownership or notify a process.
 Receiver status reads the published process generation once and obtains live
 process plus exact-workspace facts from one generation-bound control request.
 A live-process transport, protocol, or replacement-generation failure is
-reported. Process and workspace status use immutable lease views; watchdog
-ticks provide periodic pruning and guarantee final crashed-lease shutdown when
-no traffic arrives. Ordinary registration, heartbeat, enablement, unregister,
-ingress lookup, routing, and availability transitions filter expired leases
-without removing them. Status probes never prune or advance lifecycle state.
+reported. Every control request, a status probe included, first removes expired
+leases and revokes their pending admissions. Watchdog ticks do the same when no
+request arrives and guarantee the final crashed-lease shutdown. After that
+removal, lease-table transitions and status views only filter by expiry, as HTTP
+routing always does. A lease that stopped its ingress is live but not accepting,
+so `Accepting` reads `no` from then on. That does not fail a local
+habits or session completion already in progress: only the end of its lease's
+registration does. A refused registration is logged by the server with the
+reason the ownership record could not be used; the TUI gets the short message.
 
 The externally observable lifetime is exact. Personal and family TUIs can hold
 two leases in the same generation and receive messages through their own
@@ -2963,6 +2967,9 @@ Python files use mode `0755` and the extension uses `0644`.
 
 Startup recognizes earlier shipped bytes and checks every ready workspace
 before replacing a file. Local edits to the scripts block replacement.
+Brain writes only to a workspace root that is a real directory of this user.
+If a root became a symlink after its hooks were installed, commands keep
+working until one workspace needs a managed file replaced.
 Both ordinary and installer upgrades reconcile each script's mode and
 the rendered `.claude/settings.json` and `.codex/hooks.json` independently.
 On macOS, flags and access controls that prevent a required rename or

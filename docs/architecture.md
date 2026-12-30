@@ -584,6 +584,8 @@ checks every ready root and managed hook before even the older lifecycle
 writers run. `prompt_free/transition/atomic.rs` compares target bytes and modes
 for each script and the rendered Claude and Codex settings. Every ready
 workspace gets this check even when all four scripts already match.
+`session_grant::verify_ready_roots` reports whether anything is to be written.
+Only then must every root be a real directory of this user.
 `destination.rs` checks search and creation rights in the nearest existing
 directory for each replacement. On macOS it asks the kernel about existing
 targets and distinguishes creating a file from creating a subdirectory.
@@ -3093,15 +3095,14 @@ consumer, or agent launcher.
   an oversized list is omitted as a whole at the 16 KiB frame boundary. Receiver
   status reads the process record once, then obtains live lease count and exact
   receiver state from one generation-bound response. Both status requests use
-  immutable lease projections, so they never prune TTLs or advance lifecycle
-  state. Ordinary register, heartbeat, enablement, unregister, ingress lookup,
-  and routing-availability transitions filter expiry without removing it. The
+  immutable lease projections. Every shared control request, status included,
+  first removes expired leases through `receiver_authority.rs`. Table
+  transitions and HTTP routing only filter by expiry. The
   focused `server/` children keep the state machine separated by responsibility:
   `listener.rs` owns socket IO, `registration.rs` owns live-TUI filesystem
   validation, `shared_request.rs` owns two-phase deadline-bounded requests, and
   `receiver_authority.rs` owns route/admission transitions plus the only
-  expiry-removal path and exact watchdog revocation. Ordinary table paths
-  filter expiry without consuming it. Their tests are split into request/deadline, route-authority,
+  expiry-removal path, which control requests and the watchdog share. Their tests are split into request/deadline, route-authority,
   receiver-admission, and shared-fixture modules. The watchdog supplies periodic pruning and guarantees final crashed-lease
   shutdown without traffic. The generation-bound workspace-ingress lookup
   returns only the ingress from that workspace's exact live accepted registration.
@@ -3119,7 +3120,8 @@ consumer, or agent launcher.
   recovery. Record loss preserves an existing lease but prevents another
   election or registration. `StopIngress` retains the lease, revokes pending
   receiver admissions and advances routing authority once; heartbeat and replay
-  cannot make a draining lease accept messages again.
+  cannot make a draining lease accept messages again. Local routes compare
+  `LeaseTable::registration_revision` instead, so agents can still finish.
 - `server/security.rs` owns pure Twilio HMAC, Resend/Svix HMAC, and the ordered
   authenticate-then-resolve decision for enabled portable identities.
 - `server/lifecycle/` owns the shared-process boundary. `paths.rs` places
@@ -4010,3 +4012,5 @@ pi and delegated receiver bridges accept the same grant version.
 - **Change log (2026-12-29, 0.125.12):** Refusal polling returns an unsuppressed candidate. The UI acknowledges suppression only after its publication/admission/controller checks and a successful transfer into retained shutdown custody. A report replaced or removed between poll and application, including a new publication with identical payload, remains eligible for another record-checked judgment. This preserves the existing role-neutral shutdown and cleanup retry path.
 
 - **Change log (2026-12-29, 0.125.13):** Task 12 advances shared control to protocol 4 with read-only ownership validation, private registered-TUI projections and draining leases. Epoch 5 and its 0.125.0 threshold remain unchanged.
+
+- **Change log (2026-12-29, 0.125.14):** A root that became a symlink after setup blocks commands only when a managed file or the registry has to be written, as before 0.125.0. Local routes bind to one registration rather than to receiver authority, status counts a draining lease as not accepting, and refused registrations are logged with their cause. Corrected who removes expired leases.

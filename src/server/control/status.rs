@@ -58,7 +58,7 @@ impl ServerClient {
                 tuis,
                 omitted,
             } if response_generation == generation => Ok((tuis, omitted)),
-            ControlResponse::StaleGeneration => {
+            ControlResponse::LiveTuis { .. } | ControlResponse::StaleGeneration => {
                 anyhow::bail!("shared brain server generation changed while listing TUIs")
             }
             response => anyhow::bail!("unexpected shared-server TUI list: {response:?}"),

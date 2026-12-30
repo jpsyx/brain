@@ -52,6 +52,8 @@ pub struct LeaseTable {
     known_ingresses: HashMap<IngressId, WorkspaceId>,
     known_workspace_ingresses: HashMap<WorkspaceId, IngressId>,
     authority_revisions: HashMap<WorkspaceId, AuthorityRevision>,
+    /// The authority revision each workspace's latest lease began with.
+    registration_revisions: HashMap<WorkspaceId, AuthorityRevision>,
     inherited_capabilities: HashMap<WorkspaceId, LeaseId>,
     shutdown_pending: bool,
 }
@@ -233,6 +235,16 @@ impl LeaseTable {
         workspace_id: WorkspaceId,
     ) -> Option<AuthorityRevision> {
         self.authority_revisions.get(&workspace_id).copied()
+    }
+
+    /// Identity of one registration. Receiver intent and a stopped ingress
+    /// leave it alone; a later registration changes it, even an identical one.
+    #[must_use]
+    pub(crate) fn registration_revision(
+        &self,
+        workspace_id: WorkspaceId,
+    ) -> Option<AuthorityRevision> {
+        self.registration_revisions.get(&workspace_id).copied()
     }
 
     pub(crate) fn expired_lease_ids(&self, now: Instant) -> Vec<LeaseId> {

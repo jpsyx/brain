@@ -3,7 +3,7 @@ use std::time::{Duration, Instant};
 
 use super::fixtures::{ingress, lease, registry_with_receiver, workspace_id};
 use crate::server::control::{ControlRequest, ControlResponse, ControlServer};
-use crate::server::lifecycle::{ServerGeneration, WorkspaceAvailability};
+use crate::server::lifecycle::{LeaseId, ServerGeneration, WorkspaceAvailability};
 use crate::workspace::RegistryStore;
 
 #[test]
@@ -152,6 +152,69 @@ fn deadline_crossing_during_intent_load_cannot_mutate_authority() {
 
 #[test]
 fn committed_admission_revocation_stops_at_deadline_without_later_mutation() {
+    revocation_stops_at_deadline(|generation, lease_id| ControlRequest::Unregister {
+        generation,
+        lease_id,
+    });
+}
+
+#[test]
+fn stopping_ingress_gives_up_at_the_deadline_and_keeps_accepting() {
+    revocation_stops_at_deadline(|generation, lease_id| ControlRequest::StopIngress {
+        generation,
+        lease_id,
+    });
+}
+
+#[test]
+fn stopping_ingress_through_the_shared_path_keeps_the_lease() {
+    let fixture = tempfile::tempdir().expect("registry fixture");
+    let now = Instant::now();
+    let generation = ServerGeneration::new();
+    let route_lease = lease(now + Duration::from_secs(30));
+    let lease_id = route_lease.lease_id;
+    let mut server = ControlServer::new(
+        generation,
+        RegistryStore::from_path(fixture.path().join("env.json")),
+        fixture.path().to_path_buf(),
+    );
+    server
+        .leases
+        .register(route_lease, now)
+        .expect("register lease");
+    let shared = Arc::new(Mutex::new(server));
+
+    let response = ControlServer::apply_shared_until(
+        &shared,
+        ControlRequest::StopIngress {
+            generation,
+            lease_id,
+        },
+        now,
+        Instant::now() + Duration::from_secs(2),
+    );
+
+    assert!(matches!(
+        response,
+        ControlResponse::Accepted {
+            shutdown: false,
+            ..
+        }
+    ));
+    let (availability, local) = {
+        let server = shared
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        (
+            server.leases.availability(ingress(), now),
+            server.leases.live_local_lease(ingress(), now),
+        )
+    };
+    assert_eq!(availability, WorkspaceAvailability::Disabled);
+    assert!(local.is_some());
+}
+
+fn revocation_stops_at_deadline(request: fn(ServerGeneration, LeaseId) -> ControlRequest) {
     let fixture = tempfile::tempdir().expect("registry fixture");
     let started = Instant::now();
     let generation = ServerGeneration::new();
@@ -181,10 +244,7 @@ fn committed_admission_revocation_stops_at_deadline_without_later_mutation() {
         response_tx
             .send(ControlServer::apply_shared_until(
                 &worker_shared,
-                ControlRequest::Unregister {
-                    generation,
-                    lease_id,
-                },
+                request(generation, lease_id),
                 started,
                 deadline,
             ))

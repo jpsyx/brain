@@ -40,7 +40,7 @@ pub(super) fn preflight_and_publish_v5_barrier(home: &Path) -> Result<()> {
     // Epochs four and five share schema v5. Even a current registry needs
     // this check before lifecycle reconciliation can replace an edited hook.
     let needs_registry_upgrade = registry_needs_v5_upgrade(&store)?;
-    verify_ready_roots(&roots, home)?;
+    verify_ready_roots(&roots, home, needs_registry_upgrade)?;
     if needs_registry_upgrade {
         upgrade_registry_in_transaction(&store)?;
     }
@@ -55,7 +55,9 @@ pub(super) fn up(home: &Path) -> Result<()> {
         return Ok(());
     };
     let needs_registry_upgrade = registry_needs_v5_upgrade(&store)?;
-    verify_ready_roots(&roots, home)?;
+    if !verify_ready_roots(&roots, home, needs_registry_upgrade)? {
+        return Ok(());
+    }
     // D52 durable old-refused barrier FIRST: once schema v5 is committed,
     // any interrupted prefix before all hooks finish is fenced from M1 clients.
     if needs_registry_upgrade {
@@ -211,12 +213,27 @@ pub(super) fn validate_registry_and_roots(
     Ok(Some(roots.into_iter().collect()))
 }
 
-pub(super) fn verify_ready_roots(roots: &[PathBuf], home: &Path) -> Result<()> {
+/// Verify every root before the first write to any of them, and return whether
+/// there is one.
+///
+/// A root must be a real directory of this user only to be written. One that
+/// was replaced by a link after its hooks were installed stays usable: every
+/// command comes through here, also those that only read.
+pub(super) fn verify_ready_roots(
+    roots: &[PathBuf],
+    home: &Path,
+    upgrades_registry: bool,
+) -> Result<bool> {
+    let mut writes = upgrades_registry;
     for root in roots {
-        verify_safe_workspace_root(root, home)?;
-        transition::verify_workspace(root)?;
+        writes |= transition::verify_workspace(root)?;
     }
-    Ok(())
+    if writes {
+        for root in roots {
+            verify_safe_workspace_root(root, home)?;
+        }
+    }
+    Ok(writes)
 }
 
 pub(super) fn verify_safe_workspace_root(root: &Path, home: &Path) -> Result<()> {

@@ -72,6 +72,7 @@ impl ControlServer {
                 ) {
                     Ok(lease) => Some(PreparedControl::Register(lease)),
                     Err(error) => {
+                        super::registration::log_rejection(&error);
                         return ControlResponse::Rejected {
                             message: error.to_string(),
                         };

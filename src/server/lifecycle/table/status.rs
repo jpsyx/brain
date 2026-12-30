@@ -45,7 +45,7 @@ impl LeaseTable {
                 .live
                 .get(&workspace_id)
                 .filter(|lease| lease.expires_at > now)
-                .map(|lease| lease.receiver_enabled),
+                .map(|lease| lease.receiver_enabled && !lease.draining),
         }
     }
 

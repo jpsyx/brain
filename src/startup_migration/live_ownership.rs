@@ -50,7 +50,7 @@ pub(super) fn up(home: &Path) -> Result<()> {
     let Some(roots) = session_grant::validate_registry_and_roots(&store, home, true)? else {
         return Ok(());
     };
-    session_grant::verify_ready_roots(&roots, home)?;
+    let writes = session_grant::verify_ready_roots(&roots, home, false)?;
 
     // A TUI must open the exact record again before launching. An unavailable
     // record must not block commands that start no agents.
@@ -59,8 +59,10 @@ pub(super) fn up(home: &Path) -> Result<()> {
             "startup migration: no ownership record yet: {error:#}"
         ));
     }
-    for root in &roots {
-        transition::apply_up(root)?;
+    if writes {
+        for root in &roots {
+            transition::apply_up(root)?;
+        }
     }
     Ok(())
 }

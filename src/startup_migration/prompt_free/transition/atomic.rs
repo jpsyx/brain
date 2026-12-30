@@ -21,15 +21,17 @@ fn already_installed(path: &Path, bytes: &[u8], executable: bool) -> bool {
     })
 }
 
+/// Check that [`atomic_write`] can do its work. Returns whether it has any.
 pub(in crate::startup_migration) fn verify_write(
     path: &Path,
     bytes: &[u8],
     executable: bool,
-) -> Result<()> {
+) -> Result<bool> {
     if already_installed(path, bytes, executable) {
-        return Ok(());
+        return Ok(false);
     }
-    destination::verify_replacement(path)
+    destination::verify_replacement(path)?;
+    Ok(true)
 }
 
 pub(in crate::startup_migration) fn atomic_write(

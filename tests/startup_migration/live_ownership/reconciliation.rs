@@ -75,3 +75,74 @@ fn a_patch_upgrade_repairs_settings_even_when_every_script_is_exact() {
     succeeded(&explicit_up(&fixture));
     assert_eq!(fs::metadata(&settings).unwrap().ino(), exact);
 }
+
+/// Move a workspace that Brain already set up, and link its old path to it.
+fn move_behind_a_link(root: &Path) -> PathBuf {
+    let moved = root.with_file_name("moved");
+    fs::rename(root, &moved).unwrap();
+    std::os::unix::fs::symlink(&moved, root).unwrap();
+    moved
+}
+
+#[test]
+fn a_linked_root_that_needs_no_write_stays_usable() {
+    let fixture = machine_with_a_record();
+    let hooks = move_behind_a_link(&fixture.work).join(".brain/hooks");
+    let inodes = || HOOKS.map(|name| fs::metadata(hooks.join(name)).unwrap().ino());
+    let before = inodes();
+
+    // The same version, and a patch upgrade that reconciles ownership again.
+    for recorded in [env!("CARGO_PKG_VERSION"), "0.125.0"] {
+        fs::write(
+            fixture.xdg_config.join("brain/migrations/version"),
+            format!("{recorded}\n"),
+        )
+        .unwrap();
+
+        succeeded(&fixture.run(&["workspace", "list"]));
+
+        assert_repaired(&fixture);
+        assert_eq!(inodes(), before);
+    }
+}
+
+#[test]
+fn no_managed_file_is_written_through_a_linked_root() {
+    type Change = fn(&Path);
+
+    fn remove(path: &Path) {
+        fs::remove_file(path).unwrap();
+    }
+    fn restrict(path: &Path) {
+        fs::set_permissions(path, fs::Permissions::from_mode(0o600)).unwrap();
+    }
+    fn empty(path: &Path) {
+        fs::write(path, "{}").unwrap();
+    }
+    let changes: [(&str, Change); 3] = [
+        (".brain/hooks/agent_session_stop_hook.py", remove),
+        (".brain/hooks/pi_brain_extension.ts", restrict),
+        (".codex/hooks.json", empty),
+    ];
+    for (name, change) in changes {
+        let fixture = machine_with_a_record();
+        let path = move_behind_a_link(&fixture.work).join(name);
+        change(&path);
+        let state = || {
+            fs::metadata(&path)
+                .ok()
+                .map(|found| (found.ino(), found.mode(), fs::read(&path).unwrap()))
+        };
+        let before = state();
+
+        let output = fixture.run(&["workspace", "list"]);
+
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        assert!(!output.status.success(), "{name}: {stderr}");
+        assert!(
+            stderr.contains("refusing unsafe workspace root"),
+            "{stderr}"
+        );
+        assert_eq!(state(), before, "{name}");
+    }
+}

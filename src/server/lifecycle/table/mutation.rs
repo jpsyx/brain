@@ -118,6 +118,8 @@ impl LeaseTable {
             .insert(lease.workspace_id, lease.ingress_id);
         self.authority_revisions
             .insert(lease.workspace_id, next_revision);
+        self.registration_revisions
+            .insert(lease.workspace_id, next_revision);
         if let Some(superseded) = superseded {
             self.inherited_capabilities
                 .insert(lease.workspace_id, superseded);
