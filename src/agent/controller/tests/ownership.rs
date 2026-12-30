@@ -179,7 +179,8 @@ fn a_failed_spawn_gives_the_claim_back() {
 fn a_prepared_launch_that_never_starts_gives_the_claim_back() {
     let home = tempfile::tempdir().unwrap();
     let (controller, _, workspace, actor) = controller();
-    let controller = controller.with_ownership(Some(owner(&home, "brain")));
+    let mine = owner(&home, "brain");
+    let controller = controller.with_ownership(Some(mine.clone()));
     let launch =
         request(workspace, actor, resume("a")).with_session_role(SessionRole::Main, "Main");
     let prepared = controller.prepare_launch(&launch).unwrap();
@@ -188,6 +189,11 @@ fn a_prepared_launch_that_never_starts_gives_the_claim_back() {
         [(Some("a".to_owned()), LaunchState::Claimed)]
     );
     drop(prepared);
+    assert_eq!(
+        states(&home),
+        [(Some("a".to_owned()), LaunchState::Claimed)]
+    );
+    mine.maintain(|_| None).unwrap();
     assert!(states(&home).is_empty());
 }
 

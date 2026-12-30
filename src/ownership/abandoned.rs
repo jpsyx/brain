@@ -7,43 +7,54 @@ use super::model::LaunchRow;
 use super::schema::RecordError;
 
 impl Ownership {
+    pub(crate) fn has_abandoned(&self) -> bool {
+        !self
+            .0
+            .abandoned
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .is_empty()
+    }
+
     pub(super) fn abandon(&self, expected: LaunchRow) {
         self.0
             .abandoned
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
             .push(expected);
-        if let Err(error) = self.retry_abandoned() {
-            crate::logging::log(format!("ownership preparation cleanup pending: {error:?}"));
-        }
     }
 
     /// Retry exact never-spawned claims independently of the discarded worker
     /// or controller. Unreadable or lost records retain custody until the original
     /// returns; changed rows and replacement records confer no cleanup authority.
     pub(crate) fn retry_abandoned(&self) -> Result<(), RecordError> {
-        let mut pending = self
+        // Keep custody in the queue until checked cleanup finishes, but never
+        // make a later enqueue wait for record I/O or another drain.
+        let pending = self
             .0
             .abandoned
             .lock()
-            .unwrap_or_else(PoisonError::into_inner);
+            .unwrap_or_else(PoisonError::into_inner)
+            .clone();
         let mut failure = None;
-        pending.retain(|expected| {
-            match self.with_record(|record| record.clear_prepared(expected)) {
+        for expected in pending {
+            match self.with_record(|record| record.clear_prepared(&expected)) {
                 Ok(cleared) => {
                     if cleared {
                         self.home().guards().remove(&expected.launch_nonce);
                     }
-                    false
+                    self.0
+                        .abandoned
+                        .lock()
+                        .unwrap_or_else(PoisonError::into_inner)
+                        .retain(|pending| pending != &expected);
                 }
-                Err(RecordError::Lost | RecordError::Damaged(_)) => true,
+                Err(RecordError::Lost | RecordError::Damaged(_)) => {}
                 Err(error) => {
                     failure = Some(error);
-                    true
                 }
             }
-        });
-        drop(pending);
+        }
         failure.map_or(Ok(()), Err)
     }
 }

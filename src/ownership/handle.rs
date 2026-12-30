@@ -133,6 +133,14 @@ impl Ownership {
         Ok(value)
     }
 
+    #[cfg(test)]
+    pub(crate) fn record_locked_for_test(&self) -> bool {
+        matches!(
+            self.0.record.try_lock(),
+            Err(std::sync::TryLockError::WouldBlock)
+        )
+    }
+
     #[must_use]
     pub fn home(&self) -> &Home {
         &self.0.home

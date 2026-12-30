@@ -2492,6 +2492,15 @@ worker tests use the same damage cases. Stop-boundary fixtures introduce damage
 after a valid snapshot during a process probe, require no stop request or database
 mutation, and use a zero-wait writer to verify probes run outside transactions.
 These cases use isolated short homes under `/tmp`; no provider is launched.
+The partial F49 responsiveness fixtures gate a status reader and hold an exclusive
+ownership writer while dispatching the next real search key. They cover stale
+prepared-launch disposal for Claude, Codex, and pi, concurrent abandonment drains,
+and final leave. Separate status controls require canceled successes and errors to
+preserve later flashes and receiver intent, and coalesce repeated requests behind
+one worker. Maintenance controls prove next-tick cancellation cleanup permits
+another TUI to reuse the conversation before the periodic deadline, and a held
+writer produces a one-second retry backoff. Title/reservation and interactive spawn/close waits remain outside
+this first corrective unit.
 The only excluded broad TUI case remains the accepted-base
 `localized_attachment_prompts_are_bounded_after_final_paths_for_every_frontend_and_history`
 command-size failure documented in the Task 7 plan.

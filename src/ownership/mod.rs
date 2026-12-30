@@ -1,6 +1,8 @@
 //! Which TUI owns which conversation on this computer.
 
 mod abandoned;
+#[cfg(test)]
+mod abandoned_tests;
 pub mod decision;
 pub mod guard;
 pub mod handle;

@@ -3594,6 +3594,14 @@ damaged record errors retain queued snapshots; when the same original file
 returns, cleanup still requires the complete row to match. A lost or replaced
 record never receives a retry write.
 
+Dropping a never-spawned lease only enqueues its snapshot. A drain reads a copy
+without holding the queue mutex during SQLite or guard-file I/O; the original
+entry remains queued until checked cleanup succeeds or proves that the exact row
+has changed. Concurrent enqueues are preserved. Maintenance, a later claim, and
+ordered final leave retry this custody, including when another drain is active.
+The TUI wakes its existing maintenance worker on the next tick when custody is
+queued; an unsuccessful drain backs off for one second before retrying.
+
 
 ### TUI ownership context and launch names (Task 7)
 

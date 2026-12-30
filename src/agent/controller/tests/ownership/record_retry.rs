@@ -87,6 +87,8 @@ fn a_stopped_agents_busy_release_blocks_another_spawn_and_retries() {
     )
     .with_session_role(SessionRole::Additional, "B");
     assert!(controller.launch(&request).is_err());
+    assert_eq!(states(&home).len(), 2);
+    mine.maintain(|_| None).unwrap();
     assert_eq!(states(&home).len(), 1);
     controller.shutdown().unwrap();
     assert!(states(&home).is_empty());

@@ -8531,3 +8531,33 @@ reads retain their indexed owner lookup instead of decoding every TUI and launch
 and no process or guard probe runs inside the transaction. This preserves exact
 revision checks, rollback of unsuccessful claims, and post-commit spawn cleanup
 custody without changing the schema or lifecycle grant.
+
+## Defer status and abandonment without retargeting authority (partial F49)
+
+Palette status now uses `tui/app_ownership/status.rs` and tick polling, preserving
+the command reader's exact-generation registration check. Only one read runs at
+a time, with one latest replacement waiting behind it. Keys, global actions, and
+receiver-intent refresh cancel pending results so a slow read cannot restore an
+old enabled flag or overwrite a later flash. A canceled running read may finish;
+it is read-only and its result has no application authority.
+
+`ownership/abandoned.rs` keeps each exact never-spawned snapshot in its shared
+queue until checked cleanup finishes. Drop only appends. Drains clone the pending
+batch and release the queue mutex before SQLite or guard-file I/O, preserving
+concurrent enqueues and retry custody through contention, record loss, and final
+ordered leave. This changes when cleanup runs, not what it may clear.
+Queued custody wakes the existing maintenance worker on the next tick instead of
+waiting up to 30 seconds for its ordinary period. A remaining queue backs off for
+one second after the worker finishes; only one maintenance worker runs at a time.
+A new claim in the same TUI and final leave also drain before proceeding. Other
+windows can reuse the conversation only after the checked cleanup completes.
+
+This is the first F49 corrective unit. Title/reservation updates and interactive
+spawn/close transitions remain pending. Deferring their current calls alone is
+incorrect: `app_manual_session/launch.rs` releases the old reservation after a new
+`PreparedLaunch` already exists, while `Ownership::release_reserved_main` selects
+whatever is reserved at execution time. A delayed call could therefore select a
+newer reservation. `sync_manual_session_title` targets an instance, which could
+likewise change a newer preparation's exact snapshot. Their continuation must
+carry exact targets and cancellation/version ordering through the spawn/cleanup
+handoff; this unit introduces no second authority registry to approximate that.

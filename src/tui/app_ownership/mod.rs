@@ -2,6 +2,7 @@
 
 mod clear;
 mod refusal;
+mod status;
 mod stop;
 #[cfg(test)]
 pub(in crate::tui) mod test_support;
@@ -52,6 +53,9 @@ impl App {
         self.finish_refused_stops();
         if let Some(step) = self.services.ownership_work().poll_clearing() {
             self.show_clear_step(step);
+        }
+        if let Some(result) = self.services.ownership_work().poll_receiver_status() {
+            self.show_receiver_status_result(result);
         }
     }
 

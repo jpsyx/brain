@@ -197,11 +197,16 @@ fn dropping_before_spawn_or_spawn_failure_releases_claim_while_drop_after_spawn_
     let mine = ownership(home.path(), "brain", true, std::process::id());
     let other = ownership(home.path(), "family", true, std::process::id());
 
-    // Dropping before mark_spawning releases the claim automatically.
+    // Dropping before mark_spawning retains custody until checked cleanup.
     let pre_spawn = mine
         .claim(identity("pre", "a", SessionRole::Additional))
         .unwrap();
     drop(pre_spawn);
+    assert!(matches!(
+        other.claim(identity("waiting", "a", SessionRole::Additional)),
+        Err(ClaimRefusal::Open { .. })
+    ));
+    mine.maintain(|_| None).unwrap();
     let mut failed = other
         .claim(identity("failed", "a", SessionRole::Additional))
         .unwrap();

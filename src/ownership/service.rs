@@ -72,7 +72,7 @@ impl Ownership {
         })
     }
 
-    /// Every 30 seconds and after a server reconnect. Read each own launch's
+    /// Periodically, after abandonment, and after a server reconnect. Read each own launch's
     /// receipt after taking its snapshot, with no transaction or mutex held.
     /// Missing, unreadable, or unversioned receipts must return `None`.
     pub fn maintain(

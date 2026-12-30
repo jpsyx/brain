@@ -3458,6 +3458,16 @@ Fresh Codex and receiver runs require usable claim storage even before their nat
 conversation ID is known. If a prepared launch loses its exact claim before spawn,
 Brain revokes its grant and starts no agent.
 
+Canceling a preparation does not wait for a busy ownership record. Its conversation
+stays protected until background cleanup or final quit confirms that the exact
+never-started launch can be removed. Cleanup starts on the next available tick;
+if the record remains unavailable, retries wait one second after each attempt.
+
+**Show receiver server status** displays `Reading receiver status...` while reading
+on a worker, so keys and navigation remain available. A later key, command, or
+receiver-intent refresh cancels that pending display. Repeated status requests keep
+only the latest request behind the current read.
+
 At startup Brain settles proven leftovers from an ended TUI in this workspace
 before starting agents. Saved or newly requested manual and skill tabs show
 **Starting…** while their preparation runs alongside recovery. Ordinary and

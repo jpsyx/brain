@@ -346,10 +346,11 @@ Shared across the app; a captive modal consumes all input.
 The receiver palette row has no direct key. Its dynamic label mutates the same
 persistent selected-workspace `receiver_enabled` value as `brain receiver
 start`, `brain receiver stop`, and startup `--with-receiver`. It never starts or
-stops the shared process; live TUI leases own that lifetime. The CLI-only
-receiver and server status probes are read-only and therefore have no palette
-mutation counterpart. Their control inspection is also immutable: status never
-expires a lease or advances shared-process state. `brain server release` does
+stops the shared process; live TUI leases own that lifetime. Receiver and server
+status probes are read-only: status never expires a lease or advances
+shared-process state. **Show receiver server status** has no direct key and reads
+on a worker; another key or global action cancels its pending display. Repeated
+requests retain only the latest pending query. `brain server release` does
 change state, and its counterpart is **Clear a stuck session**. Its picker takes
 the palette's own keys: type to filter, `↑`/`↓` move, `Enter` clears, `Esc`
 closes.

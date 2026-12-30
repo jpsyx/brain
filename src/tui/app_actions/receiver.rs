@@ -5,6 +5,7 @@ use crate::tui::modal_state::FlashKind;
 
 impl App {
     pub(crate) fn refresh_receiver_enabled(&mut self) {
+        self.services.ownership_work().cancel_receiver_status();
         match crate::command::server::receiver_enabled(self.context.command()) {
             Ok(enabled) => self.receiver.record_intent(enabled),
             Err(error) => crate::logging::log(format!(
@@ -57,17 +58,21 @@ impl App {
 
     pub(super) fn show_receiver_status(&mut self) {
         crate::logging::log("palette request receiver server status");
-        match crate::command::server::read_receiver_status(self.context.command()) {
-            Ok(status) => {
-                self.receiver.record_intent(status.enabled);
-                let work = crate::command::server::read_work_state(self.context.command());
-                self.status.set_flash(FlashKind::Info(
-                    crate::command::server::receiver_status_flash(
-                        status,
-                        &work,
-                        crate::theme::Theme::dark(false),
-                    ),
-                ));
+        self.services
+            .ownership_work()
+            .read_receiver_status(self.context.command().clone());
+        self.status
+            .set_flash(FlashKind::Info("Reading receiver status...".to_owned()));
+    }
+
+    pub(in crate::tui) fn show_receiver_status_result(
+        &mut self,
+        result: anyhow::Result<(bool, String)>,
+    ) {
+        match result {
+            Ok((enabled, text)) => {
+                self.receiver.record_intent(enabled);
+                self.status.set_flash(FlashKind::Info(text));
             }
             Err(error) => {
                 crate::logging::log(format!(

@@ -14,6 +14,7 @@ use super::triage::{TriageAlertEvent, should_check_daily_triage};
 
 impl App {
     pub(crate) fn execute_global_action(&mut self, action: GlobalAction) {
+        self.services.ownership_work().cancel_receiver_status();
         match action {
             GlobalAction::MessageBrain => {
                 self.open_or_focus_brain(None);

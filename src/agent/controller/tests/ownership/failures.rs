@@ -71,8 +71,7 @@ fn partial_spawn_retries(role: SessionRole) {
             attempts: Arc::clone(&attempts),
             report_pid,
         });
-        let (mut controller, result) =
-            start(&mine, transport, role, resume("a"));
+        let (mut controller, result) = start(&mine, transport, role, resume("a"));
         assert!(result.is_err());
         assert!(
             controller.has_pending_cleanup(),
@@ -105,6 +104,8 @@ fn partial_spawn_retries(role: SessionRole) {
         .with_session_role(SessionRole::Additional, "Second");
         assert!(controller.launch(&request).is_err());
         assert_eq!(attempts.load(Ordering::SeqCst), 1);
+        assert_eq!(states(&home).len(), 2);
+        mine.maintain(|_| None).unwrap();
         assert_eq!(states(&home).len(), 1);
         may_stop.store(true, Ordering::SeqCst);
         controller.shutdown().unwrap();
@@ -129,8 +130,7 @@ fn failed_spawn_cleanup_retries(role: SessionRole) {
     let (controller, _, workspace, actor) = controller();
     let mut controller = controller.with_ownership(Some(owner(&home, "brain")));
     controller.transport = child_transport(true);
-    let request =
-        request(workspace, actor, resume("a")).with_session_role(role, "A");
+    let request = request(workspace, actor, resume("a")).with_session_role(role, "A");
     let prepared = controller.prepare_launch(&request).unwrap();
     let lifecycle = prepared
         .spec
@@ -178,8 +178,9 @@ fn a_controller_reused_after_shutdown_releases_its_next_launch() {
 #[test]
 fn an_owned_running_launch_cannot_be_replaced_by_a_second_spawn() {
     let home = tempfile::tempdir().unwrap();
+    let mine = owner(&home, "brain");
     let (mut controller, result) = start(
-        &owner(&home, "brain"),
+        &mine,
         child_transport(false),
         SessionRole::Additional,
         resume("a"),
@@ -194,6 +195,14 @@ fn an_owned_running_launch_cannot_be_replaced_by_a_second_spawn() {
     .with_session_role(SessionRole::Additional, "B");
     assert!(controller.launch(&request).is_err());
     assert_eq!(controller.transport.child_pid(), pid);
+    assert_eq!(
+        states(&home),
+        [
+            (Some("a".to_owned()), LaunchState::Running),
+            (Some("b".to_owned()), LaunchState::Claimed),
+        ]
+    );
+    mine.maintain(|_| None).unwrap();
     assert_eq!(
         states(&home),
         [(Some("a".to_owned()), LaunchState::Running)]

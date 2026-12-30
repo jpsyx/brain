@@ -2999,6 +2999,14 @@ or substituted claim evidence refuses transport spawn and revokes the new grant.
 The existing exact cleanup queue retains custody while storage is damaged and
 can finish when the same original record becomes usable again.
 
+Discarding a canceled or stale `PreparedLaunch` only enqueues its exact ownership
+snapshot, so it does not wait for the machine record on the event loop. Maintenance
+and later claim workers perform the cleanup; final ordered leave also drains it.
+Queued custody wakes maintenance on the next tick, with a one-second delay after
+an unsuccessful attempt, instead of waiting for the ordinary 30-second period.
+The queue mutex is released before record I/O, and queued authority remains held
+until the checked cleanup finishes. Other launches and changed rows remain intact.
+
 The same storage validation applies to status, server re-registration, receiver
 maintenance, protection checks, recovery, and all ownership mutations. Each read
 or write transaction checks claim keys, values, and orphan references once. Final

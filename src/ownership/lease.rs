@@ -7,7 +7,7 @@ use super::model::{LaunchRow, LaunchState, SessionRole};
 use super::schema::{Record, RecordError};
 use crate::startup_migration::live::live_dir;
 
-/// Dropping it before the agent starts gives the claim back. Afterwards only
+/// Dropping it before the agent starts queues its exact claim for cleanup. Afterwards only
 /// proof does: a confirmed exit here, or recovery once this TUI is gone.
 pub struct LaunchLease {
     ownership: Ownership,

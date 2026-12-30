@@ -1,6 +1,9 @@
 //! The slow half of ownership: startup recovery and the 30 second maintenance.
 //! The event loop only polls it.
 
+#[cfg(test)]
+mod abandoned_tests;
+
 use std::sync::mpsc::{Receiver, TryRecvError, sync_channel};
 use std::time::{Duration, Instant};
 
@@ -12,20 +15,25 @@ use crate::ownership::schema::RecordError;
 use crate::ownership::service::Scope;
 
 const MAINTENANCE: Duration = Duration::from_secs(30);
+const ABANDONED_RETRY: Duration = Duration::from_secs(1);
 
 /// Nothing starts in this TUI until `recovery` is `None`.
 pub(crate) struct OwnershipWork {
     ownership: Option<Ownership>,
     refusals: super::refusal::Refusals,
     clearing: super::clear::Clearing,
+    status: super::status::Status,
     recovery: Option<Receiver<()>>,
     maintenance: Option<Receiver<Result<(), RecordError>>>,
     reaping: Option<Receiver<()>>,
     due: Option<Instant>,
+    abandoned_retry: Option<Instant>,
     /// The last maintenance could not use the record, and trying again is no help.
     broken: bool,
     /// The person was told that the record cannot be used.
     told: bool,
+    #[cfg(test)]
+    pub(crate) receiver_status_read: Option<super::status::Read>,
 }
 
 impl OwnershipWork {
@@ -41,13 +49,39 @@ impl OwnershipWork {
             ownership,
             refusals: super::refusal::Refusals::default(),
             clearing: super::clear::Clearing::default(),
+            status: super::status::Status::default(),
             recovery,
             maintenance: None,
             reaping: None,
             due: None,
+            abandoned_retry: None,
             broken: false,
             told: false,
+            #[cfg(test)]
+            receiver_status_read: None,
         }
+    }
+
+    pub(crate) fn read_receiver_status(&mut self, context: crate::workspace::CommandContext) {
+        #[cfg(test)]
+        if let Some(read) = self.receiver_status_read.take() {
+            self.status.start(read);
+            return;
+        }
+        self.status.start(super::status::reader(context));
+    }
+
+    pub(super) fn poll_receiver_status(&mut self) -> Option<anyhow::Result<(bool, String)>> {
+        self.status.poll()
+    }
+
+    pub(crate) fn cancel_receiver_status(&mut self) {
+        self.status.cancel();
+    }
+
+    #[cfg(test)]
+    pub(crate) const fn receiver_status_pending(&self) -> bool {
+        self.status.pending()
     }
 
     pub(super) fn poll_refusals(
@@ -135,7 +169,8 @@ impl OwnershipWork {
         self.due = None;
     }
 
-    /// Every 30 seconds: finish rotations and clear what is proven stopped.
+    /// Finish rotations and clear what is proven stopped every 30 seconds.
+    /// New abandonment wakes this worker early; unsuccessful drains back off.
     /// Returns what to tell the person, once, if the record cannot be used until
     /// the computer restarts.
     pub(crate) fn poll_maintenance(
@@ -149,15 +184,26 @@ impl OwnershipWork {
                 Err(TryRecvError::Disconnected) => {
                     crate::logging::log("ownership maintenance ended without a result");
                     self.maintenance = None;
+                    self.abandoned_retry = Some(now + ABANDONED_RETRY);
                     return None;
                 }
                 Ok(result) => result,
             };
             self.maintenance = None;
+            self.abandoned_retry = self
+                .ownership
+                .as_ref()
+                .filter(|ownership| ownership.has_abandoned())
+                .map(|_| now + ABANDONED_RETRY);
             return self.tell(result);
         }
         let ownership = self.ownership.as_ref()?;
-        if !self.recovery_finished() || self.due.is_some_and(|due| now < due) {
+        if !self.recovery_finished() {
+            return None;
+        }
+        let cleanup_due =
+            self.abandoned_retry.is_none_or(|due| now >= due) && ownership.has_abandoned();
+        if self.due.is_some_and(|due| now < due) && !cleanup_due {
             return None;
         }
         self.due = Some(now + MAINTENANCE);
@@ -225,12 +271,15 @@ impl OwnershipWork {
             ownership,
             refusals: super::refusal::Refusals::default(),
             clearing: super::clear::Clearing::default(),
+            status: super::status::Status::default(),
             recovery: None,
             maintenance: None,
             reaping: None,
             due: None,
+            abandoned_retry: None,
             broken: false,
             told: false,
+            receiver_status_read: None,
         }
     }
 

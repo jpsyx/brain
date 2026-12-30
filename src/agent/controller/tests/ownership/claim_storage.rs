@@ -28,11 +28,16 @@ fn missing_claim_storage_revokes_grant_and_retains_exact_cleanup_until_restored(
 
 #[test]
 fn missing_exact_claim_revokes_grant_before_spawn() {
-    let (home, _) = grant_wait(|_home, mine| {
+    let (home, mine) = grant_wait(|_home, mine| {
         let conn = rusqlite::Connection::open(&mine.record_file().path).unwrap();
         conn.execute_batch("DELETE FROM claims WHERE native_id = 'a'")
             .unwrap();
     });
+    assert_eq!(
+        states(&home),
+        [(Some("a".to_owned()), LaunchState::Spawning)]
+    );
+    mine.maintain(|_| None).unwrap();
     assert!(states(&home).is_empty());
 }
 
