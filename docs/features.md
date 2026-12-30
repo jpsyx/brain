@@ -2188,9 +2188,10 @@ Two more rows name who serves the receiver. `Owner` is `TUI <8 characters>`,
 record is lost, damaged or busy (`brain server status` names which) or a TUI's
 live lock cannot be checked. `Activity`
 is `idle`, `answering an email`, `answering an SMS`, `waiting for the server`
-(the server reports no registration for the workspace) or `off`; without an owner it
-repeats `none` or `unknown`. The owner comes from a live lock; the receiver
-registration check is workspace-scoped and does not match its TUI ID. If no
+(the server reports no registration for that TUI and workspace), `unknown`
+when the registration list is incomplete, or `off`; without an owner it
+repeats `none` or `unknown`. The owner comes from a live lock; registration
+matches both its TUI ID and workspace ID in the same server generation. If no
 owner is found and a live lock cannot be checked, the owner is unknown. The palette's **Show receiver server status**
 shows the same as `owner TUI <8 characters>, <activity>`, `owner none` or
 `owner unknown`. `brain receiver --json` and `brain receiver status --json`

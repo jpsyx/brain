@@ -26,7 +26,7 @@ fn damaged_claim_storage_is_unknown_to_status_and_receiver_projection() {
         );
         assert!(
             matches!(
-                host.receiver_owner("brain-id", true, true),
+                host.receiver_owner("brain-id", true, &|_| Some(true)),
                 Err(crate::ownership::schema::RecordError::Damaged(_))
             ),
             "{name}"
@@ -219,6 +219,23 @@ fn json_is_stable_and_names_unknown_ids_as_null() {
 }
 
 #[test]
+fn receiver_owner_requires_its_own_registration_and_keeps_incomplete_lists_unknown() {
+    let home = tempfile::tempdir().unwrap();
+    let computer = computer(home.path());
+    let live = ownership(home.path(), "brain", true, std::process::id());
+    let id = live.tui_id();
+    let owner = |registered: &dyn Fn(TuiId) -> Option<bool>| {
+        computer
+            .receiver_owner("brain-id", true, registered)
+            .unwrap()
+            .unwrap()
+    };
+    assert_eq!(owner(&|_| Some(false)).activity, Activity::WaitingForServer);
+    assert_eq!(owner(&|found| Some(found == id)).activity, Activity::Idle);
+    assert_eq!(owner(&|_| None).activity, Activity::Unknown);
+}
+
+#[test]
 fn a_machine_without_a_record_or_with_an_unusable_one_is_reported_and_left_alone() {
     let home = tempfile::tempdir().unwrap();
     let computer = computer(home.path());
@@ -234,7 +251,7 @@ fn a_machine_without_a_record_or_with_an_unusable_one_is_reported_and_left_alone
     let live = ownership(home.path(), "brain", true, std::process::id());
     let owner = |enabled, registered| {
         computer
-            .receiver_owner("brain-id", enabled, registered)
+            .receiver_owner("brain-id", enabled, &|_| Some(registered))
             .unwrap()
             .map(|owner| (owner.tui_id, owner.activity))
     };
@@ -246,16 +263,26 @@ fn a_machine_without_a_record_or_with_an_unusable_one_is_reported_and_left_alone
         .claim(identity("one", "a", SessionRole::Email))
         .unwrap();
     assert_eq!(owner(true, true), Some((id, Activity::AnsweringEmail)));
-    assert_eq!(computer.receiver_owner("other", true, true).unwrap(), None);
+    assert_eq!(
+        computer
+            .receiver_owner("other", true, &|_| Some(true))
+            .unwrap(),
+        None
+    );
 
     // A lock that cannot be checked is not a lock that is free.
     let mut unsure = computer.clone();
     unsure.lock_held = |_, _| None;
     assert!(matches!(
-        unsure.receiver_owner("brain-id", true, true),
+        unsure.receiver_owner("brain-id", true, &|_| Some(true)),
         Err(crate::ownership::schema::RecordError::Unavailable(_))
     ));
-    assert_eq!(unsure.receiver_owner("other", true, true).unwrap(), None);
+    assert_eq!(
+        unsure
+            .receiver_owner("other", true, &|_| Some(true))
+            .unwrap(),
+        None
+    );
 
     let path = record_path(home.path(), BOOT);
     std::fs::write(
@@ -272,7 +299,11 @@ fn a_machine_without_a_record_or_with_an_unusable_one_is_reported_and_left_alone
     let (state, text) = shown();
     assert_eq!(state, RecordState::Lost);
     assert!(text.contains("no other one can start until you restart this computer"));
-    assert!(computer.receiver_owner("brain-id", true, true).is_err());
+    assert!(
+        computer
+            .receiver_owner("brain-id", true, &|_| Some(true))
+            .is_err()
+    );
     assert!(!path.exists(), "status must not make a new one");
 }
 

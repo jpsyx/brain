@@ -133,3 +133,105 @@ fn status_works_without_a_server_and_starts_none() {
     let paths = brain::server::lifecycle::ServerPaths::from_home(home.path());
     assert!(!paths.process_record().exists());
 }
+
+#[test]
+fn receiver_status_does_not_attribute_a_background_lease_to_an_unregistered_tui() {
+    use brain::server::control::RegistrationGate;
+    use brain::server::lifecycle::ProcessRecord;
+    use std::sync::{Arc, Barrier};
+
+    struct Gate(Arc<Barrier>, Arc<Barrier>);
+    impl RegistrationGate for Gate {
+        fn after_connect(&mut self, _: &ProcessRecord) {
+            self.0.wait();
+            self.1.wait();
+        }
+    }
+    let server = RunningServer::start();
+    let personal = personal(server.home());
+    let family = family(server.home());
+    server
+        .client
+        .register_generation(&family.registration(server.generation))
+        .unwrap();
+    let registration = personal.registration(server.generation);
+    let mut background = registration.clone();
+    background.tui_id = None;
+    background.tui_pid = 0;
+    server.client.start_background(&background).unwrap();
+    let connected = Arc::new(Barrier::new(2));
+    let resume = Arc::new(Barrier::new(2));
+    let client = server.client.clone();
+    let gate = Gate(Arc::clone(&connected), Arc::clone(&resume));
+    let register = std::thread::spawn(move || {
+        let mut registration = registration;
+        client
+            .connect_and_register_with_gate(&mut registration, gate)
+            .unwrap();
+    });
+    connected.wait();
+    let check = |activity: &str, background: bool| {
+        let run = |args: &[&str]| {
+            let output = Command::new(env!("CARGO_BIN_EXE_brain"))
+                .args(args)
+                .env("HOME", server.home())
+                .env("NO_COLOR", "1")
+                .env_remove("XDG_CONFIG_HOME")
+                .output()
+                .unwrap();
+            assert!(output.status.success(), "{output:?}");
+            String::from_utf8(output.stdout).unwrap()
+        };
+        let expected = if activity == "idle" {
+            "idle"
+        } else {
+            "waiting for the server"
+        };
+        let server_json: serde_json::Value =
+            serde_json::from_str(&status(server.home(), &["--json"])).unwrap();
+        let row = server_json["tuis"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|tui| tui["workspace"] == "personal")
+            .unwrap();
+        assert_eq!(row["receiver"], activity);
+        for args in [
+            &["-b", "personal", "receiver", "status"][..],
+            &["-b", "personal", "receiver"][..],
+        ] {
+            assert!(run(args).contains(expected));
+        }
+        for args in [
+            &["-b", "personal", "receiver", "status", "--json"][..],
+            &["-b", "personal", "receiver", "--json"][..],
+        ] {
+            let json: serde_json::Value = serde_json::from_str(&run(args)).unwrap();
+            assert_eq!(json["workspaces"][0]["activity"], activity);
+            if background {
+                assert_eq!(json["workspaces"][0]["tui_live"], true);
+                assert_eq!(json["workspaces"][0]["accepting"], true);
+            }
+        }
+    };
+    check("waiting-for-server", true);
+    resume.wait();
+    register.join().unwrap();
+    check("idle", false);
+    server.client.unregister(personal.lease_id).unwrap();
+    let connected = Arc::new(Barrier::new(2));
+    let resume = Arc::new(Barrier::new(2));
+    let client = server.client.clone();
+    let mut registration = personal.registration(server.generation);
+    let gate = Gate(Arc::clone(&connected), Arc::clone(&resume));
+    let reconnect = std::thread::spawn(move || {
+        client
+            .connect_and_register_with_gate(&mut registration, gate)
+            .unwrap();
+    });
+    connected.wait();
+    check("waiting-for-server", false);
+    resume.wait();
+    reconnect.join().unwrap();
+    check("idle", false);
+}

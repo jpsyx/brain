@@ -185,7 +185,11 @@ pub(crate) enum OwnerRow {
 
 impl OwnerRow {
     /// Reads files only: no process is looked at and nothing is written.
-    fn read(workspace_id: crate::workspace::WorkspaceId, enabled: bool, registered: bool) -> Self {
+    fn read(
+        workspace_id: crate::workspace::WorkspaceId,
+        enabled: bool,
+        registered: &dyn Fn(crate::ownership::model::TuiId) -> Option<bool>,
+    ) -> Self {
         let owner = crate::command::server::release::computer().and_then(|computer| {
             Ok(computer.receiver_owner(&workspace_id.to_string(), enabled, registered)?)
         });
@@ -233,19 +237,57 @@ pub(crate) fn read_receiver_status(
     let enabled = receiver_enabled(context)?;
     let client = crate::server::lifecycle::ServerClient::default();
     let live_status = client.workspace_status(context.workspace.id())?;
-    Ok(status_of(context.workspace.id(), enabled, live_status))
+    Ok(status_of(
+        &client,
+        context.workspace.id(),
+        enabled,
+        live_status,
+    ))
 }
 
-/// Everything one status question needs, from one answer of the server.
+/// Project workspace status and a generation-bound registration list.
 pub(super) fn status_of(
+    client: &crate::server::control::ServerClient,
     workspace_id: crate::workspace::WorkspaceId,
     enabled: bool,
     live: Option<crate::server::control::WorkspaceStatusSnapshot>,
 ) -> ReceiverStatus {
     let live_enabled = live.and_then(|status| status.receiver_enabled);
+    let registrations = live.map(|status| {
+        client
+            .live_tuis(status.generation)
+            .unwrap_or_else(|_| (Vec::new(), true))
+    });
+    let registered = |id| {
+        registration_of(
+            workspace_id,
+            id,
+            registrations
+                .as_ref()
+                .map(|(tuis, omitted)| (tuis.as_slice(), *omitted)),
+        )
+    };
     ReceiverStatus {
-        owner: OwnerRow::read(workspace_id, enabled, live_enabled.is_some()),
+        owner: OwnerRow::read(workspace_id, enabled, &registered),
         ..receiver_status(enabled, live.is_some(), live_enabled)
+    }
+}
+
+fn registration_of(
+    workspace_id: crate::workspace::WorkspaceId,
+    id: crate::ownership::model::TuiId,
+    registrations: Option<(&[crate::server::lifecycle::LiveTui], bool)>,
+) -> Option<bool> {
+    match registrations {
+        Some((tuis, _))
+            if tuis
+                .iter()
+                .any(|tui| tui.tui_id == id && tui.workspace_id == workspace_id) =>
+        {
+            Some(true)
+        }
+        Some((_, true)) => None,
+        None | Some((_, false)) => Some(false),
     }
 }
 

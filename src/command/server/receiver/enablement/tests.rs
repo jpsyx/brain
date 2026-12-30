@@ -182,3 +182,42 @@ fn committed_intent_survives_a_failed_live_refresh() {
     let saved = RegistryStore::load_from(store.path()).expect("saved registry");
     assert!(saved.workspaces[&WorkspaceName::parse("personal").unwrap()].receiver_enabled);
 }
+
+#[test]
+fn registration_matches_both_tui_and_workspace_and_respects_omissions() {
+    use crate::ownership::model::TuiId;
+    use crate::server::lifecycle::LiveTui;
+    let workspace = WorkspaceId::parse("8ccd7c41-1b6e-4a3c-b91e-1b0117b77a2b").unwrap();
+    let other = WorkspaceId::parse("e806258e-491a-436d-9db4-a5ca9903e0d4").unwrap();
+    let id = TuiId::new();
+    let other_id = TuiId::new();
+    let tui = LiveTui {
+        tui_id: id,
+        workspace_id: workspace,
+        workspace_name: "personal".into(),
+        tui_pid: 1,
+        receiver_enabled: true,
+        accepting: true,
+    };
+    assert_eq!(
+        super::registration_of(workspace, id, Some((&[], false))),
+        Some(false)
+    );
+    assert_eq!(
+        super::registration_of(workspace, id, Some((&[], true))),
+        None
+    );
+    assert_eq!(
+        super::registration_of(workspace, id, Some((std::slice::from_ref(&tui), true))),
+        Some(true)
+    );
+    assert_eq!(
+        super::registration_of(other, id, Some((std::slice::from_ref(&tui), false))),
+        Some(false)
+    );
+    assert_eq!(
+        super::registration_of(workspace, other_id, Some((&[tui], false))),
+        Some(false)
+    );
+    assert_eq!(super::registration_of(workspace, id, None), Some(false));
+}

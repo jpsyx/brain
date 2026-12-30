@@ -2582,9 +2582,12 @@ uses a read-only selected-workspace bootstrap that validates existing registry,
 manifest, and users bytes through non-recovering readers. It returns the same
 status facts, including `Owner` and `Activity`, without migration, repair, lock creation, skill rendering,
 stamp writes, process election, or live refresh. When a process record names a
-live PID, receiver status sends one generation-bound workspace-status request;
-that response supplies both process lease count and exact-workspace state.
-Transport, protocol, and generation errors remain errors. The server computes
+live PID, receiver status sends a generation-bound workspace-status request;
+that response supplies both process lease count and exact-workspace state. A
+second request lists registered TUIs in that generation, so the owner activity
+matches the exact TUI and workspace rather than a background workspace lease.
+An incomplete list leaves registration unknown. Workspace-status transport,
+protocol, and generation errors remain errors; a failed TUI list is unknown. The server computes
 status through immutable lease-table projections, so the answer itself cannot
 advance revisions or change a live lease. Like every control request it first
 removes expired leases, which the next watchdog tick would do anyway. An incomplete workspace must be repaired

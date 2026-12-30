@@ -319,10 +319,14 @@ pub(crate) fn read_work_state(context: &CommandContext) -> ReceiverWorkState {
 
 /// One workspace's live receiver state, or `None` when nobody could answer.
 fn live_status(enabled: bool, workspace_id: WorkspaceId) -> Option<ReceiverStatus> {
-    let live = crate::server::lifecycle::ServerClient::default()
-        .workspace_status(workspace_id)
-        .ok()?;
-    Some(super::enablement::status_of(workspace_id, enabled, live))
+    let client = crate::server::lifecycle::ServerClient::default();
+    let live = client.workspace_status(workspace_id).ok()?;
+    Some(super::enablement::status_of(
+        &client,
+        workspace_id,
+        enabled,
+        live,
+    ))
 }
 
 #[cfg(test)]

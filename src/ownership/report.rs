@@ -62,6 +62,7 @@ pub enum Activity {
     AnsweringEmail,
     AnsweringSms,
     WaitingForServer,
+    Unknown,
 }
 
 impl Activity {
@@ -73,6 +74,7 @@ impl Activity {
             Self::AnsweringEmail => "answering an email",
             Self::AnsweringSms => "answering an SMS",
             Self::WaitingForServer => "waiting for the server",
+            Self::Unknown => "unknown",
         }
     }
 
@@ -169,7 +171,7 @@ impl Home {
         &self,
         workspace_id: &str,
         enabled: bool,
-        registered: bool,
+        registered: &dyn Fn(TuiId) -> Option<bool>,
     ) -> Result<Option<ReceiverOwner>, RecordError> {
         let contents = self.contents()?;
         let (mut live, mut unchecked) = (None, false);
@@ -191,9 +193,18 @@ impl Home {
                 "a TUI's live lock could not be checked".to_owned(),
             ));
         }
-        Ok(live.map(|tui| ReceiverOwner {
-            tui_id: tui.tui_id,
-            activity: Activity::of(answering(tui, &contents), enabled, Some(registered)),
+        Ok(live.map(|tui| {
+            let answering = answering(tui, &contents);
+            let registered = registered(tui.tui_id);
+            let activity = if answering.is_none() && enabled && registered.is_none() {
+                Activity::Unknown
+            } else {
+                Activity::of(answering, enabled, registered)
+            };
+            ReceiverOwner {
+                tui_id: tui.tui_id,
+                activity,
+            }
         }))
     }
 

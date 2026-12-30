@@ -1166,7 +1166,7 @@ first move is a failing test that reproduces it, *then* the fix.
   it retains every child PID and proves that each exact matching log subset is
   unchanged afterward, including pre-existing names from PID reuse. It also
   compares the exact control-socket identity, checks that absent-server probes
-  create no server state, and pins the receiver status rows, including `Owner` and `Activity`. Mutation tests
+  create no server state, and pins the receiver status rows, including `Owner` and `Activity`. Ownership and receiver unit tests cover exact TUI and workspace registration, incomplete lists, and background-only workspace leases. Mutation tests
   replace a socket with a same-mode socket and rewrite a same-size reused-PID
   log, proving both observers fail on the defects they guard. Exact lease-table
   tests prove both process and workspace status leave expired leases, authority revisions,
