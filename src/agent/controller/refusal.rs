@@ -1,7 +1,7 @@
 //! Private hook refusals, compared by publication identity when forgotten.
 
 use super::watch::{WatchedLaunch, read_private};
-use crate::ownership::model::NativeConversation;
+use crate::ownership::model::{BindingReceipt, NativeConversation};
 use serde::Deserialize;
 use std::os::unix::fs::{MetadataExt as _, OpenOptionsExt as _};
 
@@ -11,6 +11,10 @@ const REFUSED: &str = "binding-refused.json";
 pub(crate) struct Refusal {
     pub(crate) conversation: NativeConversation,
     pub(crate) unavailable: bool,
+    pub(crate) binding_failed: bool,
+    pub(crate) previous_revision: Option<i64>,
+    pub(crate) revision: Option<i64>,
+    observed_binding: Option<BindingReceipt>,
     publication: (u64, u64, i64, i64, i64, i64, u64),
 }
 
@@ -19,6 +23,8 @@ struct Report {
     launch_nonce: String,
     session_id: String,
     reason: String,
+    previous_revision: Option<i64>,
+    revision: Option<i64>,
 }
 
 impl WatchedLaunch {
@@ -47,7 +53,15 @@ impl WatchedLaunch {
         let report: Report = serde_json::from_slice(&bytes).ok()?;
         if report.launch_nonce != self.nonce
             || report.session_id.is_empty()
-            || !matches!(report.reason.as_str(), "conflict" | "unavailable")
+            || report.session_id.chars().any(char::is_control)
+            || report
+                .previous_revision
+                .is_some_and(|revision| revision <= 0)
+            || report.revision.is_some_and(|revision| revision <= 0)
+            || !matches!(
+                report.reason.as_str(),
+                "conflict" | "unavailable" | "binding-failed"
+            )
         {
             return None;
         }
@@ -56,26 +70,32 @@ impl WatchedLaunch {
                 frontend: self.frontend,
                 native_id: report.session_id,
             },
-            unavailable: report.reason == "unavailable",
+            unavailable: report.reason != "conflict",
+            binding_failed: report.reason == "binding-failed",
+            previous_revision: report.previous_revision,
+            revision: report.revision,
+            observed_binding: self.bound(),
             publication,
         })
     }
 
     pub(crate) fn still_refused(&self, refusal: &Refusal) -> bool {
-        self.lifecycle_dir
-            .join(REFUSED)
-            .symlink_metadata()
-            .is_ok_and(|m| {
-                (
-                    m.dev(),
-                    m.ino(),
-                    m.ctime(),
-                    m.ctime_nsec(),
-                    m.mtime(),
-                    m.mtime_nsec(),
-                    m.len(),
-                ) == refusal.publication
-            })
+        self.bound() == refusal.observed_binding
+            && self
+                .lifecycle_dir
+                .join(REFUSED)
+                .symlink_metadata()
+                .is_ok_and(|m| {
+                    (
+                        m.dev(),
+                        m.ino(),
+                        m.ctime(),
+                        m.ctime_nsec(),
+                        m.mtime(),
+                        m.mtime_nsec(),
+                        m.len(),
+                    ) == refusal.publication
+                })
     }
 
     /// Shares the hook's publication lock. This runs only on a worker.

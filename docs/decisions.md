@@ -8491,3 +8491,7 @@ are due, and every Brain upgrade makes them due. A symlinked root therefore
 works only until the next upgrade; that was already so before 0.125.0.
 Removing leftover OpenCode files is optional, so it skips such a root instead of
 stopping the command.
+
+## An acquired claim is not a completed Start binding (2026-12-30)
+
+The frontend has already switched when Start runs. Workspace contention and receipt failures therefore request normal controller shutdown even when this launch acquired the target claim. Dropping that claim, or treating it alone as proof of success, would leave a silently active writer. Operational reports retain only exact launch/session identity and nullable receipt/claim revisions. Current final receipt proof makes an older failure obsolete. Workspace connections close before the independent failure check, and acquired claims remain until shutdown. When compensation cannot commit, the existing pending proof is retained for exact later settlement rather than erasing committed recovery evidence.

@@ -38,6 +38,26 @@ pub enum RefusalVerdict {
 }
 
 impl Ownership {
+    /// A final receipt is current either before or immediately after its bind.
+    /// Claims alone do not prove that workspace and receipt publication finished.
+    pub(crate) fn binding_is_current(&self, receipt: &BindingReceipt) -> Result<bool, RecordError> {
+        self.with_record(|record| {
+            Ok(record
+                .owner_of(&receipt.conversation)?
+                .is_some_and(|owner| {
+                    let launch = owner.launch;
+                    launch.tui_id == self.tui_id()
+                        && launch.tui_id == receipt.tui_id
+                        && launch.launch_nonce == receipt.launch_nonce
+                        && matches!(launch.state, LaunchState::Spawning | LaunchState::Running)
+                        && (launch.revision == receipt.revision
+                            || (receipt.revision.checked_add(1) == Some(launch.revision)
+                                && launch.native_id.as_deref()
+                                    == Some(&receipt.conversation.native_id)))
+                }))
+        })
+    }
+
     /// Settle launches of dead TUIs. Uses its own connection, because stopping
     /// an agent can take seconds.
     pub fn recover(

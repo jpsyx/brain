@@ -279,12 +279,13 @@ class Hooks(unittest.TestCase):
     self.assertIsNotNone(launch.refusal)
     self.assertEqual((launch.claims, launch.refusal["reason"]), (["old"], "conflict"))
 
-  def test_a_claim_is_dropped_when_the_receipt_cannot_be_written(self):
+  def test_a_failed_receipt_keeps_protection_until_the_controller_stops(self):
     launch = self.launch()
     launch.start("old")
     os.mkdir(os.path.join(launch.lifecycle, "binding-receipt.pending.json"))
     launch.start("new")
-    self.assertEqual((launch.claims, launch.saved), (["old"], ("old", ["old"])))
+    self.assertEqual((launch.claims, launch.saved), (["new", "old"], ("old", ["old"])))
+    self.assertEqual(launch.refusal["reason"], "binding-failed")
 
   def test_both_hooks_carry_the_same_ownership_code(self):
     def functions(name):

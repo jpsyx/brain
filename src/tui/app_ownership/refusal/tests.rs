@@ -14,6 +14,20 @@ fn notice(launch: &WatchedLaunch, id: &str, reason: &str) {
     std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o600)).unwrap();
 }
 
+fn receipt(launch: &WatchedLaunch, id: &str, revision: i64) -> serde_json::Value {
+    serde_json::json!({
+        "schema_version": 1, "tui_id": launch.tui_id.to_string(),
+        "launch_nonce": launch.nonce, "frontend": launch.frontend.as_str(),
+        "session_id": id, "revision": revision
+    })
+}
+
+fn publish_receipt(launch: &WatchedLaunch, value: &serde_json::Value) {
+    let path = launch.lifecycle_dir.join("binding-receipt.json");
+    std::fs::write(&path, value.to_string()).unwrap();
+    std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o600)).unwrap();
+}
+
 #[test]
 fn the_record_decides_refusals_for_all_frontends_and_keeps_live_owners() {
     for frontend in AgentKind::ALL {
@@ -25,7 +39,8 @@ fn the_record_decides_refusals_for_all_frontends_and_keeps_live_owners() {
             identity.frontend = frontend;
             ownership.claim(identity).unwrap()
         };
-        let _mine = claim(&mine, "mine", "ours");
+        let mut lease = claim(&mine, "mine", "ours");
+        lease.mark_spawning().unwrap();
         let _other = claim(&other, "other", "held");
         let dir = home.path().join("launch");
         std::fs::create_dir(&dir).unwrap();
@@ -52,9 +67,13 @@ fn the_record_decides_refusals_for_all_frontends_and_keeps_live_owners() {
         assert_eq!(judge(&mine, &launch).unwrap().1, Stop::FreeNow);
         notice(&launch, "nobody", "unavailable");
         assert_eq!(judge(&mine, &launch).unwrap().1, Stop::Unprotected);
-        notice(&launch, "ours", "conflict");
-        assert!(judge(&mine, &launch).is_none());
-        assert!(!launch.was_refused());
+        let revision = record.launch("mine").unwrap().unwrap().launch.revision;
+        publish_receipt(&launch, &receipt(&launch, "ours", revision));
+        for reason in ["conflict", "unavailable"] {
+            notice(&launch, "ours", reason);
+            assert!(judge(&mine, &launch).is_none());
+            assert!(!launch.was_refused());
+        }
         // Only a refused switch stops a launch when the record is lost.
         std::fs::remove_file(&mine.record_file().path).unwrap();
         assert!(judge(&mine, &launch).is_none());
@@ -150,5 +169,90 @@ fn a_disconnected_refusal_check_retries_without_treating_the_file_as_authority()
             "refusal check never retried"
         );
         std::thread::yield_now();
+    }
+}
+
+#[test]
+fn a_binding_failure_needs_exact_current_proof_even_when_the_claim_is_ours() {
+    use crate::ownership::schema::Record;
+    for frontend in AgentKind::ALL {
+        for role in [
+            SessionRole::Main,
+            SessionRole::Additional,
+            SessionRole::Skill,
+            SessionRole::Email,
+            SessionRole::Sms,
+        ] {
+            let home = tempfile::tempdir_in("/tmp").unwrap();
+            let mine = owned::ownership(home.path(), "brain", true, std::process::id());
+            let mut identity = owned::identity("mine", "old", role);
+            identity.frontend = frontend;
+            let mut lease = mine.claim(identity).unwrap();
+            lease.mark_spawning().unwrap();
+            let directory = tempfile::tempdir_in("/tmp").unwrap();
+            std::fs::set_permissions(directory.path(), std::fs::Permissions::from_mode(0o700))
+                .unwrap();
+            let launch = WatchedLaunch {
+                tui_id: mine.tui_id(),
+                nonce: "mine".into(),
+                frontend,
+                lifecycle_dir: directory.path().to_owned(),
+            };
+            let mut record = Record::open(home.path(), owned::BOOT).unwrap();
+            let conversation = crate::ownership::model::NativeConversation {
+                frontend,
+                native_id: "new".into(),
+            };
+            record.add_claim(&conversation, "mine").unwrap();
+            let revision = record.launch("mine").unwrap().unwrap().launch.revision;
+            let failure = serde_json::json!({"launch_nonce":"mine", "session_id":"new",
+                "reason":"binding-failed", "previous_revision":revision - 1, "revision":revision});
+            let refusal_path = directory.path().join("binding-refused.json");
+            for reason in ["unavailable", "conflict"] {
+                notice(&launch, "new", reason);
+                assert_eq!(judge(&mine, &launch).expect(reason).1, Stop::Unprotected);
+            }
+            std::fs::write(&refusal_path, failure.to_string()).unwrap();
+            let (checked, reason) = judge(&mine, &launch).expect("failure must stop");
+            assert_eq!(reason, Stop::Unprotected);
+            assert!(launch.still_refused(&checked));
+            let proof = receipt(&launch, "new", revision);
+            for (key, wrong) in [
+                ("revision", serde_json::json!(revision - 1)),
+                ("revision", serde_json::json!(revision + 1)),
+                ("session_id", serde_json::json!("old")),
+                ("launch_nonce", serde_json::json!("other")),
+                ("tui_id", serde_json::json!("other")),
+                ("schema_version", serde_json::json!(2)),
+            ] {
+                let mut invalid = proof.clone();
+                invalid[key] = wrong;
+                publish_receipt(&launch, &invalid);
+                assert_eq!(judge(&mine, &launch).expect(key).1, Stop::Unprotected);
+            }
+            publish_receipt(&launch, &proof);
+            assert!(!launch.still_refused(&checked));
+            assert!(judge(&mine, &launch).is_none());
+            assert!(!launch.was_refused());
+
+            // A newer switch finished, including the post-receipt bind.
+            std::fs::write(&refusal_path, failure.to_string()).unwrap();
+            std::fs::set_permissions(&refusal_path, std::fs::Permissions::from_mode(0o600))
+                .unwrap();
+            let next = crate::ownership::model::NativeConversation {
+                frontend,
+                native_id: "later".into(),
+            };
+            record.add_claim(&next, "mine").unwrap();
+            let snapshot = record.launch("mine").unwrap().unwrap().launch;
+            publish_receipt(&launch, &receipt(&launch, "later", snapshot.revision));
+            assert!(
+                record
+                    .settle_rotation(mine.tui_id(), &snapshot, &launch.bound().unwrap())
+                    .unwrap()
+            );
+            assert!(judge(&mine, &launch).is_none());
+            assert!(!launch.was_refused());
+        }
     }
 }

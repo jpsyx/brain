@@ -3667,7 +3667,10 @@ rejects unversioned, mismatched, shared, linked, oversized or malformed receipts
 it passes the captured revision through unchanged.
 
 `binding-refused.json` is a private atomic JSON object containing only
-`launch_nonce`, `session_id`, and `reason` (`conflict` or `unavailable`). An
+`launch_nonce`, `session_id`, and `reason` (`conflict`, `unavailable`, or
+`binding-failed`). A `binding-failed` report also has nullable positive integer
+`previous_revision` and `revision` fields. These contain the preceding final
+receipt revision and the failed claim revision, never synthesized authority. An
 allowed Start removes only the exact prior notice it observed. Publication and
 compare-and-clear share a private `binding-refused.lock` filesystem lock so later
 refusals survive. A lost-record fallback accepts only a valid

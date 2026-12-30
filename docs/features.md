@@ -3495,6 +3495,8 @@ When a running tab switches into a conversation that another TUI owns, Brain che
 
 If reopening a stopped manual tab fails during launch setup, Brain removes the tab and keeps its saved conversation available through **Retry failed session**. The stopped tab names the workspace and tab that own the conversation. If a leftover owner was proven stopped and cleared, it says to reopen the previous conversation and switch again. If ownership could not be checked, it says, “Brain could not protect this conversation, so it was stopped.” A shutdown that cannot yet confirm exit keeps the tab Closing and retains its controller and claims for retry. Shutdown waits do not block navigation. Text typed immediately after the refused switch can be lost; ordinary typing in the stopped tab is ignored.
 
+A workspace database or launch-receipt failure during a conversation switch also stops the affected agent. Acquired claims remain protected until shutdown. The saved conversation stays unchanged when rollback succeeds; if the workspace transition already committed and cannot be compensated, its exact pending binding is retained for recovery. A later successful binding prevents an older failure from stopping the current conversation.
+
 ### Clearing a stuck session
 
 A session is stuck when its TUI ended and Brain cannot prove that its agent stopped. Its conversation cannot be opened until it is cleared.

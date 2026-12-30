@@ -4076,3 +4076,5 @@ pi and delegated receiver bridges accept the same grant version.
 - **Change log (2026-12-30, 0.128.9)** Corrected manual restore to check the saved conversation's ownership when the frontend declines resume.
 
 - **Change log (2026-12-30, 0.128.14):** Reconciled the M3 ownership module map and authority diagram with the implemented read-only report, corrected the receiver hold module map, and recorded the actual status and output contracts.
+
+- **Change log (2026-12-30, 0.128.15):** Operational Start failures retain acquired claims and close workspace transactions before exact grant/revision revalidation and content-free failure publication. Failed compensation retains pending binding evidence. Refusal judgment requires current final binding proof before dismissing an owned but incomplete operational failure, and final application rejects changed receipt evidence.

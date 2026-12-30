@@ -466,7 +466,9 @@ def _claim_native(grant: dict, session_id: str) -> tuple[str, dict | None]:
       "SELECT state, revision FROM launches WHERE launch_nonce = ? AND tui_id = ? AND frontend = ? AND workspace_id = ?",
       (nonce, grant.get("tui_id"), frontend, grant["workspace_id"]),
     ).fetchone()
-    if launch is None or launch[0] not in ("spawning", "running") or type(launch[1]) is not int or launch[1] < 1:
+    if launch is None or launch[0] not in ("spawning", "running"):
+      return "stale", None
+    if type(launch[1]) is not int or launch[1] < 1:
       return "unavailable", None
     added = conn.execute(
       "INSERT INTO claims (frontend, native_id, launch_nonce, claimed_at) VALUES (?, ?, ?, ?) ON CONFLICT DO NOTHING",
@@ -570,7 +572,7 @@ def _refusal_identity(lifecycle_dir: str) -> tuple | None:
   return None
 
 
-def _update_refusal(lifecycle_dir: str, payload: dict | None, prior: tuple | None = None) -> None:
+def _update_refusal(lifecycle_dir: str, payload: dict | None, prior: tuple | None = None, authorize=None) -> None:
   # Stop may refuse independently of workspace availability. Serialize its
   # publication with Start's compare-and-clear, without acquiring any DB lock.
   import fcntl
@@ -581,6 +583,8 @@ def _update_refusal(lifecycle_dir: str, payload: dict | None, prior: tuple | Non
     if not _private_reg_ok(os.fstat(descriptor)):
       return
     fcntl.flock(descriptor, fcntl.LOCK_EX)
+    if authorize is not None and not authorize():
+      return
     if payload is not None:
       _atomic_write_private_json(lifecycle_dir, "binding-refused.json", payload)
     elif prior is not None and _refusal_identity(lifecycle_dir) == prior:
@@ -594,7 +598,8 @@ def _update_refusal(lifecycle_dir: str, payload: dict | None, prior: tuple | Non
 
 def _write_refusal(lifecycle_dir: str, nonce: str, session_id: str, reason: str) -> None:
   """Content-free notice; the TUI independently verifies this launch's refusal."""
-  _update_refusal(lifecycle_dir, {"launch_nonce": nonce, "session_id": session_id, "reason": reason})
+  if reason in ("conflict", "unavailable"):
+    _update_refusal(lifecycle_dir, {"launch_nonce": nonce, "session_id": session_id, "reason": reason})
 
 
 def _protect_turn(session_id: str) -> bool:

@@ -69,15 +69,31 @@ pub(super) struct CheckedStop {
 fn judge(ownership: &Ownership, launch: &WatchedLaunch) -> Option<(crate::agent::Refusal, Stop)> {
     let report = launch.refusal()?;
     let bound = launch.bound();
+    let completed = bound.as_ref().is_some_and(|receipt| {
+        let superseded = if report.binding_failed {
+            report
+                .previous_revision
+                .is_none_or(|revision| receipt.revision > revision)
+                && report.revision.is_none_or(|revision| {
+                    receipt.revision > revision
+                        || (receipt.revision == revision
+                            && receipt.conversation == report.conversation)
+                })
+        } else {
+            receipt.conversation == report.conversation
+        };
+        superseded && ownership.binding_is_current(receipt).unwrap_or(false)
+    });
+    if completed {
+        launch.forget(&report);
+        return None;
+    }
     let result = ownership.judge_refusal(&launch.nonce, &report.conversation);
     if launch.refusal().as_ref() != Some(&report) || launch.bound() != bound {
         return None;
     }
     let stop = match result {
-        Ok(RefusalVerdict::Ours) => {
-            launch.forget(&report);
-            return None;
-        }
+        Ok(RefusalVerdict::Ours) => Stop::Unprotected,
         Ok(RefusalVerdict::OpenElsewhere { workspace, title }) => {
             Stop::OpenElsewhere { workspace, title }
         }

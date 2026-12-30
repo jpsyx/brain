@@ -18,7 +18,7 @@ paused = False
 
 def trace(frame, event, arg):
     global paused
-    if not paused and event == "line" and frame.f_code is hook.main.__code__ and "target" in frame.f_locals:
+    if not paused and event == "line" and frame.f_code is hook._start_workspace.__code__ and "target" in frame.f_locals:
         paused = True
         Path(os.environ["BRAIN_TEST_READY"]).touch()
         while not Path(os.environ["BRAIN_TEST_GO"]).exists():
