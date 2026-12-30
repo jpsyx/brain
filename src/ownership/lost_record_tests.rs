@@ -238,3 +238,31 @@ fn retained_handles_require_the_original_witness_for_every_operation() {
             .unwrap();
     }
 }
+
+#[test]
+fn retained_handles_refuse_a_valid_note_larger_than_eight_kib() {
+    let home = tempfile::tempdir().unwrap();
+    let live = ownership(home.path(), "brain", true, std::process::id());
+    let mut lease = main_of(&live, "claimed").unwrap();
+    let record = Record::open(home.path(), BOOT).unwrap();
+    let path = super::witness::witness_path(home.path(), BOOT);
+    let mut note = std::fs::read(&path).unwrap();
+    note.resize(8192, b' ');
+    std::fs::write(&path, &note).unwrap();
+    record.file.require_current().unwrap();
+    record.contents().unwrap();
+    let before = std::fs::read(&record.file.path).unwrap();
+
+    note.push(b' ');
+    std::fs::write(&path, &note).unwrap();
+    assert!(is_lost(&record.file.require_current()));
+    assert!(is_lost(&record.contents()));
+    assert!(is_lost(&live.record_file().require_current()));
+    assert!(is_lost(&lease.mark_spawning()));
+    assert_eq!(std::fs::read(&record.file.path).unwrap(), before);
+
+    note.truncate(8192);
+    std::fs::write(&path, &note).unwrap();
+    record.file.require_current().unwrap();
+    lease.mark_spawning().unwrap();
+}

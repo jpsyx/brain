@@ -2978,8 +2978,11 @@ witness note naming the same record ID and inode. Existing `Record` and
 `Ownership` handles, launch leases, final spawn and guard-stop checks, and
 heartbeat re-registration all use that boundary. The check reuses the bounded
 nonblocking witness reader without a database query, process probe, or writer
-lock. Losing only the note therefore has the same effect as losing the record;
-restoring its exact original contents and private permissions permits reuse.
+lock. Notes exceeding 8192 bytes are lost authority, matching the hooks. The
+reader limits actual reads to 8193 bytes, so growth after the metadata check
+cannot cause an unbounded read. Losing only the note therefore has the same
+effect as losing the record; restoring its exact original contents and private
+permissions permits reuse.
 
 `startup_migration::live` exposes `LiveGuard::lock_name` and `lock_held` so
 ownership can inspect whether a TUI's kernel-flocked live lock is still held
@@ -4096,3 +4099,5 @@ pi and delegated receiver bridges accept the same grant version.
 - **Change log (2026-12-30, 0.128.16)** Corrected the refusal checks for tab renames and delayed process metadata during and after binding. Claim release still requires the exact revision.
 
 - **Change log (2026-12-30, 0.128.17):** Retained ownership handles and both lifecycle hooks now require the original boot authority note at every record check. Hooks derive its location from the existing grant path, preserving grant compatibility and exact already-bound completion.
+
+- **Change log (2026-12-30, 0.128.18):** Capped Rust witness notes at 8192 bytes, matching the hooks, with a limit-plus-one read that also rejects growth after metadata inspection.

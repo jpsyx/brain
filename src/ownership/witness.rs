@@ -18,6 +18,7 @@ use super::schema::fs::{classify_path_error, create_private_dir, verify_director
 
 const LOCK_LIMIT: Duration = Duration::from_secs(5);
 const LOCK: &str = "lock";
+const MAX_NOTE_BYTES: u64 = 8192;
 pub(super) const READ_RETRY_LIMIT: usize = 64;
 
 /// What the note of one boot says.
@@ -86,7 +87,7 @@ fn read_with_after_open(
             Ok(_) | Err(_) => return Err(RecordError::Lost),
         }
 
-        let mut file = match OpenOptions::new()
+        let file = match OpenOptions::new()
             .read(true)
             .custom_flags(nix::libc::O_NOFOLLOW | nix::libc::O_NONBLOCK)
             .open(&path)
@@ -109,9 +110,14 @@ fn read_with_after_open(
         if found.nlink() == 0 {
             continue;
         }
+        if found.len() > MAX_NOTE_BYTES {
+            return Err(RecordError::Lost);
+        }
 
         let mut bytes = Vec::new();
-        if file.read_to_end(&mut bytes).is_err() {
+        // One extra byte detects growth after the metadata check.
+        let mut limited = file.take(MAX_NOTE_BYTES + 1);
+        if limited.read_to_end(&mut bytes).is_err() || limited.limit() == 0 {
             return Err(RecordError::Lost);
         }
         // Serde also accepts positional structs. Only an object can name
