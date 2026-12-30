@@ -33,6 +33,7 @@ mod claims {
     use super::*;
 
     include!("tests/claims.rs");
+    include!("tests/claim_hold.rs");
 }
 
 mod conversation {

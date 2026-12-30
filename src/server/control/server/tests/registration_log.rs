@@ -89,6 +89,18 @@ impl Refused {
     /// The answer, and the one line the server logged. Neither names anything
     /// private: the TUI logs the answer too.
     fn ask(self, request: impl FnOnce(LeaseRegistration) -> ControlRequest) -> (String, String) {
+        let (response, line) = self.ask_within(Duration::from_secs(5), request);
+        let ControlResponse::Rejected { message } = response else {
+            panic!("the request was not refused: {response:?}");
+        };
+        (message, line)
+    }
+
+    fn ask_within(
+        self,
+        time: Duration,
+        request: impl FnOnce(LeaseRegistration) -> ControlRequest,
+    ) -> (ControlResponse, String) {
         let private = [
             self.registration.lease_id.to_string(),
             self.registration.ingress_id.to_string(),
@@ -103,22 +115,20 @@ impl Refused {
                 &shared,
                 request,
                 Instant::now(),
-                Instant::now() + Duration::from_secs(5),
+                Instant::now() + time,
             ));
         });
-        let Some(ControlResponse::Rejected { message }) = response else {
-            panic!("the request was not refused: {response:?}");
-        };
+        let response = response.unwrap();
         for private in private {
             assert!(!logs.join("\n").contains(&private), "{logs:?}");
-            assert!(!message.contains(&private), "{message}");
+            assert!(!format!("{response:?}").contains(&private), "{response:?}");
         }
         let mut rejections = logs
             .into_iter()
             .filter(|line| line.contains("shared-server control rejected"))
             .collect::<Vec<_>>();
         assert_eq!(rejections.len(), 1, "{rejections:?}");
-        (message, rejections.remove(0))
+        (response, rejections.remove(0))
     }
 }
 
@@ -171,21 +181,144 @@ fn a_registration_refused_by_the_lease_table_logs_a_fixed_reason() {
     }
 }
 
+fn heartbeat(
+    LeaseRegistration {
+        generation,
+        lease_id,
+        ..
+    }: LeaseRegistration,
+) -> ControlRequest {
+    ControlRequest::Heartbeat {
+        generation,
+        lease_id,
+    }
+}
+
+fn stop_ingress(
+    LeaseRegistration {
+        generation,
+        lease_id,
+        ..
+    }: LeaseRegistration,
+) -> ControlRequest {
+    ControlRequest::StopIngress {
+        generation,
+        lease_id,
+    }
+}
+
+fn refresh_enabled(
+    LeaseRegistration {
+        generation,
+        workspace_id,
+        ..
+    }: LeaseRegistration,
+) -> ControlRequest {
+    ControlRequest::RefreshEnabled {
+        generation,
+        workspace_id,
+    }
+}
+
+type Ask = fn(LeaseRegistration) -> ControlRequest;
+
 #[test]
 fn a_request_for_a_lease_that_is_gone_logs_and_answers_without_its_id() {
-    for request in [
-        (|asked| ControlRequest::Heartbeat {
-            generation: asked.generation,
-            lease_id: asked.lease_id,
-        }) as fn(LeaseRegistration) -> ControlRequest,
-        |asked| ControlRequest::StopIngress {
-            generation: asked.generation,
-            lease_id: asked.lease_id,
-        },
+    for (op, request) in [
+        ("op=heartbeat", heartbeat as Ask),
+        ("op=stop-ingress", stop_ingress),
     ] {
         let (message, line) = Refused::new().ask(request);
 
         assert_eq!(message, "this lease is not live");
-        assert!(line.ends_with("rejected reason=lease-not-live"), "{line}");
+        let expected = format!("rejected {op} reason=lease-not-live");
+        assert!(line.ends_with(&expected), "{line}");
+    }
+}
+
+#[test]
+fn a_request_for_another_server_logs_what_was_asked() {
+    for (op, request) in [
+        ("op=register", ControlRequest::Register as Ask),
+        ("op=heartbeat", heartbeat),
+    ] {
+        let mut refused = Refused::new();
+        refused.registration.generation = ServerGeneration::new();
+
+        let (response, line) = refused.ask_within(Duration::from_secs(5), request);
+
+        assert_eq!(response, ControlResponse::StaleGeneration);
+        let expected = format!("rejected {op} reason=stale-generation");
+        assert!(line.ends_with(&expected), "{line}");
+    }
+}
+
+#[test]
+fn a_request_that_ran_out_of_time_logs_what_was_asked() {
+    for (op, request) in [
+        ("op=register", ControlRequest::Register as Ask),
+        ("op=background-start", ControlRequest::BackgroundStart),
+        ("op=refresh-enabled", refresh_enabled),
+        ("op=stop-ingress", stop_ingress),
+    ] {
+        let (_, line) = Refused::new().ask_within(Duration::ZERO, request);
+
+        let expected = format!("rejected {op} reason=deadline");
+        assert!(line.ends_with(&expected), "{line}");
+    }
+}
+
+/// The cause of this refusal names the registry file.
+#[test]
+fn a_refresh_refused_over_its_registry_logs_no_path() {
+    let refused = Refused::new();
+    std::fs::write(refused.home.path().join("env.json"), "broken").unwrap();
+
+    let (message, line) = refused.ask(refresh_enabled);
+
+    assert!(line.contains("rejected op=refresh-enabled reason=error"));
+    assert!(line.ends_with(&message), "{line}");
+}
+
+#[test]
+fn a_refresh_refused_by_the_lease_table_logs_a_fixed_reason() {
+    let mut refused = Refused::occupied();
+    refused
+        .server
+        .leases
+        .exhaust_authority_for_test(workspace_id());
+    let mut registry = registry_with_receiver(false);
+    for record in registry.workspaces.values_mut() {
+        record.root.clone_from(&refused.root);
+    }
+    RegistryStore::from_path(refused.home.path().join("env.json"))
+        .replace(&registry)
+        .unwrap();
+
+    let (_, line) = refused.ask(refresh_enabled);
+
+    assert!(line.contains("rejected op=refresh-enabled reason="));
+    assert!(!line.contains("reason=error"), "{line}");
+}
+
+/// A server that has no shared state yet answers through this path.
+#[test]
+fn a_direct_request_logs_what_was_asked() {
+    for (stale, reason) in [(true, "stale-generation"), (false, "lease-not-live")] {
+        let mut refused = Refused::new();
+        if stale {
+            refused.registration.generation = ServerGeneration::new();
+        }
+        let request = heartbeat(refused.registration.clone());
+
+        let logs = crate::logging::capture_logs(|| {
+            let _ = refused.server.apply(request, Instant::now());
+        });
+
+        let expected = format!("rejected op=heartbeat reason={reason}");
+        assert!(
+            logs.iter().any(|line| line.ends_with(&expected)),
+            "{logs:?}"
+        );
     }
 }

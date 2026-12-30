@@ -8410,8 +8410,21 @@ agents to stop. Starting another message is different: until this TUI has
 registered again, no server knows it, and a server that comes back checks the TUI
 before it accepts it. The receiver therefore reads one flag that the heartbeat
 worker sets after each exchange. The flag starts as true because a TUI registers
-before it builds the app. A job that was being prepared when the server
-disappeared is kept, and its claim is checked again before anything starts.
+before it builds the app.
+
+A job that was being prepared when the server disappeared is given back to the
+queue, and that counts as no attempt. Keeping it was the first idea. It failed:
+a claim lasts 30 seconds and a launch 120, so an outage of two minutes cost an
+ordinary message an attempt and ended a recovery. Renewing both does not help
+either, because the preparation itself has a fixed budget of two minutes. The job
+gets the state `retrying`, due at once, so its next claim starts all limits again.
+A recovery keeps its own five-minute window, so a longer outage still ends it.
+
+A lost ownership record is different. The preparation's cleanup needs that
+record, so the run stays where it is and only its claim and launch deadline are
+renewed. If its budget has ended when the record returns, the job is given back
+in the same way. The launch deadline is what tells the two cases apart: a
+preparation that nobody held reaches it first, and then costs an attempt.
 
 ## A local completion belongs to a registration, not to receiver authority (2026-12-29)
 

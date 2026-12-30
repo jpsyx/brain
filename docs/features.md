@@ -1720,8 +1720,10 @@ former generic `/webhooks/capture` route has been removed.
 Each ready TUI registers a validated live lease, heartbeats it, recovers the
 shared process after a crash, and unregisters on orderly shutdown. A waiting
 message starts only while the shared server has this TUI registered. If the
-server disappears, the message waits until the TUI has registered again; an
-answer that is already running continues. A quit first stops new messages, then
+server disappears, the message waits until the TUI has registered again, and
+that wait costs it no attempt; an answer that is already running continues. Only
+an interrupted answer that Brain is starting again cannot wait longer than its
+five-minute recovery window. A quit first stops new messages, then
 stops the agents, and unregisters last. Provider
 ingress commits the complete immutable job and
 logical conversation to the addressed workspace DB, and only that commit or a
@@ -3418,7 +3420,8 @@ other workspaces, without stopping those workspaces' running agents.
 Every 30 seconds, and after a server reconnect, a worker checks receipts and
 clears proven-stopped claims. If the ownership record is lost or damaged, the
 open TUI reports the problem once and starts no new work; queued messages wait
-and pending receiver preparations retain their cleanup resources. Existing
+and pending receiver preparations retain their cleanup resources. The time they
+wait counts as no failed attempt. Existing
 agents and answer delivery continue. Restoring the exact original record lets
 checks recover; Brain never replaces a lost record during the same boot.
 

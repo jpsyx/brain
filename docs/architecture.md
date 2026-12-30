@@ -445,6 +445,8 @@ choice with a UTF-8-safe recovery prompt capped at 36 KiB. The isolated-tab coor
 uses these operations from the one recurring `App::tick_receiver` call.
 `app_brain/receiver/dispatch.rs` owns delivery reconciliation, restart, held-run,
 recovery-claim, then ordinary-claim tick order;
+`hold.rs` gives a job back to the queue when the server is gone before its agent
+starts, and renews the deadlines of one that waits for the ownership record;
 `recovery.rs` executes exact local cleanup effects, including the persisted
 stale-PID proof required when a restarted App has no local tab;
 `recovery_launch.rs` (with `recovery_launch/probing.rs` and `recovery_launch/preparing.rs`) owns accepted-work resume validation, exact session claim,
@@ -4036,3 +4038,5 @@ pi and delegated receiver bridges accept the same grant version.
 - **Change log (2026-12-29, 0.125.17):** A quit stops new messages first and unregisters only after its agents have stopped and their claims are settled. `HeartbeatWorker` tells the TUI whether the server has it, and `App::receiver_may_start` holds new receiver work until it does.
 
 - **Change log (2026-12-29, 0.125.18):** `server/control/server/rejection.rs` words every log line about a refused control request. A refusal by the lease table has a fixed reason per `LeaseError`, and its message no longer holds a lease or ingress ID, so neither the server's log nor the TUI's does. Refused `brain habits` registrations and registrations that the lease table refuses are logged too.
+
+- **Change log (2026-12-29, 0.125.19):** Corrects 0.125.17: a job that was being prepared when the server disappeared is no longer kept, because its claim and launch deadline ended during the outage. `tui/app_brain/receiver/hold.rs` and `state/receiver/store/claim/hold.rs` give it back without a counted attempt, or renew its deadlines while the ownership record is lost. A `StopIngress` that the server did not confirm is repeated by the heartbeat worker. `ControlRequest::op` names every refused control request in the server's log.

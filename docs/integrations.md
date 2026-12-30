@@ -982,7 +982,9 @@ logged by the server with the short message the TUI gets and, if the ownership
 record could not be used, the reason. The log line names no workspace or file.
 A refusal by the lease table is logged as a fixed reason such as
 `lease-not-live`. Its message names no lease or ingress either, because the TUI
-writes that message to its own log.
+writes that message to its own log. Every refused request is logged with its
+name as `op=`, also when it was meant for an earlier server
+(`stale-generation`) or ran out of time (`deadline`).
 
 The externally observable lifetime is exact. Personal and family TUIs can hold
 two leases in the same generation and receive messages through their own
@@ -1129,7 +1131,8 @@ and accepting flags. Background leases are absent. Listings exceeding the
 The runtime tick drains health events before skill-session, receiver, sync, and
 triage work. The same stage copies `HeartbeatWorker::registered` to the
 receiver: it is false from a failed heartbeat until a heartbeat or a
-re-registration succeeds. While it is false no receiver job or recovery starts.
+re-registration succeeds. While it is false no receiver job or recovery starts,
+and one that was being prepared goes back to the queue without a counted attempt.
 An answer that is already running continues, and committed answers are still
 delivered. Orderly exit sends `StopIngress` within one two-second control
 request, shuts down the receiver and every agent, releases the session locks and
@@ -1137,7 +1140,9 @@ the ownership claims, and only then stops the worker and unregisters. The
 periodic puller, the watcher, the sync lease, terminal restoration, and the final
 singleton release follow. After `StopIngress` the worker still renews the lease
 but starts no recovery. A recovery that was already running passes `StopIngress`
-on to the server it found. Startup passes one owned
+on to the server it found. If the server did not confirm `StopIngress`, the
+worker logs that and repeats it after each heartbeat that succeeds. Startup
+passes one owned
 `TuiLaunch` request to `run_tui`; the runtime converts it to one internal
 `AppInit` request, and the resulting `App` retains no borrowed launch data.
 

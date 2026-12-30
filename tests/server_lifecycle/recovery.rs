@@ -1,5 +1,7 @@
-use brain::server::control::{HeartbeatClock, HeartbeatEvent, HeartbeatWorker, RegistrationGate};
-use brain::server::lifecycle::{ProcessRecord, ServerDecision};
+use brain::server::control::{
+    HeartbeatClock, HeartbeatEvent, HeartbeatWorker, RegistrationGate, ServerClient,
+};
+use brain::server::lifecycle::{ProcessRecord, ServerDecision, ServerGeneration};
 use std::sync::{Arc, Barrier, Mutex, mpsc::Receiver};
 use std::time::Duration;
 
@@ -390,7 +392,44 @@ struct Stepped {
 
 const STEP: Duration = Duration::from_secs(10);
 
+/// For a test that allows only one recovery, on a computer that is very busy.
+const ONE_RECOVERY: Duration = Duration::from_secs(60);
+
+impl Stepped {
+    /// Let the worker recover. One attempt has 4 seconds, so a busy computer may
+    /// need more than one.
+    fn recover_server(&self) -> ServerGeneration {
+        for _ in 0..5 {
+            self.recover.send(()).unwrap();
+            self.waiting.recv_timeout(STEP).unwrap();
+            match self.worker.poll().last() {
+                Some(HeartbeatEvent::Recovered(generation)) => return generation,
+                Some(HeartbeatEvent::RecoveryFailed(_)) => {
+                    assert!(!self.worker.registered());
+                    self.tick.send(()).unwrap();
+                    self.recovering.recv_timeout(STEP).unwrap();
+                }
+                None => panic!("a recovery reports how it ended"),
+            }
+        }
+        panic!("the server was not recovered in five attempts");
+    }
+
+    /// Whether the server gives this TUI new messages.
+    fn accepting(&self, generation: ServerGeneration) -> bool {
+        let (tuis, _) = self.server.client.live_tuis(generation).unwrap();
+        tuis.iter()
+            .find(|tui| tui.tui_id == self.family.owned.id)
+            .unwrap()
+            .accepting
+    }
+}
+
 fn stepped() -> Stepped {
+    stepped_with(|client| client)
+}
+
+fn stepped_with(client: impl FnOnce(ServerClient) -> ServerClient) -> Stepped {
     let server = RunningServer::start();
     let family = LiveTui::new(
         server.home(),
@@ -406,7 +445,7 @@ fn stepped() -> Stepped {
     let (recovering_tx, recovering) = std::sync::mpsc::channel();
     let (recover, recover_rx) = std::sync::mpsc::channel();
     let worker = HeartbeatWorker::start_with_clock(
-        server.client.clone(),
+        client(server.client.clone()),
         registration,
         StepClock {
             tick: tick_rx,
@@ -436,8 +475,7 @@ fn a_tui_counts_as_registered_only_while_the_server_has_it() {
     stepped.tick.send(()).unwrap();
     stepped.recovering.recv_timeout(STEP).unwrap();
     assert!(!stepped.worker.registered());
-    stepped.recover.send(()).unwrap();
-    stepped.waiting.recv_timeout(STEP).unwrap();
+    stepped.recover_server();
     assert!(stepped.worker.registered());
     drop(stepped.tick);
     stepped.worker.shutdown().unwrap();
@@ -447,13 +485,7 @@ fn a_tui_counts_as_registered_only_while_the_server_has_it() {
 fn a_quitting_tui_takes_no_messages_and_never_starts_another_server() {
     let mut stepped = stepped();
     stepped.worker.stop_ingress().unwrap();
-    let (tuis, _) = stepped
-        .server
-        .client
-        .live_tuis(stepped.server.generation)
-        .unwrap();
-    assert_eq!(tuis[0].tui_id, stepped.family.owned.id);
-    assert!(!tuis[0].accepting);
+    assert!(!stepped.accepting(stepped.server.generation));
 
     stepped.server.child.kill().unwrap();
     stepped.server.child.wait().unwrap();
@@ -472,20 +504,50 @@ fn a_quitting_tui_takes_no_messages_and_never_starts_another_server() {
 /// The quit finds no server while the worker is already electing a new one.
 #[test]
 fn a_server_elected_during_a_quit_is_told_to_send_no_messages() {
-    let mut stepped = stepped();
+    let mut stepped = stepped_with(|client| client.with_registration_timeout(ONE_RECOVERY));
     stepped.server.child.kill().unwrap();
     stepped.server.child.wait().unwrap();
     stepped.tick.send(()).unwrap();
     stepped.recovering.recv_timeout(STEP).unwrap();
     assert!(stepped.worker.stop_ingress().is_err());
     stepped.recover.send(()).unwrap();
-    stepped.waiting.recv_timeout(STEP).unwrap();
+    stepped.waiting.recv_timeout(ONE_RECOVERY + STEP).unwrap();
     let Some(HeartbeatEvent::Recovered(generation)) = stepped.worker.poll().next() else {
         panic!("the running election finishes");
     };
-    let (tuis, _) = stepped.server.client.live_tuis(generation).unwrap();
-    assert_eq!(tuis[0].tui_id, stepped.family.owned.id);
-    assert!(!tuis[0].accepting);
+    assert!(!stepped.accepting(generation));
+    drop(stepped.tick);
+    stepped.worker.shutdown().unwrap();
+}
+
+/// The server runs, but it refuses the first request of the quit.
+#[test]
+fn a_refused_stop_is_repeated_after_the_next_heartbeat() {
+    let mut stepped = stepped();
+    let client = stepped.server.client.clone();
+    let generation = stepped.server.generation;
+    let personal = LiveTui::new(
+        stepped.server.home(),
+        "personal",
+        "8ccd7c41-1b6e-4a3c-b91e-1b0117b77a2b",
+        "91a0cfc2-7427-49d5-a2f1-258f985cd7e5",
+        "00000000-0000-0000-0000-000000000042",
+    );
+    // The second TUI keeps the server running while the first has no lease.
+    let kept = personal.registration(generation);
+    client.register_generation(&kept).unwrap();
+    let family = stepped.family.registration(generation);
+    client
+        .unregister_generation(generation, family.lease_id)
+        .unwrap();
+    assert!(stepped.worker.stop_ingress().is_err());
+    client.register_generation(&family).unwrap();
+    assert!(stepped.accepting(generation));
+
+    stepped.tick.send(()).unwrap();
+    stepped.waiting.recv_timeout(STEP).unwrap();
+
+    assert!(!stepped.accepting(generation));
     drop(stepped.tick);
     stepped.worker.shutdown().unwrap();
 }

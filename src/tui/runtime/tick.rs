@@ -203,7 +203,8 @@ pub(super) fn tick(app: &mut App, server_lease: &HeartbeatWorker) {
     }
 }
 
-/// Runs before the receiver's stage, so a message never starts on an old answer.
+/// Runs before the receiver's stage, which then uses the result of the latest
+/// heartbeat. The server may have gone since that heartbeat.
 pub(in crate::tui) fn drain_server_health(app: &mut App, server_lease: &HeartbeatWorker) {
     app.receiver
         .set_server_registered(server_lease.registered());

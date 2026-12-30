@@ -45,6 +45,26 @@ impl AppServices {
             .claim_next_receiver_recovery_run(owner, now_unix_ms, expires_at_unix_ms)
     }
 
+    pub(crate) fn hold_receiver_launch(
+        &self,
+        job_id: crate::state::ReceiverJobId,
+        owner: &str,
+        now_unix_ms: u64,
+        expires_at_unix_ms: u64,
+    ) -> Result<bool> {
+        self.db
+            .hold_receiver_launch(job_id, owner, now_unix_ms, expires_at_unix_ms)
+    }
+
+    pub(crate) fn release_receiver_launch(
+        &self,
+        job_id: crate::state::ReceiverJobId,
+        owner: &str,
+        now_unix_ms: u64,
+    ) -> Result<bool> {
+        self.db.release_receiver_launch(job_id, owner, now_unix_ms)
+    }
+
     pub(crate) fn reconcile_next_receiver_job(
         &self,
         now_unix_ms: u64,

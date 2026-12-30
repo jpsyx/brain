@@ -70,12 +70,12 @@ impl ControlServer {
         now: Instant,
         deadline: Instant,
     ) -> ControlResponse {
+        let op = request.op();
         if request
             .generation()
             .is_some_and(|generation| generation != self.generation)
         {
-            crate::logging::log("shared-server control rejected reason=stale-generation");
-            return ControlResponse::StaleGeneration;
+            return rejection::stale_generation(op);
         }
 
         match self.apply_current(request, now, deadline) {
@@ -97,15 +97,7 @@ impl ControlServer {
                 live_leases: status.live_leases,
                 receiver_enabled: status.receiver_enabled,
             },
-            Err(error) => {
-                crate::logging::log(format!(
-                    "shared-server control rejected {}",
-                    rejection::describe(&error)
-                ));
-                ControlResponse::Rejected {
-                    message: error.to_string(),
-                }
-            }
+            Err(error) => rejection::refuse(op, &error),
         }
     }
 
@@ -137,9 +129,6 @@ impl ControlServer {
                 ControlOutcome::Decision(decision)
             }
             ControlRequest::BackgroundStart(_) => {
-                crate::logging::log(
-                    "shared-server control op=background-start rejected reason=wrong-path",
-                );
                 anyhow::bail!("background server startup must use the shared control path")
             }
             ControlRequest::Heartbeat { lease_id, .. } => {
@@ -179,9 +168,6 @@ impl ControlServer {
             ControlRequest::Unregister { lease_id, .. } => {
                 for admission in self.admissions_for_lease(lease_id) {
                     if !admission.revoke_or_wait_until(deadline, &Instant::now) {
-                        crate::logging::log(
-                            "shared-server control op=unregister rejected reason=deadline",
-                        );
                         anyhow::bail!("shared-server control request deadline elapsed");
                     }
                 }

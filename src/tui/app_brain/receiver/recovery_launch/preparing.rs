@@ -13,6 +13,7 @@ impl App {
         receiver_enabled: bool,
     ) {
         if receiver_enabled && !self.receiver_may_start() {
+            self.hold_receiver_launch(&prep.claimed);
             self.receiver
                 .store_durable_run(DurableReceiverRun::RecoveryPreparing(prep));
             return;
@@ -25,6 +26,9 @@ impl App {
             self.receiver_admission_matches(handle),
         );
         if gate != super::super::preparation::PreparationGate::Authorized {
+            if gate == super::super::preparation::PreparationGate::PreparationBudgetExpired {
+                self.release_receiver_launch(&prep.claimed);
+            }
             prep.pending.cancel();
             let _ = self.services.release_receiver_session(&prep.attribution);
             self.retire_unattached_receiver_admission(handle);

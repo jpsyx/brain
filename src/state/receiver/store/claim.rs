@@ -7,6 +7,7 @@ use crate::state::{
     ReceiverLaunchRetryOutcome,
 };
 
+mod hold;
 mod live;
 mod next;
 mod recovery;

@@ -119,6 +119,22 @@ pub enum ControlRequest {
 }
 
 impl ControlRequest {
+    /// The name of this request in the log.
+    pub(super) const fn op(&self) -> &'static str {
+        match self {
+            Self::StopIngress { .. } => "stop-ingress",
+            Self::LiveTuis { .. } => "live-tuis",
+            Self::BackgroundStart(_) => "background-start",
+            Self::Register(_) => "register",
+            Self::Heartbeat { .. } => "heartbeat",
+            Self::RefreshEnabled { .. } => "refresh-enabled",
+            Self::Unregister { .. } => "unregister",
+            Self::WorkspaceIngress { .. } => "workspace-ingress",
+            Self::WorkspaceStatus { .. } => "workspace-status",
+            Self::Snapshot => "snapshot",
+        }
+    }
+
     pub(super) const fn generation(&self) -> Option<ServerGeneration> {
         match self {
             Self::Register(registration) | Self::BackgroundStart(registration) => {

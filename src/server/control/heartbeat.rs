@@ -9,7 +9,7 @@ use anyhow::{Context, Result};
 
 use super::{ControlRequest, ControlResponse, LeaseRegistration, ServerClient};
 use crate::ownership::handle::Ownership;
-use crate::server::lifecycle::{HEARTBEAT_INTERVAL, IngressId, ServerGeneration};
+use crate::server::lifecycle::{HEARTBEAT_INTERVAL, IngressId, LeaseId, ServerGeneration};
 
 /// Injected heartbeat schedule and recovery boundary.
 ///
@@ -90,6 +90,34 @@ struct Link {
     lost: AtomicBool,
     /// The TUI is quitting: renew the lease, but never look for a new server.
     closing: AtomicBool,
+    /// The server confirmed that it sends this TUI no more messages.
+    stopped: AtomicBool,
+}
+
+impl Link {
+    fn stop_ingress(
+        &self,
+        client: &ServerClient,
+        generation: ServerGeneration,
+        lease_id: LeaseId,
+    ) -> Result<()> {
+        client.stop_ingress(generation, lease_id)?;
+        self.stopped.store(true, Ordering::SeqCst);
+        Ok(())
+    }
+
+    /// Ask again on the heartbeat thread, while a quit has no confirmation yet.
+    fn repeat_stop(&self, client: &ServerClient, generation: ServerGeneration, lease_id: LeaseId) {
+        if !self.closing.load(Ordering::SeqCst) || self.stopped.load(Ordering::SeqCst) {
+            return;
+        }
+        if let Err(error) = self.stop_ingress(client, generation, lease_id) {
+            crate::logging::log(format!(
+                "shared-server stop of new messages failed detail={}",
+                crate::logging::format_error_chain(error.as_ref())
+            ));
+        }
+    }
 }
 
 /// Background owner of one registered TUI lease.
@@ -152,6 +180,7 @@ impl HeartbeatWorker {
                         in_failure = false;
                         crate::logging::log("shared-server heartbeat recovered");
                     }
+                    worker_link.repeat_stop(&worker_client, current, worker_registration.lease_id);
                     continue;
                 }
                 if !in_failure {
@@ -175,15 +204,18 @@ impl HeartbeatWorker {
                         crate::server::lifecycle::append_event_log(
                             "brain-server heartbeat recovery succeeded",
                         );
+                        // Only the server before this one can have confirmed.
+                        worker_link.stopped.store(false, Ordering::SeqCst);
                         *worker_generation
                             .lock()
                             .unwrap_or_else(std::sync::PoisonError::into_inner) = recovered;
                         // `stop_ingress` sets `closing` before it reads the
                         // generation, so one of the two always tells this server.
-                        if worker_link.closing.load(Ordering::SeqCst) {
-                            let _ =
-                                worker_client.stop_ingress(recovered, worker_registration.lease_id);
-                        }
+                        worker_link.repeat_stop(
+                            &worker_client,
+                            recovered,
+                            worker_registration.lease_id,
+                        );
                         worker_link.lost.store(false, Ordering::SeqCst);
                         let _ = event_tx.send(HeartbeatEvent::Recovered(recovered));
                     }
@@ -221,7 +253,7 @@ impl HeartbeatWorker {
     }
 
     #[must_use]
-    pub const fn lease_id(&self) -> crate::server::lifecycle::LeaseId {
+    pub const fn lease_id(&self) -> LeaseId {
         self.registration.lease_id
     }
 
@@ -232,21 +264,21 @@ impl HeartbeatWorker {
     }
 
     /// First step of a quit: take no more messages, keep the lease. Waits at
-    /// most as long as one control request, 2 seconds.
+    /// most as long as one control request, 2 seconds. Without a confirmation
+    /// the heartbeat thread asks again after each heartbeat that succeeds.
     ///
     /// # Errors
     ///
-    /// Returns an error when no server has this lease.
+    /// Returns an error when the server did not confirm this first request.
     pub fn stop_ingress(&self) -> Result<()> {
         self.link.closing.store(true, Ordering::SeqCst);
         let generation = *self
             .generation
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
-        self.client
-            .stop_ingress(generation, self.registration.lease_id)
-            .context("stopping new messages for this TUI")?;
-        Ok(())
+        self.link
+            .stop_ingress(&self.client, generation, self.registration.lease_id)
+            .context("stopping new messages for this TUI")
     }
 
     /// Stop heartbeats, then unregister. In a quit this comes after every agent

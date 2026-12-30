@@ -15,6 +15,7 @@ impl App {
         receiver_enabled: bool,
     ) {
         if receiver_enabled && !self.receiver_may_start() {
+            self.hold_receiver_launch(&probe.claimed);
             self.receiver.store_durable_run(DurableReceiverRun::Probing(probe));
             return;
         }
@@ -26,6 +27,9 @@ impl App {
             self.receiver_admission_matches(handle),
         );
         if gate != super::super::preparation::PreparationGate::Authorized {
+            if gate == super::super::preparation::PreparationGate::PreparationBudgetExpired {
+                self.release_receiver_launch(&probe.claimed);
+            }
             let cat = crate::agent::classify_stage_failure(
                 crate::agent::LaunchFailureStage::AuthorityLost,
             );

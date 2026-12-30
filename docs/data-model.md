@@ -1873,7 +1873,10 @@ The stored lifecycle is `queued`, `claimed`, `launching`, `launched`, `accepted`
 A claim stores a non-blank owner and millisecond expiry without deleting its
 job. That short lease is only a writer fence; renewing it never extends a
 lifecycle deadline. Claiming ordinary or recovery work establishes a separate
-two-minute launch deadline. Exact post-spawn launch commit establishes a
+two-minute launch deadline. Before that deadline a claim whose agent has not
+started can be held, which renews both, or given back as `retrying`, due at once,
+with the same `retry_count`; a recovery given back has the origin `accepted`.
+Exact post-spawn launch commit establishes a
 90-second acceptance deadline. Exact acceptance establishes a five-minute
 progress deadline and an immutable 30-minute accepted-work limit; later exact
 progress can renew only the progress deadline and must remain capped by that

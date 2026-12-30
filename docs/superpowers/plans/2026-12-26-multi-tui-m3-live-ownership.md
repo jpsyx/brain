@@ -9909,6 +9909,8 @@ help-me-pick: implement L3 (hours=2 cause=known material=familiar stakes=high ve
 
 **Implementation status (2026-12-29):** Implemented at 0.125.17 from accepted 0.125.16. The version named here was already used. Differences from the text below: the health stage of the tick is the function `drain_server_health`, so that a test can check that the receiver follows the heartbeat without running the whole tick, which reads this computer's logs. Three tests are new: a server elected during a quit is told to send no messages, the receiver learns that the server is gone, and a quit without a server stops its agents before it gives up the lease. The senders in `Stepped` come before its worker, because a failed assertion otherwise waits for the worker forever.
 
+**Review follow-ups (2026-12-29, 0.125.19):** A job that was being prepared when the server disappeared goes back to the queue without a counted attempt. Its claim and launch deadline ended during the outage before. While only the ownership record is lost, the run stays and both deadlines are renewed. A `StopIngress` that the server refused is repeated after the next heartbeat. Refused control requests are logged with their name, also stale and late ones and refused refreshes. The two recovery tests that allowed one attempt of 4 seconds now retry or have a longer limit, through `ServerClient::with_registration_timeout`. Not changed: a recovery's own five-minute window still ends it in a longer outage.
+
 **Provides:** `HeartbeatWorker::{registered, stop_ingress}`, `ReceiverRuntime::{server_registered, set_server_registered}`, the final quit order.
 
 - [x] **Step 1: Write the failing tests of the worker.** Append to `tests/server_lifecycle/recovery.rs`:

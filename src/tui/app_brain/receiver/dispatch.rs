@@ -43,6 +43,7 @@ impl App {
             other => self.receiver.store_durable_run(other),
         }
         if receiver_enabled {
+            self.release_receiver_run_without_server();
             if !self
                 .services
                 .tick_receiver_start_notice(self.context.command())
@@ -215,7 +216,13 @@ impl App {
             return;
         }
         if !self.receiver.is_enabled() || !self.receiver_may_start() {
-            super::diag::note_edge("dispatch-enabled", "dispatch", "receiver-disabled");
+            let reason = if self.receiver.is_enabled() {
+                "ownership-record-lost"
+            } else {
+                "receiver-disabled"
+            };
+            super::diag::note_edge("dispatch-enabled", "dispatch", reason);
+            self.hold_receiver_launch(&claimed);
             self.services
                 .cancel_receiver_attachment_stage(claimed.claim.job().id());
             self.receiver
@@ -226,22 +233,11 @@ impl App {
     }
 
     fn hold_claimed_receiver_recovery(&mut self, claimed: ClaimedReceiverRun) {
-        let now = self.receiver_now_unix_ms();
-        match self.services.renew_receiver_claim(
-            claimed.claim.job().id(),
-            claimed.claim.claim().owner(),
-            now,
-            now.saturating_add(CLAIM_LIFETIME_MS),
-        ) {
-            Ok(true) => self
-                .receiver
-                .store_durable_run(DurableReceiverRun::RecoveryClaimed(claimed)),
-            Ok(false) => super::diag::note("dispatch", "recovery-hold-lost"),
-            Err(error) => {
-                super::diag::failed("dispatch-recovery-hold", error.as_ref());
-                self.receiver
-                    .store_durable_run(DurableReceiverRun::RecoveryClaimed(claimed));
-            }
+        if self.hold_receiver_launch(&claimed) {
+            self.receiver
+                .store_durable_run(DurableReceiverRun::RecoveryClaimed(claimed));
+        } else {
+            super::diag::note("dispatch", "recovery-hold-lost");
         }
     }
 

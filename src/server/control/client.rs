@@ -43,6 +43,7 @@ pub struct ServerClient {
     paths: ServerPaths,
     executable: Option<PathBuf>,
     home: Option<PathBuf>,
+    registration_timeout: Duration,
 }
 
 impl ServerClient {
@@ -65,6 +66,7 @@ impl ServerClient {
             paths,
             executable: None,
             home: None,
+            registration_timeout: REGISTRATION_TIMEOUT,
         }
     }
 
@@ -82,7 +84,16 @@ impl ServerClient {
             paths,
             executable: Some(executable),
             home: Some(home),
+            registration_timeout: REGISTRATION_TIMEOUT,
         }
+    }
+
+    /// Give each registration handshake this long instead of 4 seconds, for a
+    /// lifecycle test that must not depend on how busy the computer is.
+    #[must_use]
+    pub const fn with_registration_timeout(mut self, timeout: Duration) -> Self {
+        self.registration_timeout = timeout;
+        self
     }
 
     /// Paths targeted by this client.
@@ -128,7 +139,7 @@ impl ServerClient {
         mut gate: impl RegistrationGate,
     ) -> Result<ProcessRecord> {
         let deadline = Instant::now()
-            .checked_add(REGISTRATION_TIMEOUT)
+            .checked_add(self.registration_timeout)
             .context("server registration timeout exceeds the monotonic clock range")?;
         loop {
             let record =

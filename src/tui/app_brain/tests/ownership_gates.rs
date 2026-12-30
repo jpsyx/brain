@@ -4,7 +4,7 @@ use super::*;
 use crate::tui::app_ownership::OwnershipWork;
 use crate::tui::receiver::DurableReceiverRun;
 
-fn join_preparation(app: &mut App, preparing: bool, recovery: bool) {
+pub(super) fn join_preparation(app: &mut App, preparing: bool, recovery: bool) {
     let mut run = app.receiver.take_durable_run();
     let worker = match (&mut run, preparing, recovery) {
         (DurableReceiverRun::Probing(probe), false, false) => probe.pending.take_worker(),
@@ -17,7 +17,7 @@ fn join_preparation(app: &mut App, preparing: bool, recovery: bool) {
     app.receiver.store_durable_run(run);
 }
 
-fn assert_held_phase(app: &mut App, preparing: bool, recovery: bool) {
+pub(super) fn assert_held_phase(app: &mut App, preparing: bool, recovery: bool) {
     let run = app.receiver.take_durable_run();
     assert!(matches!(
         (&run, preparing, recovery),

@@ -120,7 +120,8 @@ impl TuiRuntime {
                     if let Some(server_lease) = self.server_lease.as_ref()
                         && let Err(error) = server_lease.stop_ingress()
                     {
-                        // Without a server no message can arrive either.
+                        // Without a server no message can arrive either. With
+                        // one, the next heartbeat asks again.
                         crate::logging::log(format!("ingress was not stopped: {error:#}"));
                     }
                 }

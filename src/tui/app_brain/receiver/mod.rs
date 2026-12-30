@@ -15,6 +15,7 @@ mod control;
 mod diag;
 pub(in crate::tui::app_brain) mod diagnostic;
 mod dispatch;
+mod hold;
 mod launch;
 mod launch_effects;
 mod ownership;

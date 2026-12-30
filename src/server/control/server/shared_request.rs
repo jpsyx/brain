@@ -5,7 +5,7 @@ use std::time::Instant;
 
 use anyhow::Context as _;
 
-use super::ControlServer;
+use super::{ControlServer, rejection};
 use crate::server::control::{ControlRequest, ControlResponse};
 use crate::server::lifecycle::{LeaseAction, ServerDecision, WorkspaceLease};
 use crate::workspace::RegistryStore;
@@ -27,10 +27,9 @@ impl ControlServer {
         deadline: Instant,
         clock: &impl Fn() -> Instant,
     ) -> ControlResponse {
+        let op = request.op();
         if let Err(error) = Self::expire_shared_until(shared, now, deadline, clock) {
-            return ControlResponse::Rejected {
-                message: error.to_string(),
-            };
+            return rejection::refuse(op, &error.into());
         }
         let (generation, registry_store, runtime_home) = {
             let server = shared
@@ -40,7 +39,7 @@ impl ControlServer {
                 .generation()
                 .is_some_and(|candidate| candidate != server.generation)
             {
-                return ControlResponse::StaleGeneration;
+                return rejection::stale_generation(op);
             }
             (
                 server.generation,
@@ -57,7 +56,7 @@ impl ControlServer {
         let prepared = match &request {
             ControlRequest::Register(registration) => {
                 if clock() >= deadline {
-                    return deadline_rejection();
+                    return rejection::deadline(op);
                 }
                 #[cfg(test)]
                 if let Some(gate) = &io_gate {
@@ -70,36 +69,26 @@ impl ControlServer {
                     now,
                     deadline,
                 ) {
-                    Ok(lease) => Some(PreparedControl::Register("register", lease)),
-                    Err(error) => {
-                        super::rejection::log("register", &error);
-                        return ControlResponse::Rejected {
-                            message: error.to_string(),
-                        };
-                    }
+                    Ok(lease) => Some(PreparedControl::Register(lease)),
+                    Err(error) => return rejection::refuse(op, &error),
                 }
             }
             ControlRequest::BackgroundStart(registration) => {
                 if clock() >= deadline {
-                    return deadline_rejection();
+                    return rejection::deadline(op);
                 }
                 match super::registration::validate_background_with(
                     &registry_store,
                     registration,
                     now,
                 ) {
-                    Ok(lease) => Some(PreparedControl::Register("background-start", lease)),
-                    Err(error) => {
-                        super::rejection::log("background-start", &error);
-                        return ControlResponse::Rejected {
-                            message: error.to_string(),
-                        };
-                    }
+                    Ok(lease) => Some(PreparedControl::Register(lease)),
+                    Err(error) => return rejection::refuse(op, &error),
                 }
             }
             ControlRequest::RefreshEnabled { workspace_id, .. } => {
                 if clock() >= deadline {
-                    return deadline_rejection();
+                    return rejection::deadline(op);
                 }
                 #[cfg(test)]
                 if let Some(gate) = &io_gate {
@@ -117,17 +106,13 @@ impl ControlServer {
                     });
                 match result {
                     Ok(enabled) => Some(PreparedControl::Refresh(*workspace_id, enabled)),
-                    Err(error) => {
-                        return ControlResponse::Rejected {
-                            message: error.to_string(),
-                        };
-                    }
+                    Err(error) => return rejection::refuse(op, &error),
                 }
             }
             _ => None,
         };
         if clock() >= deadline {
-            return deadline_rejection();
+            return rejection::deadline(op);
         }
         let revocations = {
             let mut server = shared
@@ -148,32 +133,26 @@ impl ControlServer {
         };
         for admission in revocations {
             if !admission.revoke_or_wait_until(deadline, clock) {
-                return deadline_rejection();
+                return rejection::deadline(op);
             }
         }
         if clock() >= deadline {
-            return deadline_rejection();
+            return rejection::deadline(op);
         }
         let mut server = shared
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         if server.generation != generation {
-            return ControlResponse::StaleGeneration;
+            return rejection::stale_generation(op);
         }
         if clock() >= deadline {
-            return deadline_rejection();
+            return rejection::deadline(op);
         }
         match prepared {
-            Some(PreparedControl::Register(op, lease)) => {
+            Some(PreparedControl::Register(lease)) => {
                 match server.leases.apply(LeaseAction::Register { lease, now }) {
                     Ok(decision) => server.decision_response(decision),
-                    Err(error) => {
-                        let error = error.into();
-                        super::rejection::log(op, &error);
-                        ControlResponse::Rejected {
-                            message: error.to_string(),
-                        }
-                    }
+                    Err(error) => rejection::refuse(op, &error.into()),
                 }
             }
             Some(PreparedControl::Refresh(workspace_id, enabled)) => {
@@ -182,9 +161,7 @@ impl ControlServer {
                     .refresh_workspace_receiver_enabled(workspace_id, enabled, now)
                 {
                     Ok(()) => server.decision_response(ServerDecision::KeepRunning),
-                    Err(error) => ControlResponse::Rejected {
-                        message: error.to_string(),
-                    },
+                    Err(error) => rejection::refuse(op, &error.into()),
                 }
             }
             None => server.apply_until(request, now, deadline),
@@ -193,14 +170,6 @@ impl ControlServer {
 }
 
 enum PreparedControl {
-    /// The name of the request in the log, and its checked lease.
-    Register(&'static str, WorkspaceLease),
+    Register(WorkspaceLease),
     Refresh(crate::workspace::WorkspaceId, bool),
-}
-
-fn deadline_rejection() -> ControlResponse {
-    crate::logging::log("shared-server control rejected reason=deadline");
-    ControlResponse::Rejected {
-        message: "shared-server control request deadline elapsed".to_owned(),
-    }
 }
