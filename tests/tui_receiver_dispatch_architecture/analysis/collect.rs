@@ -383,6 +383,7 @@ impl<'ast> Visit<'ast> for BodyVisitor<'_, '_> {
         }
         if let Some(violation) = classify_method_operation(&owner, &name)
             && !self.is_controller_stop(&owner, call)
+            && !self.is_controller_issuance(&owner, call)
         {
             self.record_operation(&owner, &name, violation);
         }

@@ -134,7 +134,7 @@ impl App {
                 controller,
                 prepared,
             }) => {
-                let (spawn, _binding) = controller.issue_spawn(prepared);
+                let (spawn, _binding) = issue_receiver_spawn(controller, prepared);
                 self.receiver.store_durable_run(DurableReceiverRun::Issued(
                     crate::tui::receiver::IssuedReceiverRun {
                         handle,
@@ -164,4 +164,11 @@ impl App {
             }
         }
     }
+}
+
+fn issue_receiver_spawn(
+    controller: crate::agent::AgentController,
+    prepared: crate::agent::PreparedLaunch,
+) -> (crate::agent::IssuedSpawn, crate::agent::IssuedBinding) {
+    controller.issue_spawn(prepared)
 }

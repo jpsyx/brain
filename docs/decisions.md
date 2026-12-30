@@ -8725,3 +8725,18 @@ recorded retry. If a tick observes claim loss while the worker is unfinished,
 it cancels the attempt and keeps the registration. The worker may already
 have entered the transport, so even a later error goes through the uncertain
 launch fence and checked cleanup. A subsequent tick cannot reopen that attempt.
+
+## Preserve typed audit edges through issued receiver spawns (F49)
+
+The receiver architecture guard does not infer controller types from an
+untyped match-arm destructure or through an inferred mutex guard. Ordinary
+issuance and its worker therefore use small typed forwarding functions.
+The ordinary forwarder returns the original spawn-and-binding tuple, preserving
+the binding's lifetime in the caller. The worker forwards the same locked
+controller and prepared launch without changing their custody or ordering.
+
+Only the exact ordinary forwarding call is classified as an allowed issuance.
+The guard continues traversing its body, the controller implementation and the
+worker. Production reachability begins at the actual preparing method;
+keeping an unused helper cannot hide a missing edge. Synthetic mutations in
+the reachable bodies prove that controller input and waits remain detected.

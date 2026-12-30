@@ -66,11 +66,8 @@ impl AgentController {
         let cancel = prepared.cancel.clone();
         let controller = Arc::new(Mutex::new(self));
         let work = Arc::clone(&controller);
-        let worker = Builder::new().spawn(move || {
-            work.lock()
-                .expect("new spawn controller")
-                .spawn_prepared(prepared)
-        });
+        let worker = Builder::new()
+            .spawn(move || spawn_issued(&mut work.lock().expect("new spawn controller"), prepared));
         (
             IssuedSpawn {
                 controller,
@@ -80,6 +77,13 @@ impl AgentController {
             binding,
         )
     }
+}
+
+fn spawn_issued(
+    controller: &mut AgentController,
+    prepared: PreparedLaunch,
+) -> Result<(), AgentError> {
+    controller.spawn_prepared(prepared)
 }
 
 impl IssuedSpawn {

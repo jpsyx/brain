@@ -46,31 +46,13 @@ impl Program {
 
 pub(super) fn receiver_violations(root: &Path) -> Vec<String> {
     let program = collect_program(root);
-    let mut reachable = HashSet::new();
-    let mut pending = program
+    let roots = program
         .functions
         .values()
         .filter(|function| function.receiver_owned)
         .map(|function| function.id.clone())
         .collect::<VecDeque<_>>();
-
-    while let Some(id) = pending.pop_front() {
-        if !reachable.insert(id.clone()) {
-            continue;
-        }
-        let Some(function) = program.functions.get(&id) else {
-            continue;
-        };
-        for call in &function.calls {
-            if let Some(target) = resolve_call(call, &program)
-                && !reachable.contains(&target)
-            {
-                pending.push_back(target);
-            }
-        }
-    }
-
-    let mut violations = reachable
+    let mut violations = reachable_functions(&program, roots)
         .into_iter()
         .filter_map(|id| program.functions.get(&id))
         .flat_map(|function| {
@@ -89,6 +71,30 @@ pub(super) fn receiver_violations(root: &Path) -> Vec<String> {
     violations.sort();
     violations.dedup();
     violations
+}
+
+pub(super) fn reachable_from(root: &Path, caller: &str) -> HashSet<String> {
+    reachable_functions(&collect_program(root), VecDeque::from([caller.to_owned()]))
+}
+
+fn reachable_functions(program: &Program, mut pending: VecDeque<String>) -> HashSet<String> {
+    let mut reachable = HashSet::new();
+    while let Some(id) = pending.pop_front() {
+        if !reachable.insert(id.clone()) {
+            continue;
+        }
+        let Some(function) = program.functions.get(&id) else {
+            continue;
+        };
+        for call in &function.calls {
+            if let Some(target) = resolve_call(call, program)
+                && !reachable.contains(&target)
+            {
+                pending.push_back(target);
+            }
+        }
+    }
+    reachable
 }
 
 pub(super) fn receiver_tick_call_count(root: &Path) -> usize {

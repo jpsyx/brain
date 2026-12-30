@@ -1098,6 +1098,18 @@ first move is a failing test that reproduces it, *then* the fix.
   immediate wrapper may pass `true` and only ordered shutdown may pass
   `false`. Mutations cover the wrong mode, direct access to the private helper,
   unknown operations, and input injection in its body.
+  Ordinary issued launches retain typed forwarding calls from preparation into
+  `AgentController::issue_spawn` and from the worker into `spawn_prepared`.
+  The guard classifies only the exact ordinary forwarding caller, inherent
+  controller target and owned prepared-launch argument. Both forwarding bodies
+  and the worker closure remain traversed. A production check starts at
+  `App::poll_preparing_receiver_run` and requires every edge through
+  `Preparation::spawn`, so an unused receiver helper cannot supply a missing
+  call. Mutation fixtures read the actual preparing and worker source, then
+  require detection of controller input and activity waits in their reachable
+  bodies. Benign bodies remain allowed; changed callers, targets, argument
+  types, borrowing and call shapes remain unclassified. Interactive joins
+  still require `is_finished`; only ordered shutdown or teardown may wait.
   The composed durable tests use
   the real state store and App coordinator together rather than relying only on
   store unit tests. They explicitly cover freshness-first renewal, exact

@@ -1179,7 +1179,9 @@ through checked shutdown, so a retry cannot remove a replacement admission.
 
 Ordinary receiver launches use the same controller worker. After preparation,
 `app_brain/receiver/launch/preparing.rs` checks the exact Starting admission
-and live claim. `DurableReceiverRun::Issued` keeps the original attribution,
+and live claim. Typed forwarding functions keep its issuance call and the
+worker's final spawn visible to the receiver architecture guard without
+changing controller custody. `DurableReceiverRun::Issued` keeps the original attribution,
 job, staged files and handle while the worker owns the controller. A tick
 renews the claim and can service established cleanup fences. It cannot requeue
 that launch as an unstarted job. Losing intent, registration with the server,
@@ -4198,3 +4200,5 @@ pi and delegated receiver bridges accept the same grant version.
 - **Change log (2026-12-30, 0.128.27, partial F49 repair)** Ordinary receiver rejection before controller preparation no longer drains unrelated abandoned ownership claims on the event loop. Transport stop, exact workspace-registration cleanup and retry ordering stay unchanged. Receiver issuance, raw removal and manual retry or replacement stops remain separate work.
 
 - **Change log (2026-12-30, 0.128.28, partial F49 repair)** Ordinary Email and SMS final spawn runs on the shared controller worker. Added issued cancellation, claim renewal, checked tab installation and retained shutdown for initial failures. Recovery issuance, removal of already active receivers and manual relaunch work remain separate.
+
+- **Change log (2026-12-30, 0.128.29, F49 guard repair)** Restored typed call-graph edges through ordinary issuance and its worker. The guard checks the exact preparing-to-spawn path and audits forbidden operations inside both bodies. Launch behavior and the remaining F49 scope are unchanged.

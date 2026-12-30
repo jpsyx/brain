@@ -1,6 +1,35 @@
 use super::{BodyVisitor, RawCall, TypeFact};
 
 impl BodyVisitor<'_, '_> {
+    pub(super) fn is_controller_issuance(
+        &self,
+        owner: &TypeFact,
+        call: &syn::ExprMethodCall,
+    ) -> bool {
+        self.caller == "crate::tui::app_brain::receiver::launch::preparing::issue_receiver_spawn"
+            && owner.all_variants(|fact| fact.agent_controller && !fact.borrowed)
+            && self
+                .scope
+                .method_call_target_scoped(
+                    "crate::agent::controller::AgentController",
+                    &call.method.to_string(),
+                    &self.lexical,
+                )
+                .as_deref()
+                == Some("crate::agent::controller::AgentController::issue_spawn")
+            && matches!(call.receiver.as_ref(), syn::Expr::Path(path) if path.path.is_ident("controller"))
+            && call.turbofish.is_none()
+            && call.args.len() == 1
+            && call.args.first().is_some_and(|argument| {
+                matches!(argument, syn::Expr::Path(path) if path.path.is_ident("prepared"))
+                    && self.expression_fact(argument).all_variants(|fact| {
+                        fact.canonical.as_deref()
+                            == Some("crate::agent::controller::preparation::PreparedLaunch")
+                            && !fact.borrowed
+                    })
+            })
+    }
+
     // Classify the call only. The graph still visits both wrappers and their shared body.
     pub(super) fn is_controller_stop(&self, owner: &TypeFact, call: &syn::ExprMethodCall) -> bool {
         const CONTROLLER: &str = "crate::agent::controller::AgentController";
