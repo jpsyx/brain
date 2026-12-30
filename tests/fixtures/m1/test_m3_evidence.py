@@ -38,6 +38,43 @@ class EvidenceTests(unittest.TestCase):
     def test_a_complete_report_passes(self) -> None:
         self.assertEqual(self.errors(), [])
 
+    def test_receiver_deliveries_must_be_measured_and_match_the_expected_count(self) -> None:
+        for key, expected in (("O02:codex", 1), ("O03:pi:email", 1), ("O09:claude", 2)):
+            good = {"checked": True, "terminal_deliveries": expected, "notices": 0}
+            for evidence in (
+                None, {}, good | {"checked": False}, good | {"checked": 1},
+                good | {"terminal_deliveries": 0}, good | {"terminal_deliveries": -1},
+                good | {"terminal_deliveries": True}, good | {"terminal_deliveries": float(expected)},
+                good | {"notices": -1}, good | {"notices": False}, good | {"notices": 0.0},
+            ):
+                with self.subTest(key=key, evidence=evidence):
+                    row = valid_m3_row(key)
+                    row["delivery_evidence"] = evidence
+                    errors = validate_m3_row(row, expected_revision="deadbeef")
+                    self.assertTrue(any("delivery_evidence" in error for error in errors), errors)
+
+    def test_frames_require_nonnegative_counts_and_a_retained_sequence(self) -> None:
+        row = valid_m3_row("O03:codex:sms")
+        empty = {"frames_observed": 0, "max_seq": 0, "geometry_checked": False}
+        row["frame_evidence"] = empty
+        self.assertEqual(validate_m3_row(row, expected_revision="deadbeef"), [])
+        with self.subTest(case="O01 reads the Skill answer from the terminal"):
+            reading = valid_m3_row("O01:pi")
+            reading["frame_evidence"] = empty
+            self.assertTrue(validate_m3_row(reading, expected_revision="deadbeef"))
+        for frames in (
+            {"frames_observed": -1}, {"frames_observed": 3, "geometry_checked": False},
+            empty | {"frames_observed": 3}, empty | {"max_seq": 1}, empty | {"geometry_checked": True},
+            empty | {"frames_observed": -1}, empty | {"max_seq": -1},
+            empty | {"frames_observed": False}, empty | {"max_seq": 0.0},
+            empty | {"max_seq": False}, empty | {"geometry_checked": 0},
+            {"frames_observed": 3, "max_seq": 5},
+        ):
+            with self.subTest(frames=frames):
+                row["frame_evidence"] = frames
+                errors = validate_m3_row(row, expected_revision="deadbeef")
+                self.assertTrue(any("frame_evidence" in error for error in errors), errors)
+
     def test_ownership_counters_require_exact_integers(self) -> None:
         for field in ("owners_left", "agents_left", "tuis_killed"):
             for value in (False, 0.0, -1, None, "0"):

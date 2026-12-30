@@ -58,17 +58,20 @@ def check_roles(scene: Scene) -> None:
         "family": {"main": other_main},
     }
     baseline = startup_paths(computer, computer.logs())
-    text = computer.brain("server", "status").out
-    shown = text_windows(text, owners, {"brain": "off", "family": "off"})
+    plain = computer.brain("server", "status")
+    shown = text_windows(plain.out, owners, {"brain": "off", "family": "off"})
     scene.check(
         "roles_listed",
-        all(text_roles(shown.get(name, []), scene.frontend, sessions) for name, sessions in expected.items()),
+        plain.code == 0 and all(
+            text_roles(shown.get(name, []), scene.frontend, sessions) for name, sessions in expected.items()
+        ),
         "workspace, TUI, role, frontend and full native ID for four conversations",
     )
-    status = computer.status()
+    document = computer.brain("server", "status", "--json")
+    status = json.loads(document.out) if document.code == 0 else None
     scene.check(
         "json_agrees",
-        json_windows(status, owners) and all(
+        document.code == 0 and json_windows(status, owners) and all(
             json_roles(tui, scene.frontend, expected[tui["workspace"]]) for tui in status["tuis"]
         ),
         "two registered TUIs and their exact running conversations",
@@ -78,7 +81,7 @@ def check_roles(scene: Scene) -> None:
     roots = [str(workspace.root) for workspace in computer.workspaces.values()]
     logs = computer.logs()
     checked = "\n".join((Counter(logs.splitlines()) - baseline).elements())
-    printed = (text, json.dumps(status, ensure_ascii=False))
+    printed = (plain.out, plain.err, document.out, document.err, json.dumps(status, ensure_ascii=False))
     leaks = sum(word in surface for word in [secret, M1_API_KEY, *asked] for surface in (*printed, logs))
     leaks += sum(path in surface for path in [str(computer.home), *roots] for surface in (*printed, checked))
     scene.check("nothing_private", len(asked) == 4 and not leaks, f"{leaks} private values found")

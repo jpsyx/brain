@@ -12890,6 +12890,15 @@ is held. Ownership counters require integers. All 22 offline M3 tests, the
 M1/M2 harness suites, the nine affected live cases and strict release Clippy
 passed. O02 is unchanged.
 
+**Quality review follow-up (2026-12-30, 0.128.8).** The independent
+validator now checks frame counts and sequence numbers together. It also
+requires checked deliveries and integer notice counts for O02, O03 and O09. O01
+requires both status probes to succeed and checks both output streams for
+private data. All 25 offline M3 tests, both M1/M2 harness suites and strict
+release Clippy passed. All ten saved live cases passed the new validator
+against their original revisions and binary hashes. The three O01 cases
+also passed fresh runs without retries. O02 and O03 execution did not change.
+
 Real `brain`, real agents, a real terminal. Each case has its own home, a simulated provider and a simulated model, inside the M1 sandbox that denies all network except loopback.
 
 **Files:**

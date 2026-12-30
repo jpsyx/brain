@@ -3,7 +3,7 @@ from __future__ import annotations
 
 import json
 import pathlib
-from typing import Any, Callable, Mapping, Sequence
+from typing import Any, Callable, Collection, Mapping, Sequence
 
 if __package__:
     from .agent_build import CLAUDE, CODEX
@@ -34,6 +34,7 @@ else:
 
 __all__ = [
     "load_strict_jsonl",
+    "valid_frame_evidence",
     "validate_m1_row",
     "validate_m2_row",
     "validate_report",
@@ -76,6 +77,18 @@ def load_strict_jsonl(path: pathlib.Path) -> list[dict[str, Any]]:
     return records
 
 
+def valid_frame_evidence(frames: object, *, allow_empty: bool) -> bool:
+    """Status-only cases may observe zero frames, but still record both counters."""
+    if not isinstance(frames, dict) or not isinstance(frames.get("geometry_checked"), bool):
+        return False
+    observed, sequence = frames.get("frames_observed"), frames.get("max_seq")
+    if not is_strict_int(observed) or not is_strict_int(sequence):
+        return False
+    if allow_empty and not frames["geometry_checked"] and observed == sequence == 0:
+        return True
+    return observed > 0 and sequence > 0
+
+
 def validate_m2_row(
     row: dict[str, Any],
     *,
@@ -85,6 +98,7 @@ def validate_m2_row(
     forbidden_sentinels: tuple[str, ...] = (),
     required_phases: Mapping[str, tuple[str, ...]] = REQUIRED_PHASES,
     max_deliveries: Mapping[str, int] = {"P10": 2},
+    receiver_rows: Collection[str] = _RECEIVER_ROWS,
 ) -> list[str]:
     """Independently verify one M2 JSONL row without trusting `passed`.
 
@@ -237,14 +251,7 @@ def validate_m2_row(
 
     if row_id in _FRAME_CHECKED_ROWS:
         frame_ev = row.get("frame_evidence")
-        if (
-            not isinstance(frame_ev, dict)
-            or not is_strict_int(frame_ev.get("frames_observed"))
-            or int(frame_ev["frames_observed"]) < 1
-            or not is_strict_int(frame_ev.get("max_seq"))
-            or int(frame_ev["max_seq"]) < 1
-            or frame_ev.get("geometry_checked") is not True
-        ):
+        if not valid_frame_evidence(frame_ev, allow_empty=False) or not frame_ev["geometry_checked"]:
             errors.append(f"{case_key}: missing or failing frame_evidence")
         elif row_id == "P01" and len(parts) == 4:
             if frame_ev.get("view") != parts[2]:
@@ -264,12 +271,15 @@ def validate_m2_row(
         if int(deliveries) > max_allowed:
             errors.append(f"{case_key}: duplicate healthy terminal deliveries ({deliveries})")
 
-    if row_id in _RECEIVER_ROWS:
+    if row_id in receiver_rows:
         deliv_ev = row.get("delivery_evidence")
         if not isinstance(deliv_ev, dict) or deliv_ev.get("checked") is not True:
             errors.append(f"{case_key}: missing or unchecked delivery_evidence")
         else:
-            if deliv_ev.get("terminal_deliveries") != deliveries:
+            measured = deliv_ev.get("terminal_deliveries")
+            if not is_strict_int(measured) or measured < 0:
+                errors.append(f"{case_key}: invalid delivery_evidence.terminal_deliveries")
+            elif measured != deliveries:
                 errors.append(
                     f"{case_key}: delivery_evidence.terminal_deliveries disagrees with row terminal_deliveries"
                 )

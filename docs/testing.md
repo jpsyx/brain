@@ -2689,18 +2689,27 @@ python3 -B scripts/check_m3_ownership.py --validate <complete-report.jsonl> \
 O01 pairs each fixture workspace UUID and terminal PID with the TUI ID in the
 ownership record. The expected manual IDs come from saved mappings. The Skill
 ID comes from the unique native transcript containing the simulated reply.
-Both status formats must put each role, frontend and full ID under its own TUI.
+Both status commands must exit successfully and put each role, frontend and
+full ID under its own TUI.
+
 O03 holds one request while it checks both owners and activities in server
 status, the JSON receiver listing and each workspace's plain receiver status.
 
 O01 checks the planted secret, fixture key and turn markers across all Brain
-logs and both reports. It checks HOME and the workspace roots in the reports
-and logs too. Brain 0.124.0 already logged each workspace selection, its task
-and habit CSV locations and the shared server's run-log location at startup.
+logs and both stdout and stderr of the plain and JSON probes. It checks HOME
+and the workspace roots in those same places. Brain 0.124.0 already logged
+each workspace selection, its task and habit CSV locations and the shared
+server's run-log location at startup.
 Only one preexisting copy of each of those seven entries is exempt from the
 path check. Any new copy during status inspection fails.
 
-The 22 offline tests in `test_m3_cases.py`, `test_m3_window.py`,
+The validator requires integer frame counts and sequence numbers. A case
+that reads no frames records zero for both. O01 reads the Skill reply from
+the terminal, so both must be positive. O02, O03 and O09 must report checked
+deliveries matching the expected answer count. Delivery and notice counts
+must be nonnegative integers.
+
+The 25 offline tests in `test_m3_cases.py`, `test_m3_window.py`,
 `test_m3_looking.py` and `test_m3_evidence.py` check selection, synchronization,
 private cleanup attribution, PTY driving, incorrect status reports and invalid
 evidence, including non-integer ownership counts. They run through the existing

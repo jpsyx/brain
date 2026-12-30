@@ -5,22 +5,22 @@ import pathlib
 from typing import Any
 
 from m1_evidence import is_strict_int
-from m2_evidence import validate_m2_row, validate_report
+from m2_evidence import valid_frame_evidence, validate_m2_row, validate_report
 from m3_cases import ANSWERS, KILLED, REQUIRED_PHASES, expected_m3_keys
 
 
 def validate_m3_row(row: dict[str, Any], **limits: Any) -> list[str]:
     """Violations in one row, without trusting `passed`."""
     errors = validate_m2_row(
-        row, required_phases=REQUIRED_PHASES, max_deliveries=ANSWERS, **limits
+        row, required_phases=REQUIRED_PHASES, max_deliveries=ANSWERS,
+        receiver_rows=ANSWERS.keys(), **limits,
     )
     case_key = str(row.get("case_key", ""))
     row_id = case_key.split(":", 1)[0]
     if row.get("terminal_deliveries") != ANSWERS.get(row_id, 0):
         errors.append(f"{case_key}: expected {ANSWERS.get(row_id, 0)} delivered answer(s)")
-    frames = row.get("frame_evidence")
-    if not isinstance(frames, dict) or not is_strict_int(frames.get("frames_observed")):
-        errors.append(f"{case_key}: missing frame_evidence")
+    if not valid_frame_evidence(row.get("frame_evidence"), allow_empty=row_id != "O01"):
+        errors.append(f"{case_key}: missing or failing frame_evidence")
     ownership = row.get("ownership_evidence")
     if not isinstance(ownership, dict):
         return [*errors, f"{case_key}: missing ownership_evidence"]

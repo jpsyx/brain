@@ -82,7 +82,10 @@ class LookingTests(unittest.TestCase):
         self.windows = {"brain": Mock(pid=5120), "family": Mock(pid=5121)}
         self.computer.open.side_effect = lambda name, *args: self.windows[name]
 
-    def run_roles(self, text: str = REPORT, *, change=lambda brain, family: None) -> None:
+    def run_roles(
+        self, text: str = REPORT, *, change=lambda brain, family: None,
+        probe: str = "", code: int = 0, stderr: str = "",
+    ) -> None:
         for native, answer in ((MAIN, "answer-main"), (SKILL, "answer-m3o01skill")):
             data = {"type": "assistant", "sessionId": native, "message": {"content": [{"text": answer}]}}
             (self.computer.home / f"{native}.jsonl").write_text(json.dumps(data) + "\n")
@@ -94,9 +97,13 @@ class LookingTests(unittest.TestCase):
                       receiver="off", registered=True, sessions=[session("main", OTHER)])
         change(brain, family)
         report = {"server": {"state": "running"}, "tuis": [brain, family], "needs_attention": []}
-        self.computer.status.return_value = report
-        self.computer.tui.side_effect = {"brain": brain, "family": family}.__getitem__
-        self.computer.brain.side_effect = lambda *args: Ran(0, json.dumps(report) if "--json" in args else text, "")
+
+        def command(*args: str) -> Ran:
+            which = "json" if "--json" in args else "plain"
+            out = json.dumps(report) if which == "json" else text
+            return Ran(code, out, stderr) if probe == which else Ran(0, out, "")
+
+        self.computer.brain.side_effect = command
         scene = Scene(Mock(), "O01:claude", self.computer, Mock(), Mock())
         scene.model.matched_nonce_order.return_value = ["m3main", "m3extra", "m3o01skill", "m3other"]
         scene.open_saved = Mock(side_effect=[(self.windows["brain"], MAIN), (self.windows["family"], OTHER)])
@@ -138,10 +145,19 @@ class LookingTests(unittest.TestCase):
                     self.assertNotIn(str(path), str(failure.exception))
 
     def test_a_failed_status_probe_cannot_echo_private_stderr(self) -> None:
-        self.computer.status.side_effect = AssertionError("sensitive stderr")
-        with self.assertRaises(Stuck) as failure:
-            self.run_roles()
-        self.assertNotIn("sensitive stderr", str(failure.exception))
+        for probe in ("plain", "json"):
+            with self.subTest(probe=probe):
+                with self.assertRaises(Stuck) as failure:
+                    self.run_roles(probe=probe, code=1, stderr="sensitive stderr")
+                self.assertNotIn("sensitive stderr", str(failure.exception))
+
+    def test_successful_status_stderr_is_scanned_for_private_values(self) -> None:
+        for probe in ("plain", "json"):
+            for secret in ("m3-planted-secret", str(self.computer.home), str(self.computer.workspaces["family"].root)):
+                with self.subTest(probe=probe, secret=secret):
+                    with self.assertRaisesRegex(Stuck, "nothing_private") as failure:
+                        self.run_roles(probe=probe, stderr=f"warning {secret}")
+                    self.assertNotIn(secret, str(failure.exception))
 
     def test_only_preexisting_startup_path_lines_are_exempt(self) -> None:
         root = self.computer.workspaces["brain"].root
