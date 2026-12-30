@@ -11869,7 +11869,7 @@ Then:
 
 - `ServerAction::Status` becomes `Status { /// Print one JSON object. #[arg(long)] json: bool }` (the doc comment on its own line). `lifecycle.rs` calls `super::status::run(*json)`. The patterns in `bootstrap_policy.rs`, `escape_hatch.rs` and `tests/server_lifecycle/election.rs` become `ServerAction::Status { .. }`.
 - Delete `status()` from `src/server/lifecycle/process/mod.rs` and from the re-export in `src/server/lifecycle/mod.rs`.
-- A server that is alive but does not answer reads as not running, as today. Its process ID is in the log.
+- A server that is alive but does not answer the snapshot reads as not running, as today. Status writes no log.
 
 - [ ] **Step 7: See them pass.** Run `runtest --lib ownership::report_tests`, `runtest --lib cli::`, `runtest --lib command::dispatch` and `runtest --test server_lifecycle --test status_read_only --test live_updates`.
 

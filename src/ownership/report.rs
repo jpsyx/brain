@@ -20,7 +20,6 @@ pub const REPORT_SCHEMA_VERSION: u32 = 1;
 pub struct Registered {
     pub tui_id: String,
     pub receiver_enabled: bool,
-    pub accepting: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -29,7 +28,7 @@ pub enum ServerView {
     DifferentVersion {
         pid: u32,
     },
-    /// `omitted` means the list was too long to send.
+    /// `omitted` means the list was not received: too long, or the request failed.
     Running {
         pid: u32,
         live: Vec<Registered>,
@@ -246,6 +245,7 @@ fn tui_report(
         _ => None,
     };
     let registered = match server {
+        ServerView::DifferentVersion { .. } => None,
         ServerView::Running { omitted: true, .. } if found.is_none() => None,
         _ => Some(found.is_some()),
     };

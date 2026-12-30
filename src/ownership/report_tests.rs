@@ -46,7 +46,6 @@ fn live(tui: &TuiRow) -> Registered {
     Registered {
         tui_id: tui.tui_id.to_string(),
         receiver_enabled: true,
-        accepting: true,
     }
 }
 
@@ -135,8 +134,8 @@ fn a_tui_without_a_registration_waits_for_the_server() {
         ),
         (
             ServerView::DifferentVersion { pid: 9 },
-            Some(false),
-            Activity::WaitingForServer,
+            None,
+            Activity::Idle,
         ),
         (
             ServerView::Running {
@@ -238,4 +237,79 @@ fn a_machine_without_a_record_or_with_an_unusable_one_is_reported_and_left_alone
     assert!(text.contains("no other one can start until you restart this computer"));
     assert!(computer.receiver_owner("brain-id", true, true).is_err());
     assert!(!path.exists(), "status must not make a new one");
+}
+
+#[test]
+fn every_session_state_a_skill_title_and_a_receiver_that_is_off() {
+    let brain = tui("7f3a5c21", "brain");
+    let states = [
+        LaunchState::Claimed,
+        LaunchState::Spawning,
+        LaunchState::Stopping,
+        LaunchState::Reserved,
+    ];
+    let owners = states
+        .into_iter()
+        .map(|state| {
+            let mut found = owner(&brain, SessionRole::Skill, "triage", None);
+            found.launch.state = state;
+            found
+        })
+        .collect();
+    let contents = Contents {
+        tuis: vec![brain],
+        owners,
+    };
+    let report = build(
+        &contents,
+        &ServerView::NotRunning,
+        &|_| TuiLife::Live,
+        &|_| AgentLife::Running,
+        &|_| false,
+    );
+    let text = render(&report, Theme::dark(false));
+    assert!(text.contains("\n    Receiver    off\n"), "{text}");
+    let rows = text
+        .lines()
+        .filter(|line| line.starts_with("    Skill"))
+        .map(|line| line.split("  ").filter(|part| !part.trim().is_empty()))
+        .map(|parts| parts.skip(3).map(str::trim).collect::<Vec<_>>().join(" | "))
+        .collect::<Vec<_>>();
+    assert_eq!(
+        rows,
+        [
+            "starting | \"triage\"",
+            "starting | \"triage\"",
+            "stopping | \"triage\"",
+            "closed, kept for this TUI | \"triage\"",
+        ],
+        "{text}"
+    );
+}
+
+#[test]
+fn a_server_of_another_version_says_what_to_restart() {
+    let report = report(
+        &Contents::default(),
+        &ServerView::DifferentVersion { pid: 9 },
+    );
+    assert_eq!(
+        render(&report, Theme::dark(false)),
+        "Brain server  running a different version\nProcess       9\n\
+         Close every Brain TUI, then start Brain again.\nLive TUIs     0"
+    );
+}
+
+#[test]
+fn a_busy_record_is_named_in_place_of_the_tuis() {
+    let home = tempfile::tempdir().unwrap();
+    let _live = ownership(home.path(), "brain", true, std::process::id());
+    let writer = rusqlite::Connection::open(record_path(home.path(), BOOT)).unwrap();
+    writer.execute_batch("BEGIN EXCLUSIVE").unwrap();
+    let report = computer(home.path()).report(&ServerView::NotRunning, &|_| true);
+    assert_eq!(report.record, RecordState::Busy);
+    assert_eq!(
+        render(&report, Theme::dark(false)),
+        "Brain server  not running\nBrain's ownership record is busy. Try again."
+    );
 }

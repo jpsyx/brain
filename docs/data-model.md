@@ -3426,7 +3426,7 @@ never stored.
 | `server.pid` | a number, or `null` when not running |
 | `record` | `readable`, `damaged`, `lost`, `busy`. Unless `readable`, both lists are empty |
 | `tuis[]` | `workspace`, `workspace_id`, `tui_id`, `pid`, `brain_version`, `registered`, `receiver`, `sessions[]` |
-| `tuis[].registered` | `true`, `false`, or `null` when the server's list was too long to send and does not name this TUI |
+| `tuis[].registered` | `true`, `false`, or `null` when the server could not say: it runs another version, or its list was not received (too long, or the request failed) |
 | `tuis[].receiver` | `off`, `idle`, `answering-email`, `answering-sms`, `waiting-for-server` |
 | `sessions[].role` | `main`, `additional`, `skill`, `email`, `sms` |
 | `sessions[].title` | the tab title |

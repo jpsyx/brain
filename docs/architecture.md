@@ -4053,3 +4053,5 @@ pi and delegated receiver bridges accept the same grant version.
 - **Change log (2026-12-29, 0.126.1):** `Clearing` also remembers whether a key came after the command, which keeps the stuck-session picker closed, and which error banner the command left, which its next success removes. `killall::clear_conversations` takes its `Home` and output, so it is tested without `brain killall`.
 
 - **Change log (2026-12-29, 0.127.0):** `brain server status` reads the ownership record through `Home::report` and renders it with `ownership/report.rs`, with `--json`. `command/server/status.rs` replaces `server::lifecycle::status`, which showed only the lease count.
+
+- **Change log (2026-12-29, 0.127.1):** `brain server status` reports a server that answered its snapshot as running even when the TUI list fails, reports registration as unknown for a server of another version, and colors only a terminal stdout.

@@ -2264,7 +2264,10 @@ process, but already committed jobs survive for the later durable consumer.
   Neither form shows a lease, ingress ID, path, address or message text. The
   command reads only: it elects no starter, creates no record and needs no
   selected workspace. A process that is alive but does not answer reads as not
-  running, and the reason goes to the log.
+  running. A server that answers but cannot send its list of TUIs, or runs
+  another version, reads as running with each TUI's registration unknown, so no
+  TUI shows `reconnecting to the server`. Color appears only when stdout is a
+  terminal.
 - `brain server logs` prints the machine-wide infrastructure log, including
   post-commit receiver lifecycle records, or says that no log exists. Receiver
   records use only finite event names, phases, ordinals, counts, delivery state,
