@@ -16,7 +16,7 @@ pub mod store;
 mod witness;
 
 #[cfg(test)]
-mod claim_storage_tests;
+pub(crate) mod claim_storage_tests;
 #[cfg(test)]
 mod decision_tests;
 #[cfg(test)]

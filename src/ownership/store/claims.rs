@@ -1,6 +1,6 @@
 //! The `claims` table: one conversation, one launch.
 
-use rusqlite::{Connection, OptionalExtension as _, Transaction, TransactionBehavior, params};
+use rusqlite::{Connection, OptionalExtension as _, Transaction, params};
 
 use super::now;
 use crate::ownership::model::{LaunchRow, NativeConversation, Owner};
@@ -31,8 +31,7 @@ impl Record {
         expected: Expected<'_>,
     ) -> Result<ClaimOutcome, RecordError> {
         self.checked_mut(|conn| {
-            let transaction = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
-            require_storage(&transaction)?;
+            let transaction = super::write_transaction(conn)?;
             if let Expected::Replace(owner) = expected
                 && !delete_launch(
                     &transaction,
@@ -75,7 +74,7 @@ impl Record {
         nonce: &str,
     ) -> Result<ClaimOutcome, RecordError> {
         self.checked_mut(|conn| {
-            let transaction = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
+            let transaction = super::write_transaction(conn)?;
             let launch_exists: bool = transaction.query_row(
                 "SELECT EXISTS (SELECT 1 FROM launches WHERE launch_nonce = ?1)",
                 [nonce],
@@ -106,7 +105,7 @@ impl Record {
     /// Delete a launch and its claims, if it is still at `revision`.
     pub fn clear(&mut self, nonce: &str, revision: i64) -> Result<bool, RecordError> {
         self.checked_mut(|conn| {
-            let transaction = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
+            let transaction = super::write_transaction(conn)?;
             let cleared = delete_launch(&transaction, nonce, revision)?;
             transaction.commit()?;
             Ok(cleared)
@@ -183,7 +182,6 @@ fn require_storage(conn: &Connection) -> Result<(), RecordError> {
 }
 
 pub(super) fn matches_launch(conn: &Connection, launch: &LaunchRow) -> Result<bool, RecordError> {
-    require_storage(conn)?;
     let mut statement = conn.prepare(
         "SELECT frontend, native_id, launch_nonce, claimed_at
          FROM claims INDEXED BY claims_by_launch WHERE launch_nonce = ?1 LIMIT 2",

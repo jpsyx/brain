@@ -3543,13 +3543,15 @@ conversation across all workspaces on this computer (schema `PRAGMA user_version
   Write connections keep SQLite's default rollback journal (`journal_mode = delete`)
   with `synchronous = OFF`, `foreign_keys = ON`, and a 5-second busy timeout;
   `Record::contents` reads `tuis` and `owners` in a single deferred read transaction.
-  TUI insertion validates decoded TUI, launch, and claim content in its own immediate
-  transaction before writing. Claim storage validation checks all required columns,
-  the `(frontend, native_id)` primary key, and the `claims_by_launch` index columns.
-  Registration and downgrade also check that every claim has a launch and
-  every launch has a TUI in the same snapshot. Those checks still work when
-  a damaged database lacks a foreign-key declaration.
-  Every launch runs the bounded storage check even when its native ID is unknown.
+  Every snapshot, targeted ownership read, and write transaction validates claim
+  storage once: required columns, the `(frontend, native_id)` primary key, the
+  `claims_by_launch` index columns, decoded claim values, and references from
+  every claim to its launch and every launch to its TUI. Explicit orphan checks
+  still work when a damaged database lacks a foreign-key declaration. TUI
+  insertion additionally decodes all TUI and launch rows before writing.
+  Final guard-stop authorization and clearing each validate their own transaction;
+  an earlier valid snapshot cannot authorize operations after damage. These checks
+  also apply when a launch's native ID is unknown.
   Immediately before spawn, a read transaction compares the published launch and
   original preparation identity with the exact claimed conversation; known IDs
   require exactly one matching claim and unknown IDs require none yet.

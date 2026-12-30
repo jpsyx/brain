@@ -147,6 +147,36 @@ fn a_registration_refused_over_a_damaged_record_logs_what_is_wrong_with_it() {
     assert!(line.contains("record=Damaged(\""), "{line}");
 }
 
+#[test]
+fn damaged_claim_storage_refuses_server_registration_without_mutation() {
+    for (name, sql) in crate::ownership::claim_storage_tests::DAMAGE {
+        let mut refused = Refused::new();
+        let (_live, ownership) = refused.own_tui();
+        let _lease = ownership
+            .claim(crate::ownership::test_support::identity(
+                "original",
+                "conversation",
+                crate::ownership::model::SessionRole::Main,
+            ))
+            .unwrap();
+        let conn = rusqlite::Connection::open(&ownership.record_file().path).unwrap();
+        conn.execute_batch(sql).unwrap();
+        let before = std::fs::read(&ownership.record_file().path).unwrap();
+        let response = refused.server.apply(
+            ControlRequest::Register(refused.registration.clone()),
+            Instant::now(),
+        );
+        assert!(
+            matches!(response, ControlResponse::Rejected { ref message } if *message == RecordError::Damaged(String::new()).to_string()),
+            "{name}: {response:?}"
+        );
+        assert_eq!(
+            std::fs::read(&ownership.record_file().path).unwrap(),
+            before
+        );
+    }
+}
+
 /// The causes of this refusal name the workspace directory.
 #[test]
 fn a_registration_refused_over_its_manifest_logs_no_path() {

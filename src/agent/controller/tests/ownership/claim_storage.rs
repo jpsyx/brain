@@ -3,18 +3,25 @@ use super::*;
 
 #[test]
 fn missing_claim_storage_revokes_grant_and_retains_exact_cleanup_until_restored() {
+    let mut damaged = Vec::new();
     let (home, mine) = grant_wait(|_home, mine| {
         let conn = rusqlite::Connection::open(&mine.record_file().path).unwrap();
         conn.execute_batch("ALTER TABLE claims RENAME TO saved_claims")
             .unwrap();
+        damaged = std::fs::read(&mine.record_file().path).unwrap();
     });
+    assert!(matches!(
+        Record::open(home.path(), owned::BOOT).unwrap().contents(),
+        Err(crate::ownership::schema::RecordError::Damaged(_))
+    ));
+    assert_eq!(std::fs::read(&mine.record_file().path).unwrap(), damaged);
+    let conn = rusqlite::Connection::open(&mine.record_file().path).unwrap();
+    conn.execute_batch("ALTER TABLE saved_claims RENAME TO claims")
+        .unwrap();
     assert_eq!(
         states(&home),
         [(Some("a".to_owned()), LaunchState::Spawning)]
     );
-    let conn = rusqlite::Connection::open(&mine.record_file().path).unwrap();
-    conn.execute_batch("ALTER TABLE saved_claims RENAME TO claims")
-        .unwrap();
     mine.maintain(|_| None).unwrap();
     assert!(states(&home).is_empty());
 }

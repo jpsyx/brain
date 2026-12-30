@@ -433,4 +433,35 @@ mod tests {
             assert!(work.record_is_usable());
         }
     }
+
+    #[test]
+    fn damaged_claim_storage_stops_receiver_admission_after_maintenance() {
+        for (name, sql) in crate::ownership::claim_storage_tests::DAMAGE {
+            let home = tempfile::tempdir().unwrap();
+            let mine = owned::ownership(home.path(), "brain", true, std::process::id());
+            let _lease = mine
+                .claim(owned::identity(
+                    "original",
+                    "conversation",
+                    crate::ownership::model::SessionRole::Main,
+                ))
+                .unwrap();
+            let path = mine.record_file().path.clone();
+            let mut work = OwnershipWork::start(Some(mine));
+            wait_for(|| work.poll_recovery());
+            let conn = rusqlite::Connection::open(&path).unwrap();
+            conn.execute_batch(sql).unwrap();
+            let before = std::fs::read(&path).unwrap();
+            let now = Instant::now();
+            let mut told = Vec::new();
+            told.extend(work.poll_maintenance(now, Vec::new));
+            wait_for(|| {
+                told.extend(work.poll_maintenance(now, Vec::new));
+                work.maintenance.is_none()
+            });
+            assert!(!work.record_is_usable(), "{name}");
+            assert_eq!(told, [RecordError::Damaged(String::new()).to_string()]);
+            assert_eq!(std::fs::read(path).unwrap(), before);
+        }
+    }
 }

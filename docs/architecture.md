@@ -2947,7 +2947,7 @@ The implemented units of `src/ownership/` are:
 | `guard/` | The per-launch agent guard (`brain __agent-guard`), split into `mod.rs` (`COMMAND`, `AgentGuard`, `AgentGuard::arguments`), `files.rs` (`Guards::{new,lock,stop,create,is_held,missing_request,request_stop,remove}`), and `run.rs` (`run_if_asked`). It uses two owner-only files under `~/.cache/brain/ownership/<boot-id>.guards/` (mode `0700`, never recreating a missing ownership directory and rejecting symlinks or hardlinks): `<nonce>.lock` (`0600`, exclusively flocked by the guard for its full life) and `<nonce>.stop` (`0600`, written by another Brain process to request shutdown). At launch the guard verifies it leads its process group (`getpgrp() == getpid()`), locks `<nonce>.lock`, verifies the TUI's live lock is held (writing refusal text best-effort so a closed PTY master or stderr pipe still exits `125` without starting the agent), spawns the agent, blocks group termination/terminal signals on itself, and spawns a watcher thread on the TUI's live lock. While the TUI lives the guard does nothing (ignoring any `.stop` file) and passes on the agent's exit code. Once the TUI's live lock drops, the watcher latches TUI death, drops its handle to the dead lock file, sends `SIGHUP` to its own process group (`kill(0, ...)`), waits for `<nonce>.stop`, and then runs the normal quit stages (`SIGHUP` 400 ms -> `SIGTERM` 600 ms -> `SIGKILL` 1 s) against its own group; after the direct agent exits, a dead TUI is latched once so the guard stops polling the dead live-lock file (preventing lock-file reaping or re-locking from making a dead TUI look live or contending with live-lock scans) and keeps holding `<nonce>.lock` until its process group is empty (`is_alone`). `command::server::killall` excludes `brain __agent-guard` processes because their trailing arguments carry the agent's command text. |
 | `witness.rs` | The out-of-cache per-boot witness note (`~/.config/brain/ownership/<boot-id>.json`) and its writer lock, distinguishing first use and interrupted creation from a lost record, with bounded retry (`READ_RETRY_LIMIT`) across atomic rename replacements. Depends only on `schema::error` and `schema::fs`. |
 | `schema/` | Per-boot SQLite record location (`~/.cache/brain/ownership/<boot-id>.db`), split into `error.rs` (`RecordError` and rusqlite/IO classification), `fs.rs` (paths and private-directory/path-error helpers shared with `witness.rs`), `record.rs` (DDL, `Record::{open,open_read_only,reopen_for_recovery}`, `RecordFile::require_current`), `cleanup.rs` (`remove_earlier_boots`, `is_present`, `remove_all`), and thin re-exports in `mod.rs`. |
-| `store/` | Short SQLite transactions (`tuis`, `launches`, `claims`, `read`) with no probes or waits inside a transaction, guarded before and after by `RecordFile::require_current`. Every successful `add_claim`, including an already-held ID, advances the launch revision; `settle_rotation` atomically checks the owning TUI and the receipt/snapshot/current revision before deleting the previous claim. |
+| `store/` | Short SQLite transactions (`tuis`, `launches`, `claims`, `read`) with no probes or waits inside a transaction, guarded before and after by `RecordFile::require_current`. Shared read and write boundaries validate claim structure, row content, and orphan references once per transaction. Every successful `add_claim`, including an already-held ID, advances the launch revision; `settle_rotation` atomically checks the owning TUI and the receipt/snapshot/current revision before deleting the previous claim. |
 | `recovery.rs` | `SettlementStore` (short checked record operations implemented by `Record` and `Ownership`), `Judge` (evaluates `tui_life` and `agent_life` with live locks, guard locks, and `ProcessProbe` off the UI thread and outside SQLite transactions), `Reach` (`ClearStopped`, `StopIdentified`), `Settled`, and `sweep` (delegates to `sweep_snapshot`, which checks `RecordFile::require_current` before each launch and idle-TUI cleanup, settles matching launches, removes guard files only after a revision-matched `Record::clear`, and drops idle dead TUIs). After all TUI and agent probes, `Judge::settle` rechecks the original record and complete owner snapshot through `SettlementStore::current` immediately before asking the guard to stop. A changed owner returns `Changed`; a lost record returns `Lost` with no stop request. `Judge::stop` writes `<nonce>.stop` and waits up to 4 s for fresh `AgentLife::Stopped` proof; it never sends a signal. |
 | `handle.rs` | `Home` (record home, boot ID, `ProcessProbe`, live-lock check, optional guard binary), `Ownership` (`register`, `claim`, `home`, `tui_id`, `record_file`, `with_record` checking `require_current` before and after every transaction), `LaunchIdentity`, and `ClaimRefusal` (`Open`, `Protected`, `Record`). |
 | `abandoned.rs` | Shared retry custody for exact never-spawned preparations. `clear_prepared` compares the complete captured launch inside an immediate transaction; changed, foreign, started, and replacement-file rows cannot be cleared. It never owns a lease or creates an ownership reference cycle. |
@@ -3003,14 +3003,17 @@ This preserves the pending lease's exact snapshot if preparation is canceled.
 Neutral unit fixtures deliberately use `None`. The 0.125.0 migration installs
 the matching hooks. Periodic ownership maintenance is a separate step.
 
-Registration decodes existing TUI, launch, and claim rows before inserting its TUI,
-inside the same immediate transaction. Missing claim columns or invalid lookup
-keys refuse registration before the server lease stage. Every launch validates
-the claims table's columns, composite primary key, and launch index before any
-claim transaction mutates rows, including launches without a known native ID.
-The final spawn barrier uses one read snapshot and bounded indexed lookups to
-check the published row, original launch identity, and exact conversation claim.
-It performs no record-wide scan or process activity in that transaction.
+Every operational snapshot, targeted ownership read, and mutation validates the
+claims table's columns, composite primary key, launch index, row values, and
+claim-to-launch-to-TUI references within its transaction. This includes the final
+current-owner read before a guard-stop request and the later clearing transaction,
+so damage after an earlier snapshot cannot authorize either action. The shared
+validator scans claim content once per transaction; targeted reads do not decode
+every TUI or launch. Registration additionally decodes all TUI and launch rows
+before inserting its TUI in the same immediate transaction. The final spawn
+barrier validates integrity and compares the published row, original preparation,
+and exact conversation claim in one read snapshot. Process and guard probes
+remain outside transactions.
 
 What each piece of process evidence proves:
 
@@ -4101,3 +4104,5 @@ pi and delegated receiver bridges accept the same grant version.
 - **Change log (2026-12-30, 0.128.17):** Retained ownership handles and both lifecycle hooks now require the original boot authority note at every record check. Hooks derive its location from the existing grant path, preserving grant compatibility and exact already-bound completion.
 
 - **Change log (2026-12-30, 0.128.18):** Capped Rust witness notes at 8192 bytes, matching the hooks, with a limit-plus-one read that also rejects growth after metadata inspection.
+
+- **Change log (2026-12-30, 0.128.19):** Shared claim structure, value, and orphan validation now guards operational read snapshots and mutation transactions. Corrected the final-spawn description: it performs this integrity scan once before its exact indexed comparison. Final recovery stop authorization and clearing each revalidate after process probes, so later damage cannot authorize either action.

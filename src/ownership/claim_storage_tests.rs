@@ -2,6 +2,8 @@ use super::handle::Ownership;
 use super::model::SessionRole;
 use super::test_support::{computer, identity, ownership, tui};
 
+mod operational;
+
 const WITHOUT_KEY: &str = "
 ALTER TABLE claims RENAME TO old_claims;
 CREATE TABLE claims (frontend TEXT NOT NULL, native_id TEXT NOT NULL,
@@ -15,6 +17,26 @@ const WRONG_INDEX: &str = "
 DROP INDEX claims_by_launch;
 CREATE INDEX claims_by_launch ON claims(native_id);
 ";
+
+pub(crate) const DAMAGE: [(&str, &str); 8] = [
+    ("missing table", "DROP TABLE claims"),
+    ("missing primary key", WITHOUT_KEY),
+    ("missing index", "DROP INDEX claims_by_launch"),
+    ("wrong index", WRONG_INDEX),
+    ("unknown frontend", "UPDATE claims SET frontend = 'unknown'"),
+    (
+        "invalid timestamp",
+        "UPDATE claims SET claimed_at = 'invalid'",
+    ),
+    (
+        "orphan claim",
+        "PRAGMA foreign_keys = OFF; UPDATE claims SET launch_nonce = 'missing-launch'",
+    ),
+    (
+        "orphan launch",
+        "PRAGMA foreign_keys = OFF; UPDATE launches SET tui_id = 'missing-tui'",
+    ),
+];
 
 #[test]
 fn registration_refuses_unrecognized_claim_content_without_mutation() {

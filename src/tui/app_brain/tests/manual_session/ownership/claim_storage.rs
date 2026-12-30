@@ -11,6 +11,7 @@ fn fresh_main_requires_usable_claim_storage_for_every_frontend() {
             let (mut app, mine) = test_app_with_ownership(&temporary, kind);
             let conn = rusqlite::Connection::open(&mine.record_file().path).unwrap();
             conn.execute_batch(damage).unwrap();
+            let before = std::fs::read(&mine.record_file().path).unwrap();
             let recording = TransportRecording::default();
             app.brain.replace_brain_transport(recording.transport());
 
@@ -24,7 +25,13 @@ fn fresh_main_requires_usable_claim_storage_for_every_frontend() {
                     .to_lowercase()
                     .contains("restart this computer")
             );
-            assert!(owned_launches(&temporary).is_empty());
+            assert_eq!(
+                conn.query_row("SELECT COUNT(*) FROM launches", [], |row| row
+                    .get::<_, i64>(0))
+                    .unwrap(),
+                0
+            );
+            assert_eq!(std::fs::read(&mine.record_file().path).unwrap(), before);
         }
     }
 }

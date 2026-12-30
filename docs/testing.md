@@ -2485,6 +2485,12 @@ retarget exact claim evidence after `Spawning`; they assert no spawn or shutdown
 grant revocation, preserved foreign custody, and exact cleanup after restoration.
 The `ownership::claim_storage_tests` cases check primary-key and index damage at
 registration, unknown-ID claiming, and both forms of final spawn validation.
+The operational matrix adds missing tables and indexes, invalid claim values,
+and orphaned claims or launches across snapshots, targeted reads, maintenance,
+protection, and twelve mutation paths. Status, server registration, and receiver
+worker tests use the same damage cases. Stop-boundary fixtures introduce damage
+after a valid snapshot during a process probe, require no stop request or database
+mutation, and use a zero-wait writer to verify probes run outside transactions.
 These cases use isolated short homes under `/tmp`; no provider is launched.
 The only excluded broad TUI case remains the accepted-base
 `localized_attachment_prompts_are_bounded_after_final_paths_for_every_frontend_and_history`

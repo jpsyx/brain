@@ -8512,3 +8512,19 @@ schema 2 compatible and avoids ambient home substitution or a boot-ID process
 probe. No new authority is granted: the established exact binding-receipt
 exception still permits only the already-bound conversation to complete, while
 all ownership writes require the record and note together.
+
+## Claim integrity belongs to every ownership boundary (M3)
+
+Registration and downgrade already validated claim keys, values, and references,
+but ordinary snapshots could hide a damaged claims table or an orphaned launch.
+The same record could therefore refuse a new TUI while appearing usable to status,
+receiver admission, or recovery. All operational reads and mutations now use the
+same integrity check inside their own SQLite transaction. Recovery revalidates
+after its process probes before authorizing a guard stop, then again before
+clearing. A valid earlier snapshot is not sufficient authority after damage.
+
+The shared boundary performs one claim-content scan per transaction. Targeted
+reads retain their indexed owner lookup instead of decoding every TUI and launch,
+and no process or guard probe runs inside the transaction. This preserves exact
+revision checks, rollback of unsuccessful claims, and post-commit spawn cleanup
+custody without changing the schema or lifecycle grant.

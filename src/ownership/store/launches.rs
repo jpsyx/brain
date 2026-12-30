@@ -1,6 +1,6 @@
 //! The `launches` table, written by the TUI that owns each launch.
 
-use rusqlite::{Connection, TransactionBehavior, params};
+use rusqlite::{Connection, params};
 
 use super::{claims::delete_launch, now};
 use crate::ownership::model::{BindingReceipt, LaunchRow, LaunchState, TuiId};
@@ -14,10 +14,9 @@ impl Record {
         published: &LaunchRow,
         claimed: &LaunchRow,
     ) -> Result<bool, RecordError> {
-        self.checked(|conn| {
-            let transaction = conn.unchecked_transaction()?;
-            let claims_match = super::claims::matches_launch(&transaction, claimed)?;
-            let found = super::read::launch(&transaction, &claimed.launch_nonce)?;
+        self.read_checked(|conn| {
+            let claims_match = super::claims::matches_launch(conn, claimed)?;
+            let found = super::read::launch(conn, &claimed.launch_nonce)?;
             let unchanged = found.is_some_and(|owner| {
                 owner.launch == *published
                     && owner.launch.state == LaunchState::Spawning
@@ -29,7 +28,6 @@ impl Record {
                     && owner.launch.frontend == claimed.frontend
                     && owner.launch.native_id == claimed.native_id
             });
-            transaction.commit()?;
             Ok(claims_match && unchanged)
         })
     }
@@ -44,7 +42,7 @@ impl Record {
         nonce: &str,
         state: LaunchState,
     ) -> Result<bool, RecordError> {
-        self.checked(|conn| Ok(advance(conn, tui, nonce, state)?))
+        self.write_checked(|conn| Ok(advance(conn, tui, nonce, state)?))
     }
 
     /// Capture the full transition in its transaction and retain cleanup custody
@@ -56,7 +54,7 @@ impl Record {
         published: &mut Option<LaunchRow>,
     ) -> Result<(), RecordError> {
         self.checked_mut(|conn| {
-            let transaction = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
+            let transaction = super::write_transaction(conn)?;
             let missing =
                 || RecordError::Unavailable("this launch is no longer recorded".to_owned());
             if !advance(&transaction, tui, nonce, LaunchState::Spawning)? {
@@ -73,7 +71,7 @@ impl Record {
 
     /// The agent of our own launch exists.
     pub fn record_agent(&self, tui: TuiId, nonce: &str, pid: u32) -> Result<bool, RecordError> {
-        self.checked(|conn| {
+        self.write_checked(|conn| {
             Ok(conn.execute(
                 "UPDATE launches SET state = 'running', agent_pid = ?3, revision = revision + 1,
                         updated_at = ?4
@@ -93,7 +91,7 @@ impl Record {
         pid: u32,
         started: &str,
     ) -> Result<(), RecordError> {
-        self.checked(|conn| {
+        self.write_checked(|conn| {
             conn.execute(
                 "UPDATE launches SET agent_started = ?4, revision = revision + 1, updated_at = ?5
                  WHERE launch_nonce = ?1 AND tui_id = ?2 AND agent_pid = ?3 AND state = 'running'",
@@ -105,7 +103,7 @@ impl Record {
 
     /// Change the title of our own tab.
     pub fn rename(&self, tui: TuiId, instance: &str, title: &str) -> Result<(), RecordError> {
-        self.checked(|conn| {
+        self.write_checked(|conn| {
             conn.execute(
                 "UPDATE launches SET tab_title = ?3, revision = revision + 1, updated_at = ?4
                  WHERE instance_id = ?1 AND tui_id = ?2",
@@ -118,7 +116,7 @@ impl Record {
     /// Delete our own launch and everything it claims.
     pub fn release(&mut self, tui: TuiId, nonce: &str) -> Result<bool, RecordError> {
         self.checked_mut(|conn| {
-            let transaction = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
+            let transaction = super::write_transaction(conn)?;
             let revision = transaction.query_row(
                 "SELECT revision FROM launches WHERE launch_nonce = ?1 AND tui_id = ?2",
                 params![nonce, tui.to_string()],
@@ -142,7 +140,7 @@ impl Record {
             return Ok(false);
         }
         self.checked_mut(|conn| {
-            let transaction = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
+            let transaction = super::write_transaction(conn)?;
             let matches = super::read::launch(&transaction, &expected.launch_nonce)?
                 .is_some_and(|owner| owner.launch == *expected);
             let cleared =
@@ -171,7 +169,7 @@ impl Record {
         let nonce = &expected.launch_nonce;
         let bound = &receipt.conversation;
         self.checked_mut(|conn| {
-            let transaction = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
+            let transaction = super::write_transaction(conn)?;
             let settled = transaction.execute(
                 "DELETE FROM claims WHERE launch_nonce = ?1
                  AND frontend = ?3

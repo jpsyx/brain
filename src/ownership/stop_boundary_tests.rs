@@ -1,8 +1,8 @@
 //! SQLite/guard-file races at the stop boundary, with no live agent or signals.
 
 use std::path::PathBuf;
-use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::{Arc, Mutex};
 
 use fs2::FileExt as _;
 
@@ -26,6 +26,7 @@ enum Change {
     Replace,
     Advance,
     Witness(WitnessLoss),
+    Damage(&'static str),
 }
 
 struct ChangeOnProbe {
@@ -33,6 +34,7 @@ struct ChangeOnProbe {
     change: Change,
     after: usize,
     calls: AtomicUsize,
+    damaged: Arc<Mutex<Option<Vec<u8>>>>,
 }
 
 impl ProcessProbe for ChangeOnProbe {
@@ -41,6 +43,12 @@ impl ProcessProbe for ChangeOnProbe {
         if self.calls.fetch_add(1, Ordering::SeqCst) + 1 == self.after {
             let path = record_path(&self.home, BOOT);
             match self.change {
+                Change::Damage(sql) => {
+                    let conn = rusqlite::Connection::open(&path).unwrap();
+                    conn.busy_timeout(std::time::Duration::ZERO).unwrap();
+                    conn.execute_batch(sql).unwrap();
+                    *self.damaged.lock().unwrap() = Some(std::fs::read(path).unwrap());
+                }
                 Change::Witness(loss) => loss.apply(&self.home),
                 Change::Remove => std::fs::remove_file(path).unwrap(),
                 Change::Replace => {
@@ -94,6 +102,7 @@ fn exercise(caller: Caller, change: Change) {
     );
     let guard = std::fs::File::open(computer(home.path()).guards().lock("old")).unwrap();
     guard.try_lock_exclusive().unwrap();
+    let damaged = Arc::new(Mutex::new(None));
     let host = Home {
         probe: Arc::new(ChangeOnProbe {
             home: home.path().to_path_buf(),
@@ -103,6 +112,7 @@ fn exercise(caller: Caller, change: Change) {
                 _ => 2,
             },
             calls: AtomicUsize::new(0),
+            damaged: Arc::clone(&damaged),
         }),
         ..computer(home.path())
     };
@@ -141,6 +151,12 @@ fn exercise(caller: Caller, change: Change) {
         !host.guards().stop("old").exists(),
         "stale evidence sent a guard stop request"
     );
+    if let Some(before) = damaged.lock().unwrap().as_ref() {
+        assert_eq!(
+            std::fs::read(record_path(home.path(), BOOT)).unwrap(),
+            *before
+        );
+    }
     if matches!(change, Change::Advance) {
         result.unwrap();
         assert!(
@@ -150,6 +166,8 @@ fn exercise(caller: Caller, change: Change) {
                 .unwrap()
                 .is_some()
         );
+    } else if matches!(change, Change::Damage(_)) {
+        assert!(matches!(result, Err(RecordError::Damaged(_))), "{result:?}");
     } else {
         assert!(matches!(result, Err(RecordError::Lost)), "{result:?}");
     }
@@ -212,6 +230,21 @@ fn guard_stops_recheck_the_witness_after_the_final_probe() {
     ] {
         for loss in WitnessLoss::ALL {
             exercise(caller, Change::Witness(loss));
+        }
+    }
+}
+
+#[test]
+fn damaged_claim_storage_after_snapshot_authorizes_no_guard_stop() {
+    for caller in [
+        Caller::Release,
+        Caller::Refusal,
+        Caller::Recovery,
+        Caller::Bulk,
+        Caller::Claim,
+    ] {
+        for (_, sql) in super::claim_storage_tests::DAMAGE {
+            exercise(caller, Change::Damage(sql));
         }
     }
 }

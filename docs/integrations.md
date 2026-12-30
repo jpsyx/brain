@@ -2993,10 +2993,18 @@ TUI registration validates stored ownership rows and claim storage in the same
 immediate transaction that inserts the TUI, before acquiring the server lease.
 Unknown-ID preparations validate claim storage too. After grant publication, the
 controller independently verifies the original conversation's claim and the
-published launch in one bounded read snapshot. Missing, malformed, redirected,
+published launch in one read snapshot with claim storage and reference validation.
+Missing, malformed, redirected,
 or substituted claim evidence refuses transport spawn and revokes the new grant.
 The existing exact cleanup queue retains custody while storage is damaged and
 can finish when the same original record becomes usable again.
+
+The same storage validation applies to status, server re-registration, receiver
+maintenance, protection checks, recovery, and all ownership mutations. Each read
+or write transaction checks claim keys, values, and orphan references once. Final
+stop authorization and clearing revalidate after process probes, which remain
+outside SQLite transactions. Damaged storage cannot authorize a new server lease,
+guard-stop request, or ownership write.
 
 Additional renames leave a pending preparation's machine row untouched. The
 TUI's accepted-launch path reloads the saved name, then synchronizes it only after

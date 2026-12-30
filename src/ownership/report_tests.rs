@@ -7,6 +7,34 @@ use super::test_support::{BOOT, computer, identity, ownership};
 use crate::agent::AgentKind;
 use crate::theme::Theme;
 
+#[test]
+fn damaged_claim_storage_is_unknown_to_status_and_receiver_projection() {
+    for (name, sql) in super::claim_storage_tests::DAMAGE {
+        let home = tempfile::tempdir().unwrap();
+        let mine = ownership(home.path(), "brain", true, std::process::id());
+        let _lease = mine
+            .claim(identity("original", "conversation", SessionRole::Main))
+            .unwrap();
+        let conn = rusqlite::Connection::open(&mine.record_file().path).unwrap();
+        conn.execute_batch(sql).unwrap();
+        let before = std::fs::read(&mine.record_file().path).unwrap();
+        let host = computer(home.path());
+        assert_eq!(
+            host.report(&ServerView::NotRunning, &|_| true).record,
+            RecordState::Damaged,
+            "{name}"
+        );
+        assert!(
+            matches!(
+                host.receiver_owner("brain-id", true, true),
+                Err(crate::ownership::schema::RecordError::Damaged(_))
+            ),
+            "{name}"
+        );
+        assert_eq!(std::fs::read(&mine.record_file().path).unwrap(), before);
+    }
+}
+
 fn tui(id: &str, workspace: &str) -> TuiRow {
     TuiRow {
         tui_id: TuiId::parse(&format!("{id}-0000-4000-8000-000000000000")).unwrap(),

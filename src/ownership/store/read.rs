@@ -38,7 +38,7 @@ impl Record {
         &self,
         conversation: &NativeConversation,
     ) -> Result<Option<Owner>, RecordError> {
-        self.checked(|conn| {
+        self.read_checked(|conn| {
             let sql = format!(
                 "{OWNER} JOIN claims ON claims.launch_nonce = launches.launch_nonce
                  WHERE claims.frontend = ?1 AND claims.native_id = ?2"
@@ -55,12 +55,12 @@ impl Record {
 
     /// The launch `nonce`.
     pub fn launch(&self, nonce: &str) -> Result<Option<Owner>, RecordError> {
-        self.checked(|conn| launch(conn, nonce))
+        self.read_checked(|conn| launch(conn, nonce))
     }
 
     /// Whether anything unfinished is recorded for this tab or receiver run.
     pub fn instance_owners(&self, instance: &str) -> Result<Vec<Owner>, RecordError> {
-        self.checked(|conn| {
+        self.read_checked(|conn| {
             owners(
                 conn,
                 &format!("{OWNER} WHERE launches.instance_id = ?1"),
@@ -71,29 +71,16 @@ impl Record {
 
     /// A downgrade must also see damage that an inner join would hide.
     pub(crate) fn validated_contents(&self) -> Result<Contents, RecordError> {
-        self.snapshot(validated_contents)
+        self.contents()
     }
 
     /// Every TUI, and every launch with its TUI, in start order.
     pub fn contents(&self) -> Result<Contents, RecordError> {
-        self.snapshot(contents)
-    }
-
-    fn snapshot(
-        &self,
-        read: impl FnOnce(&Connection) -> Result<Contents, RecordError>,
-    ) -> Result<Contents, RecordError> {
-        self.checked(|conn| {
-            let transaction = conn.unchecked_transaction()?;
-            let contents = read(&transaction)?;
-            transaction.commit()?;
-            Ok(contents)
-        })
+        self.read_checked(contents)
     }
 }
 
-pub(super) fn validated_contents(conn: &Connection) -> Result<Contents, RecordError> {
-    let result = contents(conn)?;
+pub(super) fn validate_integrity(conn: &Connection) -> Result<(), RecordError> {
     super::claims::validate_contents(conn)?;
     // Damaged tables may have lost the declarations checked by SQLite.
     let orphaned: bool = conn.query_row(
@@ -108,7 +95,7 @@ pub(super) fn validated_contents(conn: &Connection) -> Result<Contents, RecordEr
     if orphaned {
         return Err(RecordError::Damaged("orphaned ownership row".to_owned()));
     }
-    Ok(result)
+    Ok(())
 }
 
 pub(super) fn contents(conn: &Connection) -> Result<Contents, RecordError> {
