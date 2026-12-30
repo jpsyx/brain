@@ -2958,6 +2958,13 @@ continues to use complete fingerprint validation.
 
 ### M3 optional controller ownership: launch-failure boundaries
 
+The opt-in `BRAIN_TEST_SPAWN_GATE` pauses a successfully recorded `Spawning`
+launch before grant publication or transport spawn. It sends `ready` to a Unix
+socket and waits for one byte under a five-second connection and IO deadline.
+Brain skips the gate by default and logs a broken gate before continuing. Unowned or
+refused launches never enter it, and the ordinary ownership barrier still runs
+afterward. This test-only seam drives the isolated crash/update acceptance cases.
+
 The optional controller lease is revalidated after grant publication and its
 waits, immediately before transport spawn. A refused barrier revokes its new
 grant and rolls back its own preparation. Never-spawned cleanup keeps exact

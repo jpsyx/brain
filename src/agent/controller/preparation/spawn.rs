@@ -85,7 +85,10 @@ impl Preparation {
         }
         if let Some(lease) = prepared.lease.as_mut() {
             match lease.mark_spawning() {
-                Ok(guard) => prepared.spec.guard = guard,
+                Ok(guard) => {
+                    prepared.spec.guard = guard;
+                    ownership::wait_at_test_spawn_gate(std::env::var_os("BRAIN_TEST_SPAWN_GATE"));
+                }
                 Err(error) => {
                     let _ = frontend.rollback_launch(&prepared.prepared_request);
                     if let Some(bundle) = prepared.bundle.take() {

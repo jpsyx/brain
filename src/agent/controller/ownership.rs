@@ -2,6 +2,9 @@
 
 use super::{AgentController, bundle};
 
+use std::io::{Read as _, Write as _};
+use std::time::{Duration, Instant};
+
 use crate::agent::{AgentError, AgentKind, AgentSession, LaunchRequest, SessionPlan, registration};
 use crate::ownership::decision::Unproven;
 use crate::ownership::handle::{ClaimRefusal, LaunchIdentity, Ownership};
@@ -9,6 +12,28 @@ use crate::ownership::lease::LaunchLease;
 use crate::ownership::model::NativeConversation;
 use crate::ownership::release::address;
 use crate::ownership::schema::RecordError;
+
+/// Hold a recorded start for a test only. A missing or broken gate never stops
+/// an agent from starting, and one deadline bounds connection and reply waits.
+pub(super) fn wait_at_test_spawn_gate(path: Option<std::ffi::OsString>) {
+    let Some(path) = path else {
+        return;
+    };
+    let deadline = Instant::now() + Duration::from_secs(5);
+    let path = std::path::PathBuf::from(path);
+    let waited = (|| -> anyhow::Result<()> {
+        let mut gate = crate::server::control::connect::connect_until(&path, deadline)?;
+        gate.set_nonblocking(false)?;
+        gate.set_write_timeout(Some(deadline.saturating_duration_since(Instant::now())))?;
+        gate.write_all(b"ready")?;
+        gate.set_read_timeout(Some(deadline.saturating_duration_since(Instant::now())))?;
+        gate.read_exact(&mut [0])?;
+        Ok(())
+    })();
+    if let Err(error) = waited {
+        crate::logging::log(format!("spawn test gate skipped: {error}"));
+    }
+}
 
 impl From<RecordError> for AgentError {
     fn from(error: RecordError) -> Self {

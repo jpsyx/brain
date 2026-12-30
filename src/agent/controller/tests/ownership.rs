@@ -279,6 +279,7 @@ mod claim_storage;
 mod grant_barrier;
 mod prepared_cleanup;
 mod privacy;
+mod spawn_gate;
 
 #[test]
 fn the_hooks_learn_which_record_this_launch_is_in() {

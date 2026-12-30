@@ -16,7 +16,7 @@ from schedule import Batch, run_cases
 Handler = Callable[[Run, str], dict[str, Any]]
 # Each case opens up to three TUIs, so two at a time is enough for one computer.
 WORKERS = 2
-CASE_MODULES = ("m3_looking", "m3_conversations", "m3_windows")
+CASE_MODULES = ("m3_looking", "m3_conversations", "m3_crashes", "m3_windows", "m3_update")
 
 
 def handlers() -> dict[str, Handler]:

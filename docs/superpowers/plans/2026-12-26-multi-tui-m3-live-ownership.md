@@ -14996,6 +14996,8 @@ independent validation on the 0.128.11 candidate based on `528b9e1c`. O04
 through O06 retain their original candidate evidence. Their additional group
 observations will run in the full milestone gate.
 
+**Accepted at `ee0f9a94` (0.128.11).** Separate unit spec and quality reviews approved. O04/O05/O06/O10/O11 passed 3/3/3/1/1 with simulated providers. The separate `771bb006` correction preserved the saved session when a frontend declines resume while another Brain TUI owns it; Claude O04 passed on that exact build. Codex O04 used its one-time current-directory confirmation and left persistent trust unchanged. The final harness records verified guard groups for cleanup checks without authorizing signals, and O10/O11 passed again. O04–O06 retained their prior accepted runs; the full gate exercises the expanded cleanup evidence in those rows. Thirty offline tests, both harness suites, and strict Clippy passed.
+
 **Files:**
 - Create: `tests/fixtures/m1/m3_conversations.py`, `tests/fixtures/m1/m3_windows.py`, `tests/fixtures/m1/m3_live_state.py`, `tests/fixtures/m1/test_m3_live_state.py`
 - Modify: `tests/fixtures/m1/m3_matrix.py`, `tests/fixtures/m1/test_m3_cases.py`, `docs/testing.md`, `docs/integrations.md`
@@ -15298,13 +15300,32 @@ Two facts about Codex 0.180.0 shape O05. It refuses by itself to open a conversa
 
 help-me-pick: implement L3 (hours=2 cause=known material=familiar stakes=high verified=yes)
 
+**Implementation checkpoint (2026-12-30, 0.128.12).** The spawn gate in
+`controller/ownership.rs` uses one five-second deadline. Its caller lives in
+`preparation/spawn.rs`. A dedicated test module covers which launches reach it.
+All 43 focused controller ownership tests, 34 offline M3 tests, both harness
+suites and strict release Clippy passed.
+O07/O08/O09/O12 passed 3/1/3/1. Independent validation checked all eight
+cases against the candidate built from `ee0f9a94` plus Task 20's changes
+(SHA-256 `ee6c5f31df1d989b33952f5a693d51aaf87a3616402e48bb091ec5e2ec29d883`).
+Each case ended with zero remaining agents or owners and the server stopped.
+
+O08 now checks the new boot's exact binding after the first resumed turn.
+O12 checks the restart advice case-insensitively and requires the exact
+release command, protected owner rows and unchanged installed files. A
+regression reproduced the false rollback failure caused by private launch
+copies. Snapshots now hash all ten persistent workspace bridges, compatibility
+scripts and settings by exact path. Only O12 needed a rerun for this correction.
+The 0.124.0 binary resumed the original history after rollback. All reports,
+including the earlier fixture failures, remain outside Git.
+
 **Files:**
 - Create: `tests/fixtures/m1/m3_crashes.py`, `tests/fixtures/m1/m3_update.py`, `tests/fixtures/m1/test_m3_launcher.py`
 - Modify: `src/agent/controller/{ownership,preparation}.rs`, `src/agent/controller/tests/ownership.rs`, `tests/fixtures/m1/{launcher,m3_matrix,test_m3_cases}.py`, `docs/testing.md`
 
 O08 and O12 kill Brain between "about to start the agent" and "the agent exists". That moment is too short to hit by luck, so Brain gets a gate that only a test opens, like `BRAIN_TEST_SERVER_STARTUP_GATE`, which exists today.
 
-- [ ] **Step 1: Write the failing test of the gate.** Append to `src/agent/controller/tests/ownership.rs`:
+- [x] **Step 1: Write the failing test of the gate.** Append to `src/agent/controller/tests/ownership.rs`:
 
 ```rust
 #[test]
@@ -15330,9 +15351,9 @@ fn a_test_gate_holds_a_start_that_is_already_recorded() {
 }
 ```
 
-- [ ] **Step 2: See it fail.** `runtest --lib agent::controller::tests::ownership`. Expected: no `wait_at_test_spawn_gate`.
+- [x] **Step 2: See it fail.** `runtest --lib agent::controller::tests::ownership`. Expected: no `wait_at_test_spawn_gate`.
 
-- [ ] **Step 3: Write the gate.** In `src/agent/controller/ownership.rs`, with `use std::io::{Read as _, Write as _};` and `use std::os::unix::net::UnixStream;`:
+- [x] **Step 3: Write the gate.** In `src/agent/controller/ownership.rs`, with `use std::io::{Read as _, Write as _};` and `use std::os::unix::net::UnixStream;`:
 
 ```rust
 /// Wait where a test wants Brain to be: a start is recorded and there is no
@@ -15358,9 +15379,9 @@ In `Preparation::spawn`, right after the `if let` block around `match lease.mark
         super::ownership::wait_at_test_spawn_gate(std::env::var_os("BRAIN_TEST_SPAWN_GATE"));
 ```
 
-- [ ] **Step 4: See it pass.** The Step 2 command: 11 passed.
+- [x] **Step 4: See it pass.** The Step 2 command: 11 passed.
 
-- [ ] **Step 5: Write the failing harness tests.** `plan_file tests/fixtures/m1/test_m3_launcher.py`. In `test_m3_cases.py` import `AXES` from `m3_cases` and `handlers` from `m3_matrix`, and add:
+- [x] **Step 5: Write the failing harness tests.** `plan_file tests/fixtures/m1/test_m3_launcher.py`. In `test_m3_cases.py` import `AXES` from `m3_cases` and `handlers` from `m3_matrix`, and add:
 
 ```python
     def test_every_row_has_one_handler(self) -> None:
@@ -15464,7 +15485,7 @@ if __name__ == "__main__":
 
 Run `python3 -B -m unittest discover -s tests/fixtures/m1 -p 'test_m3_*.py'`. Expected: `CompiledFixtureLauncher` takes no `outlives_brain`, and `O07`, `O08`, `O09` and `O12` have no handler.
 
-- [ ] **Step 6: Write the stand-in and the cases.** An agent whose terminal is gone usually ends by itself, and its guard with it. So O07 runs it behind a launcher that stays. The launcher ignores the hangup, and it stays only when the terminal is really closed:
+- [x] **Step 6: Write the stand-in and the cases.** An agent whose terminal is gone usually ends by itself, and its guard with it. So O07 runs it behind a launcher that stays. The launcher ignores the hangup, and it stays only when the terminal is really closed:
 
 ```sh
 plan_file m3-launcher.diff "$evidence/m3-launcher.diff"
@@ -15838,13 +15859,13 @@ def installed_hooks(computer: Computer) -> dict[str, str]:
 HANDLERS = {"O12": lambda run, key: play_case(run, key, there_and_back, names=("brain",), settled=False)}
 ```
 
-- [ ] **Step 7: See them pass.** The Step 5 command: 19 tests, `OK`.
+- [x] **Step 7: See them pass.** The Step 5 command: 19 tests, `OK`.
 
-- [ ] **Step 8: Run O07, O08, O09 and O12** with `o_cases`, one row each. Expected: 3, 1, 3 and 1 cases pass. O12 opens the older Brain from `$evidence/brain-0.124`, updates, is refused a downgrade, and goes back.
+- [x] **Step 8: Run O07, O08, O09 and O12** with `o_cases`, one row each. Expected: 3, 1, 3 and 1 cases pass. O12 opens the older Brain from `$evidence/brain-0.124`, updates, is refused a downgrade, and goes back.
 
-- [ ] **Step 9: Document.** Testing: the spawn gate, the outliving launcher, and that O08 and O12 stand in for a restart of the computer by renaming the record, its note and its guards to another boot's name.
+- [x] **Step 9: Document.** Testing: the spawn gate, the outliving launcher, and that O08 and O12 stand in for a restart of the computer by renaming the record, its note and its guards to another boot's name.
 
-- [ ] **Step 10: Commit** with gate G. Version 0.128.4. Subject: `test(ownership): crash, recover, update and go back with real Brain (v0.128.4)`.
+- [x] **Step 10: Commit** with gate G. Version 0.128.12. Subject: `test(ownership): crash, recover, update and go back with real Brain (v0.128.12)`.
 
 ### Task 21: Documentation as built
 

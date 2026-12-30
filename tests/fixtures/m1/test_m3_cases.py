@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import contextlib
+import hashlib
 import os
 import pathlib
 import socket
@@ -14,10 +15,11 @@ from types import SimpleNamespace
 
 import m3_conversations
 from isolated import verify_outbound_denied_once, wrap_loopback_only
-from m3_cases import expected_m3_keys
+from m3_cases import AXES, expected_m3_keys
 from m3_computer import Gate, Left, boot_id, left_behind, started_at
 from m3_looking import conversation_file
-from m3_matrix import select_keys
+from m3_matrix import handlers, select_keys
+from m3_update import installed_hooks
 from m3_window import wait_for
 from m3_windows import is_server_start
 
@@ -25,6 +27,9 @@ SOON = 5.0
 
 
 class CaseTests(unittest.TestCase):
+    def test_every_row_has_one_handler(self) -> None:
+        self.assertEqual(sorted(handlers()), sorted(AXES))
+
     def test_a_run_is_all_cases_one_row_or_named_cases(self) -> None:
         self.assertEqual(select_keys(None, None), expected_m3_keys())
         self.assertEqual(select_keys("O02", None), ["O02:codex"])
@@ -94,6 +99,38 @@ class CaseTests(unittest.TestCase):
 
     def test_the_boot_has_a_name(self) -> None:
         self.assertRegex(boot_id(), r"^[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}$")
+
+    def test_update_snapshot_hashes_only_installed_workspace_hooks(self) -> None:
+        with tempfile.TemporaryDirectory() as folder:
+            base = pathlib.Path(folder)
+            home = base / "home"
+            workspaces = {name: SimpleNamespace(root=base / name) for name in ("brain", "family")}
+            computer = SimpleNamespace(home=home, workspaces=workspaces)
+            expected = {}
+            for name, workspace in workspaces.items():
+                for relative in (
+                    ".brain/hooks/agent_session_start_hook.py",
+                    ".brain/hooks/agent_session_stop_hook.py",
+                    ".brain/hooks/receiver_observation_bridge.py",
+                    ".brain/hooks/pi_brain_extension.ts",
+                    ".claude/brain-hooks/agent_session_start_hook.py",
+                    ".claude/brain-hooks/agent_turn_complete_hook.py",
+                    ".claude/brain-hooks/claude_session_start_hook.py",
+                    ".claude/brain-hooks/claude_stop_hook.py",
+                    ".claude/settings.json",
+                    ".codex/hooks.json",
+                ):
+                    path = workspace.root / relative
+                    path.parent.mkdir(parents=True, exist_ok=True)
+                    contents = f"{name}/{relative}\r\n".encode()
+                    path.write_bytes(contents)
+                    expected[str(path)] = hashlib.sha256(contents).hexdigest()
+
+            launch = home / ".cache/brain/workspaces/id/launches/nonce/lifecycle"
+            for directory in (launch, base / "brain/projects/unrelated"):
+                directory.mkdir(parents=True)
+                (directory / "agent_session_start_hook.py").write_bytes(b"private copy")
+            self.assertEqual(installed_hooks(computer), expected)
 
     def test_a_server_start_is_told_from_other_lines(self) -> None:
         self.assertTrue(is_server_start("server generation 1b started on port 8787 background=false"))

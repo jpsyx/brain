@@ -22,14 +22,18 @@ _VERSION_HELP_FLAGS: frozenset[str] = frozenset({"--version", "-V", "--help", "-
 
 _C_SOURCE_TEMPLATE = r"""
 #include <errno.h>
+#include <poll.h>
+#include <signal.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 #include <sys/socket.h>
 #include <sys/un.h>
+#include <sys/wait.h>
 #include <unistd.h>
 
 static const char *REAL_BIN = __REAL_BIN__;
+static const int OUTLIVES_BRAIN = __OUTLIVES_BRAIN__;
 static const char *SOCK_PATH = __SOCK_PATH__;
 
 static int coordinate(const char *line, char *reply, size_t reply_cap) {
@@ -91,12 +95,33 @@ static int is_probe_invocation(int argc, char **argv) {
     return 0;
 }
 
+/* Stands in for an agent that ignores its closed terminal. The real CLI runs as
+   a child in the same process group. When it ends because its terminal is gone,
+   this process stays until a signal ends it. A normal end passes through. */
+static void run_and_outlive(char **argv) {
+    signal(SIGHUP, SIG_IGN);
+    pid_t child = fork();
+    if (child == 0) {
+        signal(SIGHUP, SIG_DFL);
+        execv(REAL_BIN, argv);
+        _exit(127);
+    }
+    int status = 0;
+    while (waitpid(child, &status, 0) < 0 && errno == EINTR) {}
+    struct pollfd terminal = {.fd = STDIN_FILENO, .events = POLLIN};
+    if (poll(&terminal, 1, 0) == 1 && (terminal.revents & POLLHUP)) {
+        for (;;) pause();
+    }
+    _exit(WIFEXITED(status) ? WEXITSTATUS(status) : 1);
+}
+
 int main(int argc, char **argv) {
     const char *warmup = getenv("_BRAIN_M1_LAUNCHER_WARMUP");
     if (warmup && strcmp(warmup, "1") == 0) {
         _exit(0);
     }
-    if (is_probe_invocation(argc, argv)) {
+    int probe = is_probe_invocation(argc, argv);
+    if (probe) {
         char pbuf[256];
         snprintf(
             pbuf,
@@ -128,6 +153,7 @@ int main(int argc, char **argv) {
             (void)coordinate(buf, reply, sizeof(reply));
         }
     }
+    if (OUTLIVES_BRAIN && !probe) run_and_outlive(argv);
     execv(REAL_BIN, argv);
     _exit(127);
 }
@@ -157,10 +183,12 @@ class CompiledFixtureLauncher:
         binary_name: str,
         out_dir: pathlib.Path,
         fail_receiver_attempts: set[int] | None = None,
+        outlives_brain: bool = False,
     ) -> None:
         self._real_binary = real_binary.resolve()
         self._binary_name = binary_name
         self._out_dir = out_dir
+        self._outlives_brain = outlives_brain
         self._fail_attempts = set(fail_receiver_attempts or ())
         self._probe_hold_gate: threading.Event | None = None
         self._probe_hold_seen = threading.Event()
@@ -200,7 +228,7 @@ class CompiledFixtureLauncher:
             "__REAL_BIN__", _c_string_literal(str(self._real_binary))
         ).replace(
             "__SOCK_PATH__", _c_string_literal(str(self._sock_path))
-        )
+        ).replace("__OUTLIVES_BRAIN__", str(int(self._outlives_brain)))
         src_path.write_text(source, encoding="utf-8")
         subprocess.run(
             ["cc", "-O2", "-Wall", "-Wextra", str(src_path), "-o", str(self.launcher_path)],

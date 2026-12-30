@@ -2635,9 +2635,8 @@ loopback; a macOS sandbox denies other outbound connections. Verify that denial
 before starting a live run. These cases never use real provider accounts or
 existing conversations.
 
-The status, conversation and window rows (O01 through O06, O10 and O11)
-are implemented. The crash and update rows remain the acceptance contract for
-the next harness task:
+All twelve rows are implemented. The crash cases interrupt real processes.
+Update and downgrade change only the disposable fixture home.
 
 | Case | Frontends | Requirement |
 | --- | --- | --- |
@@ -2654,7 +2653,7 @@ the next harness task:
 | O11 | Claude | Quitting one TUI leaves the other unaffected; the last ends the server, while a habits page keeps it. |
 | O12 | Codex | An update beside a live 0.124.0 TUI waits and names it. Downgrade refuses while protected, then succeeds. |
 
-Run the first rows with a private supported-tools directory and a verified
+Run the rows with a private supported-tools directory and a verified
 0.124.0 compatibility binary. Use an installed Python with `zip(strict=True)`
 and the `os.waitid` / `os.WNOWAIT` primitives the PTY driver requires:
 
@@ -2668,8 +2667,9 @@ TMPDIR="$case_root" python3 -B scripts/check_m3_ownership.py --brain target/fast
 ```
 
 Repeat with `--row O02`, `--row O03`, `--row O04`, `--row O05`,
-`--row O06`, `--row O10` and `--row O11`, each with a new report path. These
-rows contain 3, 1, 6, 3, 3, 3, 1 and 1 cases including O01. Use
+`--row O06`, `--row O07`, `--row O08`, `--row O09`, `--row O10`,
+`--row O11` and `--row O12`, each with a new report path. These rows contain
+3, 1, 6, 3, 3, 3, 3, 1, 3, 1, 1 and 1 cases including O01. Use
 `--cases O03:pi:email` to select just that case for a retry. The shared
 scheduler records any bounded flake reruns. Reports retain measured
 phase, executable, frame, readiness, trust, network, delivery, and cleanup
@@ -2712,12 +2712,46 @@ the terminal, so both must be positive. O02, O03 and O09 must report checked
 deliveries matching the expected answer count. Delivery and notice counts
 must be nonnegative integers.
 
-The 30 offline tests in `test_m3_cases.py`, `test_m3_window.py`,
-`test_m3_looking.py`, `test_m3_live_state.py` and `test_m3_evidence.py` check
-selection, synchronization, private cleanup attribution, PTY driving, incorrect
-status reports and invalid evidence, including non-integer ownership counts.
+The 34 offline tests in `test_m3_cases.py`, `test_m3_window.py`,
+`test_m3_looking.py`, `test_m3_live_state.py`, `test_m3_launcher.py` and
+`test_m3_evidence.py` check selection, synchronization, private cleanup
+attribution, PTY driving, hook snapshots, incorrect status reports and invalid
+evidence, including non-integer ownership counts.
 They run through the existing `m1_harness` suite. `m2_harness` also checks
 the shared helpers.
+
+O07 uses the compiled fixture launcher to stand in for an agent that survives
+its TUI. Its real frontend runs in the same process group. The launcher ignores
+hangup and remains only when the real child ends with its terminal closed.
+Normal exit codes and probes pass through. Recovery must stop that guarded
+group and resume the same conversation while another workspace retains its
+exact TUI, claim, agent and saved mapping.
+
+O08 and O12 use `BRAIN_TEST_SPAWN_GATE`, an opt-in Unix-socket test gate after
+the controller commits `Spawning` and before any agent or grant is published.
+Only a successfully recorded owned launch reaches it. Brain sends `ready` and
+waits for one byte, with a single five-second connection and IO deadline.
+Brain skips the gate by default. Missing, closed and silent peers cannot hold
+startup indefinitely. The ordinary grant and ownership rechecks still follow
+the gate. Unit tests cover release, absent/unreachable/silent gates and actual
+owned, unowned and refused controller launches.
+
+The crash cases kill only a held TUI or a server verified by its private
+generation. O09 holds server replacement while the active answer finishes and
+the queued job stays unstarted, then checks that the same TUIs register with a
+new generation before the second answer. O08 and O12 simulate a computer
+restart by renaming only the fixture's record, witness note and guard directory
+to another boot ID. No machine is restarted. O12 runs the verified 0.124.0
+binary and the candidate directly. It never invokes the installer or replaces
+an installed binary.
+
+O12 checks that a refused downgrade names the exact release command and
+preserves the protected owner rows and installed hooks. After the simulated
+restart, rollback must remove both ownership directories, restore the original
+hook bytes and let 0.124.0 resume the conversation. The snapshots compare
+SHA-256 digests at ten workspace paths covering the four bridges, four
+compatibility scripts and both frontend settings files. Private lifecycle
+copies belong to individual launches and have a new path on each start.
 
 O04 through O06 compare the saved tab mappings with the ownership record's
 workspace UUID, TUI PID and ID, role, frontend, native ID and exact claim.
