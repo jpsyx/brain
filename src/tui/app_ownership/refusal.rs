@@ -78,7 +78,7 @@ pub(super) struct CheckedStop {
 fn judge(
     ownership: &Ownership,
     launch: &WatchedLaunch,
-    reap_locks: impl FnOnce() -> anyhow::Result<()>,
+    reap_locks: impl FnOnce() -> Result<(), super::worker::WorkspaceLockError>,
 ) -> Option<(crate::agent::Refusal, Stop)> {
     let report = launch.refusal()?;
     let bound = launch.bound();
@@ -115,7 +115,7 @@ fn judge(
     }
     if let Some(error) = reap_failure {
         crate::logging::log(format!(
-            "locks were not freed after a refused switch: {error:#}"
+            "locks were not freed after a refused switch: {error}"
         ));
         return Some((report, Stop::WorkspaceLocksUnavailable));
     }

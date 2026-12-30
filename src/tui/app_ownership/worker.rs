@@ -3,6 +3,8 @@
 
 #[cfg(test)]
 mod abandoned_tests;
+#[cfg(test)]
+mod reap_privacy_tests;
 
 use std::sync::{
     Arc,
@@ -170,7 +172,7 @@ impl OwnershipWork {
         let ownership = self.ownership.clone();
         self.reaping = Some(in_background("brain-ownership-locks", move || {
             if let Err(error) = reap_workspace_locks(&workspace, ownership.as_ref()) {
-                crate::logging::log(format!("locks were not freed after recovery: {error:#}"));
+                crate::logging::log(format!("locks were not freed after recovery: {error}"));
             }
         }));
     }
@@ -230,7 +232,7 @@ impl OwnershipWork {
                 return MaintenanceResult::RecordFailed(error);
             }
             if let Err(error) = reap_workspace_locks(&workspace, Some(&ownership)) {
-                crate::logging::log(format!("locks were not freed after maintenance: {error:#}"));
+                crate::logging::log(format!("locks were not freed after maintenance: {error}"));
                 return MaintenanceResult::WorkspaceFailed;
             }
             MaintenanceResult::Complete
@@ -259,14 +261,32 @@ impl OwnershipWork {
     }
 }
 
+/// A failure stage that can be logged without disclosing workspace data.
+#[derive(Debug)]
+pub(in crate::tui) enum WorkspaceLockError {
+    Open,
+    Reap,
+}
+
+impl std::fmt::Display for WorkspaceLockError {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter.write_str(match self {
+            Self::Open => "could not open the workspace state database",
+            Self::Reap => "could not reap the workspace session locks",
+        })
+    }
+}
+
 /// Reopen the selected workspace with its ownership guard. Call only on a worker.
 pub(in crate::tui) fn reap_workspace_locks(
     workspace: &WorkspaceContext,
     ownership: Option<&Ownership>,
-) -> anyhow::Result<()> {
-    crate::state::Db::open(workspace)?
+) -> Result<(), WorkspaceLockError> {
+    crate::state::Db::open(workspace)
+        .map_err(|_| WorkspaceLockError::Open)?
         .with_ownership(ownership.cloned())
         .reap_dead_locks()
+        .map_err(|_| WorkspaceLockError::Reap)
 }
 
 /// Run `work` on its own thread. A thread that cannot start reads as one that

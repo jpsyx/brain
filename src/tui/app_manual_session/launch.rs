@@ -331,7 +331,7 @@ impl App {
                 )
                 .map_err(|error| {
                     crate::logging::log(format!(
-                        "locks were not freed before reopening a saved session: {error:#}"
+                        "locks were not freed before reopening a saved session: {error}"
                     ));
                     crate::agent::AgentError::Frontend(
                         "Brain could not check the workspace session locks. Try again.".into(),

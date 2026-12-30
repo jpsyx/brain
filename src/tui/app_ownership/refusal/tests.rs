@@ -49,7 +49,8 @@ fn a_free_conversation_judgment_rechecks_the_report_and_receipt_after_reaping() 
             std::fs::rename(
                 launch.lifecycle_dir.join("binding-refused.json"),
                 launch.lifecycle_dir.join("first-refusal.json"),
-            )?;
+            )
+            .unwrap();
             notice(&launch, "held", "conflict");
             Ok(())
         })

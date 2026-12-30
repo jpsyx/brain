@@ -3813,7 +3813,8 @@ It checks the PID and other-TUI protection before opening the workspace write
 transaction, then clears only the sampled frontend, native ID, instance,
 workspace, actor, channel, and PID tuple. Existing claims and exact workspace
 locks protected by another TUI stay intact. Workspace reaping errors are
-separate from boot-record health.
+separate from boot-record health. The worker reaper reports a fixed open or
+reap failure category to its caller.
 
 Absent receiver cleanup keeps one `PendingLaunch<()>` in `AppServices`, with a
 private result channel and captured command context, ownership handle, and exact

@@ -8148,7 +8148,8 @@ without an override:
   checks after taking the machine claim so it covers external release and
   settlement during that preparation. A failed workspace check cannot justify
   a success notice or a launch. The regular workspace claim still requires a
-  free row.
+  free row. Worker logs identify the operation and failure stage to protect
+  workspace paths and SQLite error details.
 - **Choosing a row agrees only to what the row says.** The palette's picker asks
   no second question. Only the row of a running agent says that choosing it
   stops the agent. If the agent of another row turns out to run, Brain stops

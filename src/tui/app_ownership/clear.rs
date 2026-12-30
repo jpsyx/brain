@@ -53,7 +53,7 @@ impl Clearing {
             if released == Released::Cleared
                 && let Err(error) = reap_workspace_locks(&workspace, Some(ownership))
             {
-                crate::logging::log(format!("locks were not freed after palette clear: {error:#}"));
+                crate::logging::log(format!("locks were not freed after palette clear: {error}"));
                 return Ok(ClearStep::Failed(
                     "Brain could not check the workspace session locks. Try opening the conversation again."
                         .into(),

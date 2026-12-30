@@ -3253,7 +3253,8 @@ After successful machine maintenance, the worker reopens the selected
 workspace database with the current TUI's ownership handle and reaps eligible
 dead locks. Palette clearance and saved manual preparation use the same check.
 Preparation runs it after taking the machine claim, before the workspace claim
-and before launching the frontend.
+and before launching the frontend. Worker diagnostics identify the triggering
+operation and distinguish opening the workspace database from reaping its locks.
 
 ### Refused-switch reports and stopped tabs
 

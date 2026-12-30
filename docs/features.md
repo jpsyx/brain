@@ -3497,6 +3497,9 @@ starting agents, clearing claims, requesting leftover-agent stops, or registerin
 with another server. Checks recover when the original record and its matching
 private note are restored; Brain never replaces a lost record during the same boot.
 
+Workspace lock checks in the background log only the operation and failure
+stage if they fail.
+
 Email and SMS tabs stay in **Starting…** during the final agent launch,
 including a recovery that resumes a saved conversation. You can keep navigating while Brain waits for the ownership record.
 Close cancels the selected request and prevents a late result from opening

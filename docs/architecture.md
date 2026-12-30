@@ -2674,6 +2674,9 @@ before handing off to the workspace claim. This also covers an external
 Refusal judgment reaps after a `LeftBehind` or `FreeNow` verdict, before
 rechecking the original refusal publication and binding receipt. Process probes,
 guard stop waits, receipt reads, and workspace reaping stay off the event loop.
+Workspace lock worker diagnostics record the operation and distinguish failure
+to open the workspace database from failure to reap its locks. The diagnostic
+contains only those fixed values, including during startup recovery.
 
 A lost file is detected by the fast identity check before receiver starts; a
 damaged record is detected by checked claims or maintenance. Maintenance reports
@@ -4260,3 +4263,5 @@ pi and delegated receiver bridges accept the same grant version.
 - **Change log (2026-12-30, 0.128.33, F49)** Corrected the pending-stop contract: simultaneous workspace grant-revocation failure and machine contention retains cleanup custody while returning the genuine error. Initial and already-deferred Main opens both end without a replacement launch; pure contention keeps its existing continuation.
 
 - **Change log (2026-12-30, 0.128.34, F64)** Reused the guarded workspace lock reaper on palette clearance, maintenance, saved manual preparation, and free-conversation refusal judgment. Documented worker ordering, post-reap refusal checks, and separate workspace error feedback.
+
+- **Change log (2026-12-30, 0.128.35, F64)** Limited workspace lock worker diagnostics to the operation and failure stage. The guarded reaper's own failure log is also content-free.
