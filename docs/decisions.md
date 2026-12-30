@@ -8495,3 +8495,20 @@ stopping the command.
 ## An acquired claim is not a completed Start binding (2026-12-30)
 
 The frontend has already switched when Start runs. Workspace contention and receipt failures therefore request normal controller shutdown even when this launch acquired the target claim. Dropping that claim, or treating it alone as proof of success, would leave a silently active writer. Operational reports retain only exact launch/session identity and nullable receipt/claim revisions. Current final receipt proof makes an older failure obsolete. Tab renames and delayed process observations also advance the launch revision, so a revision change alone cannot settle a refusal. The exact claim and bound native ID keep a completed receipt valid across these updates. Releasing a previous claim still requires exact revision equality. Workspace connections close before the independent failure check, and acquired claims remain until shutdown. When compensation cannot commit, the existing pending proof is retained for exact later settlement rather than erasing committed recovery evidence.
+
+
+## Why open ownership handles also require the boot authority note (M3)
+
+The database and the separate note jointly identify this boot's authority.
+Checking the note only when opening a connection lets existing TUIs and hooks
+continue granting ownership after fresh readers correctly report `Lost`.
+Every retained record check now requires the original safe note too, including
+final spawn and guard-stop authorization and heartbeat re-registration. Restoring
+the original note restores reuse without replacing the database.
+
+Hooks already receive the authenticated fixed record path, which identifies
+both its home and boot. Deriving the sibling note from that path keeps grant
+schema 2 compatible and avoids ambient home substitution or a boot-ID process
+probe. No new authority is granted: the established exact binding-receipt
+exception still permits only the already-bound conversation to complete, while
+all ownership writes require the record and note together.

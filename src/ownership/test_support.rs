@@ -23,6 +23,54 @@ include!("../../tests/support/ownership_grant.rs");
 
 pub(crate) const BOOT: &str = "00000000-0000-0000-0000-00000000b007";
 
+#[derive(Clone, Copy, Debug)]
+pub(crate) enum WitnessLoss {
+    Missing,
+    Unreadable,
+    Invalid,
+    Mismatched,
+}
+
+impl WitnessLoss {
+    pub(crate) const ALL: [Self; 4] = [
+        Self::Missing,
+        Self::Unreadable,
+        Self::Invalid,
+        Self::Mismatched,
+    ];
+
+    pub(crate) fn apply(self, home: &Path) {
+        use std::os::unix::fs::PermissionsExt as _;
+
+        let path = super::witness::witness_path(home, BOOT);
+        match self {
+            Self::Missing => std::fs::remove_file(path).unwrap(),
+            Self::Unreadable => {
+                std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o0)).unwrap();
+            }
+            Self::Invalid => std::fs::write(path, b"not a note").unwrap(),
+            Self::Mismatched => {
+                std::fs::write(path, br#"{"schema_version":1,"record":"another:1"}"#).unwrap();
+            }
+        }
+    }
+}
+
+pub(crate) fn restore_witness(home: &Path, original: &[u8]) {
+    use std::os::unix::fs::PermissionsExt as _;
+
+    let path = super::witness::witness_path(home, BOOT);
+    if path.exists() {
+        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o600)).unwrap();
+    }
+    std::fs::write(&path, original).unwrap();
+    std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o600)).unwrap();
+}
+
+pub(crate) fn original_witness(home: &Path) -> Vec<u8> {
+    std::fs::read(super::witness::witness_path(home, BOOT)).unwrap()
+}
+
 /// This computer as recovery, release and status see it.
 pub(crate) fn computer(home: &Path) -> Home {
     Home {

@@ -3649,7 +3649,13 @@ user with a single link and must allow both reads and writes.
 `lifecycle/grant.json` uses schema 2. In addition to its existing private
 launch identity and scope, owned launches carry `tui_id`, absolute
 `ownership_db`, and `ownership_id` (`<record-id>:<inode>`). The path is private
-launch input and never appears in refusal files or hook diagnostics.
+launch input and never appears in refusal files or hook diagnostics. Its fixed
+`<home>/.cache/brain/ownership/<boot>.db` layout also identifies the existing
+`<home>/.config/brain/ownership/<boot>.json` authority note. Both open Rust
+handles and hooks require that safe note to name the same `ownership_id` at
+each authority check. This adds no grant field or schema change, and does not
+consult ambient home or XDG settings. A lost note leaves only exact previously
+bound completion available through the existing receipt checks.
 
 `binding-receipt.json` uses schema 1 with `tui_id`, `launch_nonce`, `frontend`,
 `session_id`, and a positive integer `revision`. The revision is captured in

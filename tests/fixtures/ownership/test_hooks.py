@@ -15,7 +15,8 @@ import unittest
 REPO = pathlib.Path(__file__).resolve().parents[3]
 CREATE = re.search(r'const CREATE: &str = "(.*?)";', (REPO / "src/ownership/schema/record.rs").read_text(), re.S).group(1)
 SHARED = (
-  "_is_the_record", "_without_record", "_open_ownership", "_claim_native", "_bind_native", "_drop_new_claim",
+  "_unique_json_object", "_read_private_json",
+  "_witness_names_record", "_is_the_record", "_without_record", "_open_ownership", "_claim_native", "_bind_native", "_drop_new_claim",
   "_refusal_identity", "_update_refusal", "_ownership_parent_ok", "_write_refusal", "_binding_proof", "_pending_binding", "_close_ownership", "_usable_claims",
 )
 FRONTENDS = ("claude", "codex", "pi")
@@ -32,7 +33,8 @@ class Launch:
     self.lock = open(os.path.join(self.dir, "bundle/owner.lock"), "w")
     os.chmod(self.lock.name, 0o600)
     fcntl.flock(self.lock, fcntl.LOCK_EX)
-    self.record_path = os.path.join(self.dir, "record.db")
+    self.record_path = os.path.join(self.dir, ".cache/brain/ownership/test-boot.db")
+    os.makedirs(os.path.dirname(self.record_path), mode=0o700)
     os.close(os.open(self.record_path, os.O_CREAT | os.O_WRONLY, 0o600))
     self.record = sqlite3.connect(self.record_path, isolation_level=None)
     self.record.executescript(CREATE)
@@ -59,6 +61,10 @@ class Launch:
       "tui_id": "t1", "ownership_db": self.record_path,
       "ownership_id": f"record-1:{os.stat(self.record_path).st_ino}",
     }
+    self.witness_path = pathlib.Path(self.dir, ".config/brain/ownership/test-boot.json")
+    self.witness_path.parent.mkdir(parents=True, mode=0o700)
+    self.witness_path.write_text(json.dumps({"schema_version": 1, "record": self.grant["ownership_id"]}))
+    self.witness_path.chmod(0o600)
     if role != "skill":
       self.lock_session("old", "i1", 77)
       self.state.execute("INSERT INTO manual_sessions VALUES ('i1', ?, 'old', 'w', 'a', 'interactive')", (frontend,))

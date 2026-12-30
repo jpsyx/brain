@@ -143,6 +143,41 @@ fn abandoned_publication_preserves_a_replacement_until_the_original_file_returns
     abandon_until_original_returns(true);
 }
 
+#[test]
+fn a_lost_witness_after_publication_refuses_spawn_and_preserves_cleanup() {
+    use super::test_support::{WitnessLoss, original_witness, restore_witness};
+
+    for loss in WitnessLoss::ALL {
+        let home = tempfile::tempdir().unwrap();
+        let mine = ownership(home.path(), "brain", true, std::process::id());
+        let mut lease = mine
+            .claim(identity("first", "conversation", SessionRole::Additional))
+            .unwrap();
+        let note = original_witness(home.path());
+        let path = home.path().to_path_buf();
+        let _boundary = OperationBoundary::install(move || loss.apply(&path));
+        assert!(
+            matches!(lease.mark_spawning(), Err(RecordError::Lost)),
+            "{loss:?}"
+        );
+        drop(lease);
+        assert!(matches!(mine.maintain(|_| None), Err(RecordError::Lost)));
+        restore_witness(home.path(), &note);
+        mine.maintain(|_| None).unwrap();
+        assert!(
+            Record::open(home.path(), BOOT)
+                .unwrap()
+                .launch("first")
+                .unwrap()
+                .is_none()
+        );
+        assert!(
+            mine.claim(identity("retry", "conversation", SessionRole::Additional))
+                .is_ok()
+        );
+    }
+}
+
 fn abandon_until_original_returns(replacement: bool) {
     let home = tempfile::tempdir().unwrap();
     let mine = ownership(home.path(), "brain", true, std::process::id());

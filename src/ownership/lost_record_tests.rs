@@ -182,3 +182,59 @@ fn deleting_record_and_witness_never_lets_an_open_handle_recreate_it() {
     assert!(is_lost(&live.recover(Reach::ClearStopped, Scope::Machine)));
     assert!(!record_path(home.path(), BOOT).exists());
 }
+
+#[test]
+fn retained_handles_require_the_original_witness_for_every_operation() {
+    use super::test_support::{WitnessLoss, original_witness, restore_witness};
+
+    for loss in WitnessLoss::ALL {
+        let home = tempfile::tempdir().unwrap();
+        let live = ownership(home.path(), "brain", true, std::process::id());
+        let mut claimed = main_of(&live, "claimed").unwrap();
+        let mut spawning = live
+            .claim(identity("spawning", "second", SessionRole::Additional))
+            .unwrap();
+        spawning.mark_spawning().unwrap();
+        let mut record = Record::open(home.path(), BOOT).unwrap();
+        let owner = record.launch("claimed").unwrap().unwrap();
+        let note = original_witness(home.path());
+        let before = std::fs::read(&record.file.path).unwrap();
+        loss.apply(home.path());
+
+        assert!(is_lost(&record.file.require_current()), "{loss:?}");
+        assert!(is_lost(&record.contents()));
+        assert!(is_lost(
+            &record.clear(&owner.launch.launch_nonce, owner.launch.revision)
+        ));
+        assert!(is_lost(&record.release(live.tui_id(), "claimed")));
+        nobody_can_claim(home.path(), &[&live]);
+        let conversation = NativeConversation {
+            frontend: AgentKind::Codex,
+            native_id: "unclaimed".to_owned(),
+        };
+        assert!(matches!(
+            live.check_fresh_fallback(&conversation),
+            Err(ClaimRefusal::Record(RecordError::Lost))
+        ));
+        assert!(is_lost(&live.judge_refusal("claimed", &conversation)));
+        assert!(live.protects(Held::Session(&conversation)));
+        assert!(live.protects(Held::Instance("unclaimed")));
+        assert!(is_lost(&claimed.mark_spawning()));
+        assert!(is_lost(&spawning.recheck_before_spawn()));
+        assert!(is_lost(&spawning.mark_running(std::process::id())));
+        assert!(is_lost(&spawning.mark_stopping()));
+        assert!(is_lost(&claimed.confirm_exit()));
+        assert!(is_lost(&spawning.release()));
+        assert!(is_lost(&live.release_reserved_main()));
+        assert!(is_lost(&live.leave()));
+        assert_eq!(std::fs::read(&record.file.path).unwrap(), before);
+
+        restore_witness(home.path(), &note);
+        record.file.require_current().unwrap();
+        assert_eq!(record.launch("claimed").unwrap(), Some(owner));
+        spawning.recheck_before_spawn().unwrap();
+        claimed.mark_spawning().unwrap();
+        live.claim(identity("restored", "unclaimed", SessionRole::Skill))
+            .unwrap();
+    }
+}

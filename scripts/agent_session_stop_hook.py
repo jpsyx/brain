@@ -253,21 +253,23 @@ def _verify_owner_lock(lifecycle_dir: str, expected_lock_id: object) -> bool:
     os.close(fd)
 
 
-def _read_private_json(path: str, max_bytes: int) -> dict | None:
-  flags = os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_NONBLOCK", 0)
+def _unique_json_object(pairs):
+  value = {}
+  for key, item in pairs:
+    if key in value:
+      raise ValueError("duplicate JSON key")
+    value[key] = item
+  return value
+
+
+def _read_private_json(path: str, max_bytes: int, *, unique_keys: bool = False) -> dict | None:
   try:
-    fd = os.open(path, flags)
+    fd = os.open(path, os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_NONBLOCK", 0))
   except OSError:
     return None
   try:
     st = os.fstat(fd)
-    if (
-      not stat.S_ISREG(st.st_mode)
-      or st.st_nlink != 1
-      or (stat.S_IMODE(st.st_mode) & 0o777) != 0o600
-      or st.st_uid != os.getuid()
-      or st.st_size > max_bytes
-    ):
+    if not _private_reg_ok(st) or st.st_size > max_bytes:
       return None
     raw = os.read(fd, max_bytes + 1)
     if len(raw) > max_bytes:
@@ -277,7 +279,7 @@ def _read_private_json(path: str, max_bytes: int) -> dict | None:
   finally:
     os.close(fd)
   try:
-    parsed = json.loads(raw.decode("utf-8"))
+    parsed = json.loads(raw.decode("utf-8"), object_pairs_hook=_unique_json_object if unique_keys else None)
   except Exception:
     return None
   return parsed if isinstance(parsed, dict) else None
@@ -358,14 +360,39 @@ def _ownership_parent_ok(path: str) -> bool:
     return False
 
 
+def _witness_names_record(grant: dict) -> bool:
+  """Use the captured record's home and boot, never ambient home settings."""
+  path = grant.get("ownership_db")
+  if not isinstance(path, str) or not os.path.isabs(path):
+    return False
+  boot, extension = os.path.splitext(os.path.basename(path))
+  if not boot or extension != ".db":
+    return False
+  home = os.path.dirname(path)
+  for component in ("ownership", "brain", ".cache"):
+    if os.path.basename(home) != component:
+      return False
+    home = os.path.dirname(home)
+  note = os.path.join(home, ".config", "brain", "ownership", boot + ".json")
+  if not _ownership_parent_ok(note):
+    return False
+  witness = _read_private_json(note, 8192, unique_keys=True)
+  return (
+    witness is not None and set(witness) == {"schema_version", "record"}
+    and type(witness["schema_version"]) is int and witness["schema_version"] == 1
+    and witness["record"] == grant.get("ownership_id")
+  )
+
+
 def _is_the_record(grant: dict, opened: tuple) -> bool:
-  """Check the pinned open file, its current path and its database identity."""
+  """Check the pinned file, database identity and this boot's authority note."""
   conn, descriptor = opened
   try:
     held, found = os.fstat(descriptor), os.lstat(grant["ownership_db"])
     identities = conn.execute("SELECT record_id FROM meta").fetchall()
     return (
       _ownership_parent_ok(grant["ownership_db"])
+      and _witness_names_record(grant)
       and _private_reg_ok(held) and _private_reg_ok(found)
       and (held.st_dev, held.st_ino) == (found.st_dev, found.st_ino)
       and len(identities) == 1

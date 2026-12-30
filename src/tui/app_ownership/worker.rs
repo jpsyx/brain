@@ -77,8 +77,8 @@ impl OwnershipWork {
         self.clearing.poll()
     }
 
-    /// Whether this TUI can still claim. One look at the file system, which sees a
-    /// lost record at once. Maintenance finds a damaged one.
+    /// Whether this TUI can still claim. Filesystem checks see a lost record or
+    /// authority note at once. Maintenance finds damaged database contents.
     pub(crate) fn record_is_usable(&self) -> bool {
         !self.broken
             && self
@@ -416,5 +416,21 @@ mod tests {
         let (work, told) = told_after(&home, |path| std::fs::write(path, "no database").unwrap());
         assert!(!work.record_is_usable());
         assert_eq!(told, [RecordError::Damaged(String::new()).to_string()]);
+    }
+
+    #[test]
+    fn witness_loss_stops_receiver_admission_before_maintenance() {
+        for loss in owned::WitnessLoss::ALL {
+            let home = tempfile::tempdir().unwrap();
+            let mine = owned::ownership(home.path(), "brain", true, std::process::id());
+            let note = owned::original_witness(home.path());
+            let mut work = OwnershipWork::start(None);
+            work.ownership = Some(mine);
+            assert!(work.record_is_usable());
+            loss.apply(home.path());
+            assert!(!work.record_is_usable(), "{loss:?} before maintenance");
+            owned::restore_witness(home.path(), &note);
+            assert!(work.record_is_usable());
+        }
     }
 }

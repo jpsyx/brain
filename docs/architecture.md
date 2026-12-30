@@ -2972,6 +2972,15 @@ if `ClaimOutcome::Changed` because the row moved on).
 | `RefuseOpen` | Refuse immediately with `ClaimRefusal::Open { workspace, title }` without waiting for the other TUI. |
 | `RefuseProtected(why)` | Refuse immediately with `ClaimRefusal::Protected { owner, why }`. |
 
+Every `RecordFile` retains the home and boot ID that named its record. Its
+`require_current` check requires both the original database file and the safe
+witness note naming the same record ID and inode. Existing `Record` and
+`Ownership` handles, launch leases, final spawn and guard-stop checks, and
+heartbeat re-registration all use that boundary. The check reuses the bounded
+nonblocking witness reader without a database query, process probe, or writer
+lock. Losing only the note therefore has the same effect as losing the record;
+restoring its exact original contents and private permissions permits reuse.
+
 `startup_migration::live` exposes `LiveGuard::lock_name` and `lock_held` so
 ownership can inspect whether a TUI's kernel-flocked live lock is still held
 without modifying or removing it.
@@ -4085,3 +4094,5 @@ pi and delegated receiver bridges accept the same grant version.
 - **Change log (2026-12-30, 0.128.15):** Operational Start failures retain acquired claims and close workspace transactions before exact grant/revision revalidation and content-free failure publication. Failed compensation retains pending binding evidence. Refusal judgment requires current final binding proof before dismissing an owned but incomplete operational failure, and final application rejects changed receipt evidence.
 
 - **Change log (2026-12-30, 0.128.16)** Corrected the refusal checks for tab renames and delayed process metadata during and after binding. Claim release still requires the exact revision.
+
+- **Change log (2026-12-30, 0.128.17):** Retained ownership handles and both lifecycle hooks now require the original boot authority note at every record check. Hooks derive its location from the existing grant path, preserving grant compatibility and exact already-bound completion.

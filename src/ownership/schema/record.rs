@@ -66,20 +66,32 @@ pub struct RecordFile {
     /// another number, and a new file that reuses the number another ID.
     pub identity: String,
     device_and_number: (u64, u64),
+    home: PathBuf,
+    boot_id: String,
 }
 
 impl RecordFile {
-    fn new(path: &Path, identity: String, found: &fs::Metadata) -> Self {
+    fn new(home: &Path, boot_id: &str, identity: String, found: &fs::Metadata) -> Self {
         Self {
-            path: path.to_path_buf(),
+            path: record_path(home, boot_id),
             identity,
             device_and_number: (found.dev(), found.ino()),
+            home: home.to_path_buf(),
+            boot_id: boot_id.to_owned(),
         }
     }
 
-    /// Fails once the path no longer names this file. One look at the file
-    /// system, so the UI thread may ask.
+    /// Require the original file and its boot's safe, matching authority note.
+    /// Uses only filesystem reads, with no lock wait, database query or process probe.
     pub fn require_current(&self) -> Result<(), RecordError> {
+        self.require_file()?;
+        match witness::read(&self.home, &self.boot_id)? {
+            Witness::Names(identity) if identity == self.identity => Ok(()),
+            _ => Err(RecordError::Lost),
+        }
+    }
+
+    fn require_file(&self) -> Result<(), RecordError> {
         match fs::symlink_metadata(&self.path) {
             Ok(found) if (found.dev(), found.ino()) == self.device_and_number => Ok(()),
             _ => Err(RecordError::Lost),
@@ -145,8 +157,7 @@ impl Record {
     }
 
     fn open_known(home: &Path, boot_id: &str, identity: &str) -> Result<Self, RecordError> {
-        let path = record_path(home, boot_id);
-        let record = Self::open_with(&path, OpenFlags::SQLITE_OPEN_READ_WRITE, identity)?;
+        let record = Self::open_with(home, boot_id, OpenFlags::SQLITE_OPEN_READ_WRITE, identity)?;
         record.prepare_to_write()?;
         Ok(record)
     }
@@ -220,11 +231,12 @@ impl Record {
         conn.execute("INSERT INTO meta (record_id) VALUES (?1)", [&record_id])?;
         let found = created.metadata()?;
         let identity = format!("{record_id}:{}", found.ino());
-        let file = RecordFile::new(&path, identity, &found);
+        let file = RecordFile::new(home, boot_id, identity, &found);
         let record = Self { conn, file };
         record.prepare_to_write()?;
-        record.file.require_current()?;
+        record.file.require_file()?;
         writer.write(boot_id, Some(&record.file.identity))?;
+        record.file.require_current()?;
         Ok(record)
     }
 
@@ -237,7 +249,6 @@ impl Record {
     /// Open for reading only. `None` when this boot has no record yet. Writes
     /// and creates nothing.
     pub fn open_read_only(home: &Path, boot_id: &str) -> Result<Option<Self>, RecordError> {
-        let path = record_path(home, boot_id);
         let mut witness = witness::read(home, boot_id)?;
         if witness == Witness::Missing && record_exists(home, boot_id)? {
             // The note is written before the record, so it is there by now.
@@ -249,13 +260,19 @@ impl Record {
         let Witness::Names(identity) = witness else {
             return Ok(None);
         };
-        Self::open_with(&path, OpenFlags::SQLITE_OPEN_READ_ONLY, &identity).map(Some)
+        Self::open_with(home, boot_id, OpenFlags::SQLITE_OPEN_READ_ONLY, &identity).map(Some)
     }
 
     /// Open the record that is known as `identity`, and nothing else.
-    fn open_with(path: &Path, mode: OpenFlags, identity: &str) -> Result<Self, RecordError> {
+    fn open_with(
+        home: &Path,
+        boot_id: &str,
+        mode: OpenFlags,
+        identity: &str,
+    ) -> Result<Self, RecordError> {
+        let path = record_path(home, boot_id);
         let (record_id, number) = identity.rsplit_once(':').ok_or(RecordError::Lost)?;
-        let found = match fs::symlink_metadata(path) {
+        let found = match fs::symlink_metadata(&path) {
             Err(error)
                 if matches!(
                     error.kind(),
@@ -285,8 +302,8 @@ impl Record {
         if let Some(parent) = path.parent() {
             verify_directory(parent, true, "unsafe ownership directory")?;
         }
-        let file = RecordFile::new(path, identity.to_owned(), &found);
-        let conn = match connect(path, mode) {
+        let file = RecordFile::new(home, boot_id, identity.to_owned(), &found);
+        let conn = match connect(&path, mode) {
             Ok(conn) => conn,
             Err(error) => {
                 file.require_current()?;

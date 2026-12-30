@@ -338,4 +338,21 @@ mod tests {
         std::fs::remove_file(&ownership.record_file().path).unwrap();
         assert!(!clock.may_register());
     }
+
+    #[test]
+    fn a_tui_that_lost_its_witness_may_not_register_again() {
+        use crate::ownership::test_support as owned;
+
+        for loss in owned::WitnessLoss::ALL {
+            let home = tempfile::tempdir().unwrap();
+            let ownership = owned::ownership(home.path(), "brain", true, std::process::id());
+            let clock = OwnedClock(ownership);
+            let note = owned::original_witness(home.path());
+            assert!(clock.may_register());
+            loss.apply(home.path());
+            assert!(!clock.may_register(), "{loss:?}");
+            owned::restore_witness(home.path(), &note);
+            assert!(clock.may_register());
+        }
+    }
 }

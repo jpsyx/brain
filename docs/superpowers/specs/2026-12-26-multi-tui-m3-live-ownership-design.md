@@ -385,16 +385,21 @@ running continue, but no other one can start until you restart this computer."
 
 **Processes from before the loss** cannot use what they still have open:
 
-- **A TUI's connection.** SQLite refuses the write. Brain also compares the path
-  with the file it opened before and after every transaction, so an answer read
-  from a deleted file, or committed as it disappeared, does not count.
-- **An agent's hook.** The launch grant carries the record's identity. A hook uses
-  no other file, and checks again after its commit. Without the record it accepts
+- **A TUI's connection.** Before and after each record operation, Brain requires
+  the original database file and a safe authority note naming its exact identity.
+  A retained connection cannot keep granting authority after the note alone is
+  lost. Final spawn, guard-stop, cleanup and server re-registration checks use
+  the same boundary, without a process probe or writer-lock wait.
+- **An agent's hook.** The launch grant carries the record's identity and fixed
+  home/boot path. Hooks derive that boot's note from this captured path, never
+  ambient home settings, and check it alongside the pinned record before and
+  after ownership commits. The grant format does not change. Without the record
+  or its matching safe note, a hook accepts
   only the conversation that this launch was already bound to, which its private
   receipt names. It never accepts a new one.
 
-If the same file comes back, for example out of the Trash, it is this boot's
-record again and everything works again.
+When the original file and its matching private note are both present again,
+this boot's record can be reused. Restoring only one does not restore authority.
 
 **A damaged record.** If the file is still there but cannot be read, the same rules
 apply. An open TUI finds out with its next launch or its 30 second check. The

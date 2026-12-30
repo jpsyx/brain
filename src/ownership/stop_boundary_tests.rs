@@ -14,7 +14,7 @@ use super::recovery::{Reach, Settled};
 use super::release::{Released, Target};
 use super::schema::{Record, RecordError, record_path};
 use super::service::Scope;
-use super::test_support::{BOOT, computer, identity, ownership, run, tui};
+use super::test_support::{BOOT, WitnessLoss, computer, identity, ownership, run, tui};
 use crate::agent::AgentKind;
 
 const TUI_PID: u32 = 1_999_999_998;
@@ -25,6 +25,7 @@ enum Change {
     Remove,
     Replace,
     Advance,
+    Witness(WitnessLoss),
 }
 
 struct ChangeOnProbe {
@@ -40,6 +41,7 @@ impl ProcessProbe for ChangeOnProbe {
         if self.calls.fetch_add(1, Ordering::SeqCst) + 1 == self.after {
             let path = record_path(&self.home, BOOT);
             match self.change {
+                Change::Witness(loss) => loss.apply(&self.home),
                 Change::Remove => std::fs::remove_file(path).unwrap(),
                 Change::Replace => {
                     let copy = path.with_extension("replacement");
@@ -197,4 +199,19 @@ fn release_rechecks_the_launch_after_its_final_tui_probe() {
 #[test]
 fn recovery_rechecks_the_launch_after_its_final_tui_probe() {
     exercise(Caller::Recovery, Change::Advance);
+}
+
+#[test]
+fn guard_stops_recheck_the_witness_after_the_final_probe() {
+    for caller in [
+        Caller::Release,
+        Caller::Refusal,
+        Caller::Recovery,
+        Caller::Bulk,
+        Caller::Claim,
+    ] {
+        for loss in WitnessLoss::ALL {
+            exercise(caller, Change::Witness(loss));
+        }
+    }
 }

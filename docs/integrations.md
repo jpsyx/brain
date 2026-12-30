@@ -3060,7 +3060,14 @@ The immediate parent must be a real directory owned by the effective user with
 mode `0700`; the record must be a single-link regular `0600` file. These checks
 run at open and at every record identity recheck, including
 before claiming and again after the ownership commit. It never creates or
-adopts another record. Claim storage keys are validated before use.
+adopts another record. The same checks read the safe per-boot authority note
+and require its exact `ownership_id`. Hooks derive the note from the captured
+`<home>/.cache/brain/ownership/<boot>.db` path as
+`<home>/.config/brain/ownership/<boot>.json`; ambient `HOME` and
+`XDG_CONFIG_HOME` cannot substitute another note. The grant remains schema 2
+with no new field. Missing, unreadable, malformed, or mismatched notes allow only
+the existing exact already-bound receipt fallback, never a new claim, binding,
+or cleanup write. Claim storage keys are validated before use.
 
 For manual and ordinary/recovery receiver starts, the order is:
 

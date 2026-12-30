@@ -3446,7 +3446,8 @@ limit. A known conversation already held by another live TUI is refused with its
 workspace and tab title so it can be closed there. Private tab titles and full
 release addresses are shown in the error UI but omitted from diagnostic logs.
 A lost or damaged original record refuses TUI startup and further agent launches
-until the computer restarts; Brain never creates a replacement for that boot.
+until the original authority is restored or the computer restarts; Brain never
+creates a replacement for that boot.
 This includes unreadable ownership rows and missing or malformed claim storage.
 Fresh Codex and receiver runs require usable claim storage even before their native
 conversation ID is known. If a prepared launch loses its exact claim before spawn,
@@ -3463,9 +3464,12 @@ open TUI reports the problem once and starts no new work; queued messages wait
 and pending receiver preparations retain their cleanup resources. The time they
 wait counts as no failed attempt. A held
 recovery still ends after its five-minute window while the record is lost.
-Existing
-agents and answer delivery continue. Restoring the exact original record lets
-checks recover; Brain never replaces a lost record during the same boot.
+Existing agents can finish their exact already-bound conversation and deliver
+its answer. Losing, damaging, or making the authority note unreadable also
+blocks open TUIs and running hooks from claiming or switching conversations,
+starting agents, clearing claims, requesting leftover-agent stops, or registering
+with another server. Checks recover when the original record and its matching
+private note are restored; Brain never replaces a lost record during the same boot.
 
 After a receiver restart, cleanup of an absent run also checks ownership on a
 worker. A busy ownership record leaves the interface responsive and the exact
