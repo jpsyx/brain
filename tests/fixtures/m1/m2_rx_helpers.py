@@ -32,6 +32,29 @@ M2_PEER_PHONE = "+15550100009"
 M2_PEER_EMAIL = "peer-m2@example.test"
 
 
+def provider_settings(provider: LoopbackProviderServer) -> dict[str, Any]:
+    """The workspace settings that point SMS and email at the simulated provider."""
+    return {
+        "twilio_account_sid": provider.twilio_account_sid,
+        "twilio_auth_token": provider.twilio_auth_token,
+        "twilio_from_number": M1_TWILIO_FROM,
+        "resend_webhook_signing_secret": M1_RESEND_WEBHOOK_SECRET,
+        "resend_full_access_api_key": provider.resend_full_access_key,
+        "resend_sending_api_key": provider.api_key,
+        "resend_from_email": M1_RESEND_FROM,
+    }
+
+
+def provider_variables(provider: LoopbackProviderServer) -> dict[str, str]:
+    """The environment that sends Brain's `curl` calls to the simulated provider."""
+    return {
+        "BRAIN_M1_PROVIDER_URL": provider.base_url,
+        "BRAIN_M1_CURL_SHIM_PROVIDER": provider.base_url,
+        "M1_PROVIDER_BASE_URL": provider.base_url,
+        "M1_REAL_CURL": "/usr/bin/curl",
+    }
+
+
 def setup_m2_receiver_workspace(
     ctx: IsolatedContext,
     *,
@@ -46,15 +69,7 @@ def setup_m2_receiver_workspace(
 ) -> tuple[pathlib.Path, pathlib.Path, str, dict[str, str]]:
     """Create disposable receiver-enabled workspace + exact child env (zero global PATH mutation)."""
     shim_dir = _install_curl_shim(ctx.base / "curl-shim")
-    ws_env: dict[str, Any] = {
-        "twilio_account_sid": provider.twilio_account_sid,
-        "twilio_auth_token": provider.twilio_auth_token,
-        "twilio_from_number": M1_TWILIO_FROM,
-        "resend_webhook_signing_secret": M1_RESEND_WEBHOOK_SECRET,
-        "resend_full_access_api_key": provider.resend_full_access_key,
-        "resend_sending_api_key": provider.api_key,
-        "resend_from_email": M1_RESEND_FROM,
-    }
+    ws_env = provider_settings(provider)
     if override_cmd is not None:
         ws_env[f"{frontend}_cmd"] = override_cmd
     if extra_ws_env:
@@ -91,12 +106,7 @@ def setup_m2_receiver_workspace(
         npm_reg=npm_reg,
         include_supported=include_supported,
         extra_prepend=[shim_dir],
-        extra_vars={
-            "BRAIN_M1_PROVIDER_URL": provider.base_url,
-            "BRAIN_M1_CURL_SHIM_PROVIDER": provider.base_url,
-            "M1_PROVIDER_BASE_URL": provider.base_url,
-            "M1_REAL_CURL": "/usr/bin/curl",
-        },
+        extra_vars=provider_variables(provider),
     )
     return home, ws, ws_id, env
 

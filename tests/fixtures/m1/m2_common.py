@@ -4,7 +4,7 @@ from __future__ import annotations
 import pathlib
 import time
 import unicodedata
-from typing import Any
+from typing import Any, Mapping
 
 if __package__:
     from .frames import FrameSnapshot, default_m2_screen_path
@@ -172,9 +172,10 @@ def build_m2_record(
     frame_extra: dict[str, Any] | None = None,
     outbound_denied_verified: bool | None = None,
     unauthorized_network: bool = False,
+    required_phases: Mapping[str, tuple[str, ...]] = REQUIRED_PHASES,
 ) -> dict[str, Any]:
     row_id = case_key.split(":", 1)[0]
-    required = REQUIRED_PHASES[row_id]
+    required = required_phases[row_id]
     phases = [p for p in required if subchecks.get(p, {}).get("ok") is True]
     elapsed = max(0.001, round(time.monotonic() - started, 4))
     runs = observed_case_runs()

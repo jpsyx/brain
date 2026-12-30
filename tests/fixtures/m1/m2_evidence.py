@@ -3,7 +3,7 @@ from __future__ import annotations
 
 import json
 import pathlib
-from typing import Any
+from typing import Any, Callable, Mapping, Sequence
 
 if __package__:
     from .agent_build import CLAUDE, CODEX
@@ -32,7 +32,13 @@ else:
     from m2_cases import REQUIRED_PHASES, expected_m2_keys
     from schedule import check_flake_record
 
-__all__ = ["load_strict_jsonl", "validate_m1_row", "validate_m2_row", "validate_suite_report"]
+__all__ = [
+    "load_strict_jsonl",
+    "validate_m1_row",
+    "validate_m2_row",
+    "validate_report",
+    "validate_suite_report",
+]
 
 _RECEIVER_ROWS: frozenset[str] = frozenset({"P10", "P11", "P12", "P13", "P14"})
 _FRAME_CHECKED_ROWS: frozenset[str] = frozenset(
@@ -77,8 +83,13 @@ def validate_m2_row(
     expected_binary_sha256: str | None = None,
     expected_lease_sha256: str | None = None,
     forbidden_sentinels: tuple[str, ...] = (),
+    required_phases: Mapping[str, tuple[str, ...]] = REQUIRED_PHASES,
+    max_deliveries: Mapping[str, int] = {"P10": 2},
 ) -> list[str]:
-    """Independently verify one M2 JSONL row without trusting `passed`."""
+    """Independently verify one M2 JSONL row without trusting `passed`.
+
+    Another suite of real terminals passes its own phases and delivery limits.
+    """
     errors: list[str] = []
     case_key = str(row.get("case_key", ""))
     row_id = case_key.split(":", 1)[0] if case_key else ""
@@ -106,7 +117,7 @@ def validate_m2_row(
     errors.extend(check_component_lists(row, case_key))
     errors.extend(check_flake_record(row, case_key))
 
-    required = REQUIRED_PHASES.get(row_id, ())
+    required = required_phases.get(row_id, ())
     observed_phases = row.get("phases")
     if not isinstance(observed_phases, list):
         errors.append(f"{case_key}: missing phases list")
@@ -249,7 +260,7 @@ def validate_m2_row(
     if not is_strict_int(deliveries) or int(deliveries) < 0:
         errors.append(f"{case_key}: invalid terminal_deliveries ({deliveries!r})")
     else:
-        max_allowed = 2 if row_id == "P10" else 1
+        max_allowed = max_deliveries.get(row_id, 1)
         if int(deliveries) > max_allowed:
             errors.append(f"{case_key}: duplicate healthy terminal deliveries ({deliveries})")
 
@@ -311,6 +322,33 @@ def validate_suite_report(
     forbidden_sentinels: tuple[str, ...] = (),
 ) -> list[str]:
     """Validate an entire M1 (56-key) or M2 (88-key) JSONL report."""
+    if suite == "m1":
+        expected, validator = expected_case_keys(), validate_m1_row
+    elif suite == "m2":
+        expected, validator = expected_m2_keys(), validate_m2_row
+    else:
+        return [f"unknown suite: {suite!r}"]
+    return validate_report(
+        path,
+        suite=suite,
+        expected=expected,
+        validator=validator,
+        expected_revision=expected_revision,
+        expected_binary_sha256=expected_binary_sha256,
+        expected_lease_sha256=expected_lease_sha256,
+        forbidden_sentinels=forbidden_sentinels,
+    )
+
+
+def validate_report(
+    path: pathlib.Path,
+    *,
+    suite: str,
+    expected: Sequence[str],
+    validator: Callable[..., list[str]],
+    **limits: Any,
+) -> list[str]:
+    """Check that a report holds each expected case once, and every row of it."""
     try:
         rows = load_strict_jsonl(path)
     except (OSError, ValueError) as exc:
@@ -318,19 +356,10 @@ def validate_suite_report(
     if not rows:
         return [f"{suite} report is empty: {path}"]
 
-    if suite == "m1":
-        expected = expected_case_keys()
-        key_field = "case_key"
-    elif suite == "m2":
-        expected = expected_m2_keys()
-        key_field = "case_key"
-    else:
-        return [f"unknown suite: {suite!r}"]
-
     errors: list[str] = []
     seen: set[str] = set()
     for row in rows:
-        key = str(row.get(key_field) or row.get("case_id") or "")
+        key = str(row.get("case_key") or row.get("case_id") or "")
         if not key:
             errors.append("row missing case_key")
             continue
@@ -338,16 +367,7 @@ def validate_suite_report(
             errors.append(f"duplicate case_key: {key}")
             continue
         seen.add(key)
-        validator = validate_m2_row if suite == "m2" else validate_m1_row
-        errors.extend(
-            validator(
-                row,
-                expected_revision=expected_revision,
-                expected_binary_sha256=expected_binary_sha256,
-                expected_lease_sha256=expected_lease_sha256,
-                forbidden_sentinels=forbidden_sentinels,
-            )
-        )
+        errors.extend(validator(row, **limits))
 
     expected_set = set(expected)
     missing = sorted(expected_set - seen)

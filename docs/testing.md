@@ -2625,3 +2625,68 @@ to fail, and restore the production file before proceeding:
 | Recreate a missing record even though its note names the original | `a_fresh_process_cannot_claim_after_the_record_was_lost` |
 | Report no record when a named record is missing during a read-only open | `a_lost_record_is_named_and_no_command_replaces_it` |
 | Accept old server generations | `two_tui_heartbeats_race_recovery_and_share_one_replacement_generation` |
+
+### M3 live ownership cases
+
+The live ownership runner uses real Brain and Claude, Codex, and pi processes
+in real terminals. Every case has its own private HOME, config, cache, and
+workspace roots. Models, email, SMS, and the npm registry are simulated on
+loopback; a macOS sandbox denies other outbound connections. Verify that denial
+before starting a live run. These cases never use real provider accounts or
+existing conversations.
+
+The first three rows are implemented. The remaining rows are the acceptance
+contract for the subsequent harness tasks:
+
+| Case | Frontends | Requirement |
+| --- | --- | --- |
+| O01 | All | Status and JSON show Main, Additional and Skill with the right TUI, frontend and ID. A planted secret appears nowhere. |
+| O02 | Codex | A TUI with no tabs, opened through an alias, shows its receiver as idle. |
+| O03 | All, email and SMS | Active and idle receivers differ in both status commands. |
+| O04 | All | The same conversation in two workspaces: one opens, the other is refused. |
+| O05 | All | A switch into an owned conversation is stopped and names its owner; reopening restores the previous conversation. The first tab receives later turns. |
+| O06 | All | A new conversation updates only its tab and survives restart. |
+| O07 | All | After a killed TUI leaves an agent alive, the next start stops exactly that agent and resumes. |
+| O08 | pi | A launch killed during startup stays protected; release refuses and a new boot clears it. |
+| O09 | All | Agents continue after server death; both TUIs return and a waiting job starts only after registration. |
+| O10 | Claude | Three workspaces started together share one server. |
+| O11 | Claude | Quitting one TUI leaves the other unaffected; the last ends the server, while a habits page keeps it. |
+| O12 | Codex | An update beside a live 0.124.0 TUI waits and names it. Downgrade refuses while protected, then succeeds. |
+
+Run the first rows with a private supported-tools directory and a verified
+0.124.0 compatibility binary. Use an installed Python with `zip(strict=True)`
+and the `os.waitid` / `os.WNOWAIT` primitives the PTY driver requires:
+
+```sh
+cargo build --release --locked --example m2_screen
+cargo build --profile fast-test --locked --bin brain
+case_root="$(umask 077 && mktemp -d /tmp/m3.XXXXXX)"
+TMPDIR="$case_root" python3 -B scripts/check_m3_ownership.py --brain target/fast-test/brain \
+  --older-brain <evidence-dir>/brain-0.124 --supported-dir <supported-tools-dir> \
+  --row O01 --results <evidence-dir>/o01.jsonl
+```
+
+Repeat with `--row O02` and `--row O03`, each with a new report path. These
+rows contain 3, 1, and 6 cases. `--cases O03:pi:email` selects a failed case;
+the shared scheduler records any bounded flake reruns. Reports retain measured
+phase, executable, frame, readiness, trust, network, delivery, and cleanup
+evidence. Cleanup may stop only held children, processes naming that case's
+random directory, a guard's verified group, or the server naming its exact
+generation. A recorded PID alone authorizes no signal.
+
+Keep case homes under the short temporary root and reports in the separate
+evidence directory. Nesting homes under a long evidence path can exceed the
+macOS Unix-socket limit and prevent the shared server from starting.
+
+The independent validator checks every required case and its evidence without
+trusting `passed`. Once the complete 29-case matrix is implemented and run:
+
+```sh
+python3 -B scripts/check_m3_ownership.py --validate <complete-report.jsonl> \
+  --revision <tested-commit> --binary-sha256 <tested-binary-sha256>
+```
+
+The fifteen offline tests in `test_m3_cases.py`, `test_m3_window.py`, and
+`test_m3_evidence.py` check selection, synchronization, private cleanup
+attribution, PTY driving, and rejected evidence defects. They run through the
+existing `m1_harness` suite; `m2_harness` also checks the shared helpers.

@@ -52,6 +52,9 @@ LOOPBACK_ONLY_SEATBELT_PROFILE = (
     "(deny network-outbound)"
     '(allow network-outbound (remote ip "localhost:*"))'
     "(allow network-outbound (remote unix-socket))"
+    # `ps` is setuid, so the sandbox blocks it. Brain reads the start time of
+    # its agents with it. It opens no connection.
+    '(allow process-exec (with no-sandbox) (literal "/bin/ps"))'
 )
 
 

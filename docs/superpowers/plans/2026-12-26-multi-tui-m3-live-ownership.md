@@ -12174,6 +12174,8 @@ fn one(name: &str, id: &str, enabled: bool, live: Option<ReceiverStatus>) -> Wor
 
 help-me-pick: implement L3 (hours=1.5 cause=known material=familiar stakes=high verified=yes)
 
+**Accepted at `75ac10ab` (0.128.5).** Separate spec and quality reviews approved. The process fixtures and late server-generation checks passed, and six fault injections each failed at the intended assertions. Follow-up tests cover silent children, incomplete lines, continuous fixture output, and command capture deadlines. The final focused gate passed 61 tests with one helper ignored, strict Clippy passed, and the ownership process suite passed 20 consecutive runs with no fixture process left. The earlier nondiagnostic guard fixture failure could not be reproduced with the original fixture and improved diagnostics.
+
 Everything here is a test. Where one fails, the earlier task has a fault: fix it there, red first, and say so in the commit.
 
 **Files:**
@@ -12197,7 +12199,7 @@ A helper is the test binary itself, started again. It holds a real live lock and
 | Compatibility | `tests/live_updates/upgrade.rs` and `tests/startup_migration/live_ownership.rs` (Task 9), the older client of Task 12, and case O12 |
 | Read-only | `looking_and_refusing_leave_the_record_byte_for_byte` |
 
-- [ ] **Step 1: Write the tests.** `plan_file` these three files.
+- [x] **Step 1: Write the tests.** `plan_file` these three files.
 
 **File `tests/ownership_processes.rs`**
 
@@ -12812,7 +12814,7 @@ fn a_lost_record_is_named_and_no_command_replaces_it() {
 }
 ```
 
-- [ ] **Step 2: Run them, and prove that they can fail.** `runtest --test ownership_processes`. Expected: 8 passed, 1 ignored (the helper's body). Then break one guard at a time in the working tree, see the named test fail, and put the line back:
+- [x] **Step 2: Run them, and prove that they can fail.** `runtest --test ownership_processes`. Expected: 8 passed, 1 ignored (the helper's body). Then break one guard at a time in the working tree, see the named test fail, and put the line back:
 
 | Break | Must fail |
 | --- | --- |
@@ -12834,7 +12836,7 @@ left "$own"
 
 Expected: `20 of 20 runs passed`, and `left` prints nothing. A guard's command names its test's folder, and a guard outlives every process of its agent, so no guard means no agent.
 
-- [ ] **Step 3: Both TUIs return to one server.** In `tests/server_lifecycle/recovery.rs`, in `two_tui_heartbeats_race_recovery_and_share_one_replacement_generation`, after `assert_ne!(family_recovered, Some(server.generation));`:
+- [x] **Step 3: Both TUIs return to one server.** In `tests/server_lifecycle/recovery.rs`, in `two_tui_heartbeats_race_recovery_and_share_one_replacement_generation`, after `assert_ne!(family_recovered, Some(server.generation));`:
 
 ```rust
     // The new server knows both owners. The old generation is refused.
@@ -12859,13 +12861,23 @@ Expected: `20 of 20 runs passed`, and `left` prints nothing. A guard's command n
 
 Run `runtest --test server_lifecycle recovery`. Expected: all pass.
 
-- [ ] **Step 4: Document.** Testing: a section **Live ownership tests** with the table above and how the helper works.
+- [x] **Step 4: Document.** Testing: a section **Live ownership tests** with the table above and how the helper works.
 
-- [ ] **Step 5: Commit** with gate G. Version 0.128.1. Subject: `test(ownership): race, kill and restart real TUI processes (v0.128.1)`.
+- [x] **Step 5: Commit** with gate G. Version 0.128.1. Subject: `test(ownership): race, kill and restart real TUI processes (v0.128.1)`.
 
 ### Task 18: The live harness and its first cases
 
 help-me-pick: implement L3 (hours=2 cause=known material=familiar stakes=high verified=yes)
+
+**Implementation checkpoint (2026-12-30, 0.128.6).** Python 3.13.13 showed
+the three expected import errors, then passed all 15 harness tests. Both
+offline harness suites and strict release Clippy passed. The first O01 run
+failed at server startup because the nested case homes produced 108-byte socket
+paths. With a short temporary root, O01 (3/3), O02 (1/1) and O03 (6/6) passed
+without retries on the same fast-test binary. All ten rows independently
+validated against the tested revision and binary hash. Each receiver case
+delivered one simulated answer. No case left an owner, agent or server running.
+Reports stay private outside Git. The full gate uses the release binary.
 
 Real `brain`, real agents, a real terminal. Each case has its own home, a simulated provider and a simulated model, inside the M1 sandbox that denies all network except loopback.
 
@@ -12873,7 +12885,7 @@ Real `brain`, real agents, a real terminal. Each case has its own home, a simula
 - Create: `scripts/check_m3_ownership.py`, `tests/fixtures/m1/{m3_cases,m3_window,m3_computer,m3_scene,m3_looking,m3_matrix,m3_evidence,m3_evidence_fixtures}.py`, `tests/fixtures/m1/{test_m3_cases,test_m3_window,test_m3_evidence}.py`
 - Modify: `tests/fixtures/m1/{isolated,m2_common,m2_evidence,m2_rx_helpers,model}.py`, `docs/testing.md`
 
-- [ ] **Step 1: Write the failing tests.** `plan_file` these three. `tests/m1_harness.rs` already runs every `test_*.py` in that folder, so they need no Rust test of their own.
+- [x] **Step 1: Write the failing tests.** `plan_file` these three. `tests/m1_harness.rs` already runs every `test_*.py` in that folder, so they need no Rust test of their own.
 
 **File `tests/fixtures/m1/test_m3_cases.py`**
 
@@ -13224,7 +13236,7 @@ if __name__ == "__main__":
     unittest.main()
 ```
 
-- [ ] **Step 2: See them fail.**
+- [x] **Step 2: See them fail.**
 
 ```sh
 python3 -B -m unittest discover -s tests/fixtures/m1 -p 'test_m3_*.py'
@@ -13232,7 +13244,7 @@ python3 -B -m unittest discover -s tests/fixtures/m1 -p 'test_m3_*.py'
 
 Expected: three import errors that name `m3_cases` and `m3_window`.
 
-- [ ] **Step 3: Open the shared helpers.** M3 reuses the M1 and M2 helpers. The patch lets the row checks take another suite's phases, gives the provider settings a name, and lets the sandbox run `/bin/ps`. Without that last line Brain cannot read a start time or list a process group inside the sandbox.
+- [x] **Step 3: Open the shared helpers.** M3 reuses the M1 and M2 helpers. The patch lets the row checks take another suite's phases, gives the provider settings a name, and lets the sandbox run `/bin/ps`. Without that last line Brain cannot read a start time or list a process group inside the sandbox.
 
 ```sh
 plan_file m3-harness.diff "$evidence/m3-harness.diff"
@@ -13499,7 +13511,7 @@ index 12cf589..a467c4e 100644
          with self._lock:
 ```
 
-- [ ] **Step 4: Write the harness.** `plan_file` each file.
+- [x] **Step 4: Write the harness.** `plan_file` each file.
 
 **File `tests/fixtures/m1/m3_cases.py`**
 
@@ -14894,11 +14906,11 @@ if __name__ == "__main__":
     raise SystemExit(main())
 ```
 
-- [ ] **Step 5: See them pass.** The Step 2 command: 15 tests, `OK`. Then `runtest --test m1_harness --test m2_harness`: the M1 and M2 checks of the shared helpers still pass.
+- [x] **Step 5: See them pass.** The Step 2 command: 15 tests, `OK`. Then `runtest --test m1_harness --test m2_harness`: the M1 and M2 checks of the shared helpers still pass.
 
 What the harness may kill at the end of a case: processes whose command names the case's own folder, which has a random name, the group of a guard whose command does, and the server whose command names the recorded generation. A recorded process ID alone is only counted, so a case fails instead of killing somebody else's process.
 
-- [ ] **Step 6: Run O01, O02 and O03.** Set up once, and reuse it in Tasks 19 and 20:
+- [x] **Step 6: Run O01, O02 and O03.** Set up once, and reuse it in Tasks 19 and 20:
 
 ```sh
 tools="$evidence/tools" && mkdir -p "$tools"
@@ -14918,9 +14930,9 @@ Expected: 3, 1 and 6 cases pass. A failure prints its phase and reason, and the 
 
 A failed phase is a fault in the product until shown otherwise. Change an expectation only when the spec says the product is right.
 
-- [ ] **Step 7: Document.** Testing: a section **M3 live ownership cases** with the case table of the spec, the command, `--validate`, and what is simulated.
+- [x] **Step 7: Document.** Testing: a section **M3 live ownership cases** with the case table of the spec, the command, `--validate`, and what is simulated.
 
-- [ ] **Step 8: Commit** with gate G. Version 0.128.2. Subject: `test(ownership): show live TUIs and receivers through real Brain (v0.128.2)`.
+- [x] **Step 8: Commit** with gate G. Version 0.128.6. Subject: `test(ownership): show live TUIs and receivers through real Brain (v0.128.6)`.
 
 ### Task 19: Conversations and windows, live
 

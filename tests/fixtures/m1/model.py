@@ -259,6 +259,12 @@ class LoopbackModelServer:
         with self._lock:
             return list(self._matched_order)
 
+    def request_for(self, nonce: str) -> str:
+        """The request that was answered for `nonce`, or nothing."""
+        with self._lock:
+            found = dict(zip(self._matched_order, self._matched_payloads))
+            return found.get(nonce, "")
+
     def every_matched_turn_carried(self, *texts: str) -> bool:
         """Whether there were matched turns and each request held all of `texts`."""
         with self._lock:
