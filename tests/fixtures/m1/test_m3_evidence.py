@@ -8,7 +8,7 @@ from typing import Any, Callable
 
 from m2_evidence_fixtures import VALID_SHA256, write_rows
 from m3_cases import expected_m3_keys
-from m3_evidence import validate_m3_report
+from m3_evidence import validate_m3_report, validate_m3_row
 from m3_evidence_fixtures import valid_m3_row
 
 Row = dict[str, Any]
@@ -37,6 +37,19 @@ class EvidenceTests(unittest.TestCase):
 
     def test_a_complete_report_passes(self) -> None:
         self.assertEqual(self.errors(), [])
+
+    def test_ownership_counters_require_exact_integers(self) -> None:
+        for field in ("owners_left", "agents_left", "tuis_killed"):
+            for value in (False, 0.0, -1, None, "0"):
+                with self.subTest(field=field, value=value):
+                    row = valid_m3_row("O01:claude")
+                    row["ownership_evidence"][field] = value
+                    self.assertTrue(validate_m3_row(row, expected_revision="deadbeef"))
+        for value in (True, 1.0):
+            with self.subTest(tuis_killed=value):
+                row = valid_m3_row("O07:pi")
+                row["ownership_evidence"]["tuis_killed"] = value
+                self.assertTrue(validate_m3_row(row, expected_revision="deadbeef"))
 
     def test_each_defect_is_named(self) -> None:
         def row(rows: list[Row], key: str) -> Row:

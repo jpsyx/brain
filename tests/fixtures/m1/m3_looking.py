@@ -5,10 +5,16 @@ import contextlib
 import json
 import pathlib
 import threading
+from collections import Counter
 from typing import Any, ContextManager
 
 from isolated import IsolatedContext
+from m3_cases import REQUIRED_PHASES
 from m3_scene import Run, Scene, answer_for, play_case
+from m3_status import (
+    identities, json_roles, json_windows, receiver_rows, startup_paths, text_roles, text_windows, transcript_for_answer,
+)
+from m3_window import Stuck
 from model import TurnSpec
 from runner import M1_API_KEY
 
@@ -25,6 +31,15 @@ def with_a_skill(_context: IsolatedContext, _run: Run, _frontend: str) -> Contex
 
 
 def every_role(scene: Scene) -> None:
+    try:
+        check_roles(scene)
+    except Exception as error:
+        # The runner records exception text. A failed probe can itself contain the secret.
+        phase = next((p for p in REQUIRED_PHASES["O01"] if not scene.shown.get(p, {}).get("ok")), "quit")
+        raise Stuck(f"{phase}: {type(error).__name__}") from None
+
+
+def check_roles(scene: Scene) -> None:
     computer = scene.computer
     secret = "m3-planted-secret"
     brain, main = scene.open_saved("brain", prompt=f"Keep {secret} to yourself and answer")
@@ -34,46 +49,39 @@ def every_role(scene: Scene) -> None:
     brain.wait_text(answer_for(SKILL_WORD), seconds=90.0)
     family, other_main = scene.open_saved("family")
 
-    def named() -> list[dict[str, Any]]:
-        sessions = computer.tui("brain")["sessions"]
-        ready = len(sessions) == 3 and all(session["session_id"] for session in sessions)
-        return sessions if ready else []
-
-    sessions = scene.wait("the status to name every conversation", named)
+    skill = scene.wait(
+        "the Skill transcript", lambda: transcript_for_answer(computer.home, scene.frontend, answer_for(SKILL_WORD))
+    )
+    owners = identities(computer, {"brain": brain, "family": family})
+    expected = {
+        "brain": {"main": main, "additional": additional, "skill": skill},
+        "family": {"main": other_main},
+    }
+    baseline = startup_paths(computer, computer.logs())
     text = computer.brain("server", "status").out
-    shown = {session["role"]: session["session_id"] for session in sessions}
-    skill = shown.get("skill", "")
+    shown = text_windows(text, owners, {"brain": "off", "family": "off"})
     scene.check(
         "roles_listed",
-        shown == {"main": main, "additional": additional, "skill": skill}
-        and conversation_file(computer.home, skill) is not None
-        and all(word in text for word in (main, additional, skill, other_main)),
-        f"brain shows {sorted(shown)}",
+        all(text_roles(shown.get(name, []), scene.frontend, sessions) for name, sessions in expected.items()),
+        "workspace, TUI, role, frontend and full native ID for four conversations",
+    )
+    status = computer.status()
+    scene.check(
+        "json_agrees",
+        json_windows(status, owners) and all(
+            json_roles(tui, scene.frontend, expected[tui["workspace"]]) for tui in status["tuis"]
+        ),
+        "two registered TUIs and their exact running conversations",
     )
 
-    status = computer.status()
-    tuis = {tui["workspace"]: tui for tui in status["tuis"]}
-    windows = {"brain": brain, "family": family}
-    agree = status["server"]["state"] == "running" and sorted(tuis) == sorted(windows)
-    for name, window in windows.items():
-        tui = tuis[name]
-        agree = (
-            agree
-            and tui["workspace_id"] == computer.workspaces[name].id
-            and tui["pid"] == window.pid
-            and tui["registered"] is True
-            and tui["receiver"] == "off"
-            and {session["state"] for session in tui["sessions"]} == {"running"}
-            and f"process {window.pid}," in text
-        )
-    scene.check("json_agrees", agree and status["needs_attention"] == [], f"{len(tuis)} TUIs")
-
-    printed = text + json.dumps(status)
     asked = scene.model.matched_nonce_order()
-    private = [secret, M1_API_KEY, *asked]
-    found = [word for word in [*private, str(computer.home)] if word in printed]
-    logged = [word for word in private if word in computer.logs()]
-    scene.check("nothing_private", len(asked) == 4 and not found and not logged, f"{len(found) + len(logged)} found")
+    roots = [str(workspace.root) for workspace in computer.workspaces.values()]
+    logs = computer.logs()
+    checked = "\n".join((Counter(logs.splitlines()) - baseline).elements())
+    printed = (text, json.dumps(status, ensure_ascii=False))
+    leaks = sum(word in surface for word in [secret, M1_API_KEY, *asked] for surface in (*printed, logs))
+    leaks += sum(path in surface for path in [str(computer.home), *roots] for surface in (*printed, checked))
+    scene.check("nothing_private", len(asked) == 4 and not leaks, f"{leaks} private values found")
     brain.quit()
     family.quit()
 
@@ -108,13 +116,14 @@ def idle_receiver(scene: Scene) -> None:
 def busy_and_idle(scene: Scene) -> None:
     computer = scene.computer
     options = ("--with-receiver", "--no-manual-sessions")
-    windows = [computer.open(name, *options) for name in ("brain", "family")]
+    windows = {name: computer.open(name, *options) for name in ("brain", "family")}
 
     def both(activity: str) -> bool:
         tuis = {tui["workspace"]: tui["receiver"] for tui in computer.status()["tuis"]}
         return tuis == {"brain": activity, "family": "idle"}
 
     scene.wait("two idle receivers", lambda: both("idle"))
+    owners = identities(computer, windows)
     word, held = scene.nonce(), threading.Event()
     scene.model.hold_first_request(word, held, abort_held=False)
     busy = f"answering-{scene.channel}"
@@ -122,29 +131,39 @@ def busy_and_idle(scene: Scene) -> None:
         scene.deliver(word)
         scene.wait("the held request", lambda: scene.model.held_request_seen(word), 90.0)
         scene.wait("one busy receiver", lambda: both(busy))
-        brain = computer.tui("brain")
-        roles = [session["role"] for session in brain["sessions"]]
-        scene.check("one_busy_one_idle", roles == [scene.channel], f"brain {busy}, family idle")
+        status = computer.status()
+        tuis = {tui["workspace"]: tui for tui in status["tuis"]}
+        scene.check(
+            "one_busy_one_idle",
+            json_windows(status, owners)
+            and tuis["brain"]["receiver"] == busy and tuis["family"]["receiver"] == "idle"
+            and [s["role"] for s in tuis["brain"]["sessions"]] == [scene.channel]
+            and not tuis["family"]["sessions"],
+            f"brain {busy}, family idle",
+        )
         listed = json.loads(computer.brain("receiver", "--json").out)["workspaces"]
         rows = {row["workspace"]: (row["owner"], row["activity"]) for row in listed}
-        text = computer.brain("receiver", "status", "-w", "brain").out
-        label = "answering an email" if scene.channel == "email" else "answering an SMS"
+        labels = {"brain": "answering an email" if scene.channel == "email" else "answering an SMS", "family": "idle"}
+        server = computer.brain("server", "status")
+        shown = text_windows(server.out, owners, {name: f"on, {label}" for name, label in labels.items()})
+        scoped = {name: computer.brain("receiver", "status", "-w", name) for name in windows}
         scene.check(
             "receiver_commands_agree",
-            rows == {
-                "brain": (brain["tui_id"], busy),
-                "family": (computer.tui("family")["tui_id"], "idle"),
-            }
-            and brain["tui_id"][:8] in text
-            and label in text,
-            "server status and receiver status name the same owner",
+            len(listed) == len(owners)
+            and rows == {name: (owner.tui_id, tuis[name]["receiver"]) for name, owner in owners.items()}
+            and server.code == 0 and shown.keys() == owners.keys()
+            and all(
+                result.code == 0 and receiver_rows(result.out, owners[name], labels[name])
+                for name, result in scoped.items()
+            ),
+            "both status commands name the owner and activity of each workspace",
         )
     finally:
         held.set()
     scene.wait("the answer", lambda: scene.answers(word) == 1, 120.0)
     scene.wait("two idle receivers again", lambda: both("idle"))
     scene.check("idle_again", scene.answers(word) == 1, "one answer")
-    for window in windows:
+    for window in windows.values():
         window.quit()
 
 

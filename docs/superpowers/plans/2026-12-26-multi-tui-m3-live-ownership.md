@@ -12879,6 +12879,17 @@ validated against the tested revision and binary hash. Each receiver case
 delivered one simulated answer. No case left an owner, agent or server running.
 Reports stay private outside Git. The full gate uses the release binary.
 
+**Spec review follow-up (2026-12-30, 0.128.7).** O01 now checks role,
+frontend and full native ID under each TUI in both output formats. It gets
+the Skill ID from the transcript containing the simulated reply. Each
+frontend had seven path-bearing startup entries from 0.124.0 producers.
+The two status probes added none. The path check exempts only those original
+entries as described in [testing](../../testing.md#m3-live-ownership-cases).
+O03 checks both workspaces in both plain status commands while the request
+is held. Ownership counters require integers. All 22 offline M3 tests, the
+M1/M2 harness suites, the nine affected live cases and strict release Clippy
+passed. O02 is unchanged.
+
 Real `brain`, real agents, a real terminal. Each case has its own home, a simulated provider and a simulated model, inside the M1 sandbox that denies all network except loopback.
 
 **Files:**

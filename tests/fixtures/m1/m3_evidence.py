@@ -24,6 +24,9 @@ def validate_m3_row(row: dict[str, Any], **limits: Any) -> list[str]:
     ownership = row.get("ownership_evidence")
     if not isinstance(ownership, dict):
         return [*errors, f"{case_key}: missing ownership_evidence"]
+    for field in ("owners_left", "agents_left", "tuis_killed"):
+        if not is_strict_int(ownership.get(field)):
+            errors.append(f"{case_key}: {field} must be an integer")
     if ownership.get("owners_left") != 0:
         errors.append(f"{case_key}: the ownership record still names an owner")
     if ownership.get("agents_left") != 0:
