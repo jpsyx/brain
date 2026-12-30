@@ -95,6 +95,7 @@ impl App {
             DurableReceiverRun::RecoveryPreparing(prep) => {
                 self.poll_preparing_recovery_run(prep, receiver_enabled);
             }
+            DurableReceiverRun::RecoveryIssued(issued) => self.poll_issued_recovery_run(issued),
             DurableReceiverRun::RecoveryPreSpawnCleanup(cleanup) => {
                 super::recovery_launch::pre_spawn_cleanup::continue_recovery_pre_spawn_cleanup(
                     &mut self.receiver,

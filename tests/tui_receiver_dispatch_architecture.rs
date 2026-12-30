@@ -389,3 +389,6 @@ impl<'ast> syn::visit::Visit<'ast> for DeadCodeAllowance {
         self.found |= has_dead_code_allowance(attribute);
     }
 }
+
+#[path = "tui_receiver_dispatch_architecture/recovery_issued_boundaries.rs"]
+mod recovery_issued_boundaries;

@@ -1193,7 +1193,22 @@ worker with fresh authority can commit the launch observation. Brain reserves
 the original empty tab slot exclusively, rechecks ownership, then installs the
 controller and marks the admission Live. The guard retains rejected or
 interrupted handoffs for checked cleanup. Only ordered shutdown or teardown
-waits for unfinished work. Recovery launches still use their own path.
+waits for unfinished work.
+
+Recovery issues the same worker through the typed forwarding function in
+`recovery_launch/preparing.rs`. `DurableReceiverRun::RecoveryIssued` keeps the
+original Starting handle, preparation deadline, recovery claim, PID and
+committed Resume registration. Ticks renew the claim and retain any exact
+cleanup effect until the controller returns. Close, loss of permission or a
+stale admission prevents adoption even if the worker has already finished.
+
+`recovery_launch/effects.rs` collects the controller into `RecoverySpawned`.
+The original Starting handle remains authoritative during `PostSpawnOwner`,
+including an ambiguous launch commit. After validating the original admission
+and confirming the durable launch, recovery allocates its Live tab and tracks
+that new handle through the final owner check. An interrupted handoff retains
+the controller for shutdown. A failed stop preserves the registration and
+files for retry. Orderly shutdown leaves the exact cleanup fence for restart.
 
 Owned controllers reject a second spawn while their current lease is held.
 Before a new spawn attempt, `AgentTransport::prepare_spawn` checks transport
@@ -4202,3 +4217,5 @@ pi and delegated receiver bridges accept the same grant version.
 - **Change log (2026-12-30, 0.128.28, partial F49 repair)** Ordinary Email and SMS final spawn runs on the shared controller worker. Added issued cancellation, claim renewal, checked tab installation and retained shutdown for initial failures. Recovery issuance, removal of already active receivers and manual relaunch work remain separate.
 
 - **Change log (2026-12-30, 0.128.29, F49 guard repair)** Restored typed call-graph edges through ordinary issuance and its worker. The guard checks the exact preparing-to-spawn path and audits forbidden operations inside both bodies. Launch behavior and the remaining F49 scope are unchanged.
+
+- **Change log (2026-12-30, 0.128.30, partial F49 repair)** Recovery Email and SMS launches now issue the controller worker. Documented the Starting and Live admission checks, cancellation, deferred activation and shutdown custody. The dispatch guard traces both receiver paths through final spawn.

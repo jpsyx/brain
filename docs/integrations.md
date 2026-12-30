@@ -3057,6 +3057,14 @@ keeps the controller and exact cleanup authority together. Interactive
 rejection uses the non-waiting ownership path. Ordered receiver quit joins
 the worker before releasing files, workspace locks or machine ownership.
 
+Recovery uses that same worker with the saved frontend, exact native
+session and resume-only prompt. The TUI keeps the existing registration
+and PID while the worker runs, then rechecks the recovery owner and commits
+the launch through the recovery-specific transaction. Ambiguous commits
+retry the exact observation without another spawn. Close after issuance
+requests local cleanup even when the transport has yet to start. A committed
+answer keeps its independent delivery and controller cleanup.
+
 The same storage validation applies to status, server re-registration, receiver
 maintenance, protection checks, recovery, and all ownership mutations. Each read
 or write transaction checks claim keys, values, and orphan references once. Final

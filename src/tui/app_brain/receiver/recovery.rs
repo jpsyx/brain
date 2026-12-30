@@ -133,13 +133,22 @@ impl App {
             DurableReceiverRun::RecoveryPreSpawnCleanup(cleanup) => self
                 .receiver
                 .store_durable_run(DurableReceiverRun::RecoveryPreSpawnCleanup(cleanup)),
+            DurableReceiverRun::RecoveryIssued(mut issued)
+                if effect_matches_recovery(effect, &issued.claimed, &issued.attribution) =>
+            {
+                issued.cancel();
+                issued.cleanup_authority = ReceiverCleanupAuthority::Exact(effect.clone());
+                self.receiver
+                    .store_durable_run(DurableReceiverRun::RecoveryIssued(issued));
+            }
             DurableReceiverRun::RecoverySpawned(mut spawned)
-                if effect_matches_spawned(effect, &spawned) =>
+                if effect_matches_recovery(effect, &spawned.claimed, &spawned.attribution) =>
             {
                 let first_effect = matches!(
                     spawned.cleanup_authority,
                     ReceiverCleanupAuthority::Unresolved
                 );
+                spawned.cancel();
                 spawned.cleanup_authority = ReceiverCleanupAuthority::Exact(effect.clone());
                 if first_effect {
                     spawned.defer_once = true;
@@ -343,12 +352,13 @@ fn effect_matches_claimed(
         && effect.cleanup_session_id().is_none()
 }
 
-fn effect_matches_spawned(
+pub(super) fn effect_matches_recovery(
     effect: &ReceiverReconciliationEffect,
-    spawned: &crate::tui::receiver::SpawnedRecoveryRun,
+    claimed: &ClaimedReceiverRun,
+    attribution: &crate::state::ReceiverSessionAttribution,
 ) -> bool {
-    spawned.claimed.claim.job().id() == effect.job_id()
-        && spawned.claimed.claim.job().token() == effect.token()
-        && effect.cleanup_instance() == Some(spawned.attribution.instance())
-        && effect.cleanup_session_id() == Some(spawned.attribution.registered_session().as_str())
+    claimed.claim.job().id() == effect.job_id()
+        && claimed.claim.job().token() == effect.token()
+        && effect.cleanup_instance() == Some(attribution.instance())
+        && effect.cleanup_session_id() == Some(attribution.registered_session().as_str())
 }

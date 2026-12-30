@@ -323,11 +323,15 @@ impl ReceiverRuntime {
                 | DurableReceiverRun::Issued(_)
                 | DurableReceiverRun::RecoveryProbing(_)
                 | DurableReceiverRun::RecoveryPreparing(_)
+                | DurableReceiverRun::RecoveryIssued(_)
         )
     }
 
     pub(crate) const fn has_issued_receiver(&self) -> bool {
-        matches!(self.durable_run, DurableReceiverRun::Issued(_))
+        matches!(
+            self.durable_run,
+            DurableReceiverRun::Issued(_) | DurableReceiverRun::RecoveryIssued(_)
+        )
     }
 
     pub(crate) fn store_durable_run(&mut self, run: DurableReceiverRun) {
@@ -373,6 +377,7 @@ impl ReceiverRuntime {
             | DurableReceiverRun::RecoveryClaimed(_)
             | DurableReceiverRun::RecoveryProbing(_)
             | DurableReceiverRun::RecoveryPreparing(_)
+            | DurableReceiverRun::RecoveryIssued(_)
             | DurableReceiverRun::RecoveryPreSpawnCleanup(_)
             | DurableReceiverRun::RecoverySpawned(_)
             | DurableReceiverRun::Exited(_)
@@ -393,6 +398,7 @@ impl ReceiverRuntime {
             | DurableReceiverRun::Issued(_)
             | DurableReceiverRun::RecoveryProbing(_)
             | DurableReceiverRun::RecoveryPreparing(_)
+            | DurableReceiverRun::RecoveryIssued(_)
             | DurableReceiverRun::RecoveryPreSpawnCleanup(_)
             | DurableReceiverRun::RecoverySpawned(_)
             | DurableReceiverRun::Active(_)
@@ -415,6 +421,7 @@ impl ReceiverRuntime {
             | DurableReceiverRun::RecoveryClaimed(_)
             | DurableReceiverRun::RecoveryProbing(_)
             | DurableReceiverRun::RecoveryPreparing(_)
+            | DurableReceiverRun::RecoveryIssued(_)
             | DurableReceiverRun::RecoveryPreSpawnCleanup(_)
             | DurableReceiverRun::Active(_)
             | DurableReceiverRun::Exited(_)
@@ -460,17 +467,23 @@ impl ReceiverRuntime {
     // Losing either permission revokes this attempt even if it returns
     // before the next tick collects the worker.
     fn cancel_issued_if_disabled(&mut self) {
-        if (!self.enabled || !self.server_registered)
-            && let DurableReceiverRun::Issued(issued) = &mut self.durable_run
-        {
-            issued.cancel();
+        if !self.enabled || !self.server_registered {
+            match &mut self.durable_run {
+                DurableReceiverRun::Issued(issued) => issued.cancel(),
+                DurableReceiverRun::RecoveryIssued(issued) => issued.cancel(),
+                DurableReceiverRun::RecoverySpawned(spawned) => spawned.cancel(),
+                _ => {}
+            }
         }
     }
 
     pub(crate) const fn receiver_spawn_needs_teardown(&self) -> bool {
         matches!(
             self.durable_run,
-            DurableReceiverRun::Issued(_) | DurableReceiverRun::LaunchCleanupPending(_)
+            DurableReceiverRun::Issued(_)
+                | DurableReceiverRun::RecoveryIssued(_)
+                | DurableReceiverRun::RecoverySpawned(_)
+                | DurableReceiverRun::LaunchCleanupPending(_)
         )
     }
 

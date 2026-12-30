@@ -193,6 +193,24 @@ impl BrainPanelState {
             .try_shutdown_receiver_run(id, job_id, instance)
     }
 
+    /// The original controller can outlive its admission during a deferred
+    /// recovery handoff. Removing it must leave a replacement generation alone.
+    pub(crate) fn remove_shutdown_recovery_run(
+        &mut self,
+        handle: SessionHandle,
+        job_id: ReceiverJobId,
+        instance: &str,
+    ) -> Option<RemovedReceiverRun> {
+        let BrainTab::Session(id) = handle.tab else {
+            return None;
+        };
+        let removed = self
+            .session_tabs
+            .remove_shutdown_receiver_run(id, job_id, instance)?;
+        self.admissions.remove(handle);
+        Some(removed)
+    }
+
     pub(crate) fn remove_shutdown_receiver_run(
         &mut self,
         id: SessionTabId,

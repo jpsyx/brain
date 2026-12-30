@@ -114,6 +114,7 @@ mod receiver_recovery_authority;
 mod receiver_recovery_effects;
 mod receiver_recovery_fresh_conflict;
 mod receiver_recovery_frontend_matrix;
+mod receiver_recovery_issued;
 mod receiver_recovery_native_cleanup;
 mod receiver_recovery_native_cleanup_support;
 mod receiver_recovery_owner_loss;

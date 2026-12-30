@@ -1098,12 +1098,13 @@ first move is a failing test that reproduces it, *then* the fix.
   immediate wrapper may pass `true` and only ordered shutdown may pass
   `false`. Mutations cover the wrong mode, direct access to the private helper,
   unknown operations, and input injection in its body.
-  Ordinary issued launches retain typed forwarding calls from preparation into
+  Ordinary and recovery launches retain typed forwarding calls from preparation into
   `AgentController::issue_spawn` and from the worker into `spawn_prepared`.
-  The guard classifies only the exact ordinary forwarding caller, inherent
-  controller target and owned prepared-launch argument. Both forwarding bodies
-  and the worker closure remain traversed. A production check starts at
-  `App::poll_preparing_receiver_run` and requires every edge through
+  The guard classifies only the two exact forwarding callers with the inherent
+  controller target and owned prepared-launch argument. The forwarding bodies
+  and worker closure remain traversed. Separate production checks start at
+  `App::poll_preparing_receiver_run` and `App::poll_preparing_recovery_run`.
+  Each check requires every edge through
   `Preparation::spawn`, so an unused receiver helper cannot supply a missing
   call. Mutation fixtures read the actual preparing and worker source, then
   require detection of controller input and activity waits in their reachable
@@ -2592,6 +2593,16 @@ registration and staged-file retention, cleanup-gated cancellation, failed
 stop retries, worker panic, unrelated stale cleanup and ordered quit.
 Single-tick fixtures wait for a finished worker before observing its result.
 Asynchronous fixtures drive receiver ticks through adoption or cleanup.
+
+`receiver_recovery_issued` holds the writer and mutex separately on actual
+recovery ticks for Claude, Codex and pi across Email and SMS. The configured
+default differs from the persisted frontend. Tests check the next key,
+exact native resume, one launch and no original message replay. They exercise
+Close before and after transport entry, unread results, claim renewal and
+expiry, lost permissions, an ambiguous commit, stale admissions, a changed
+PID, committed-answer precedence, failed stops and acknowledgement retries.
+Worker panic, interrupted authorization, ordered quit and pre-runtime teardown
+all require the same controller and registration to remain accounted for.
 
 ### M3 Task 8 hook recovery
 

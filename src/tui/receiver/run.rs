@@ -20,6 +20,7 @@ pub(crate) enum DurableReceiverRun {
     RecoveryClaimed(ClaimedReceiverRun),
     RecoveryProbing(ProbingRecoveryRun),
     RecoveryPreparing(PreparingRecoveryRun),
+    RecoveryIssued(IssuedRecoveryRun),
     RecoveryPreSpawnCleanup(PreSpawnRecoveryCleanup),
     RecoverySpawned(SpawnedRecoveryRun),
     Active(ActiveReceiverRun),
@@ -99,6 +100,27 @@ pub(crate) struct PreparingRecoveryRun {
     pub(crate) pending: PendingLaunch<PreparedReceiverController>,
 }
 
+/// The worker may already have entered the transport. Keep its exact recovery
+/// registration until activation or checked shutdown.
+pub(crate) struct IssuedRecoveryRun {
+    pub(crate) handle: SessionHandle,
+    pub(crate) claimed: ClaimedReceiverRun,
+    pub(crate) attribution: ReceiverSessionAttribution,
+    pub(crate) pid: i32,
+    pub(crate) authority: PreparationAuthority,
+    pub(crate) spawn: crate::agent::IssuedSpawn,
+    pub(crate) canceled: bool,
+    pub(crate) cleanup_authority: ReceiverCleanupAuthority,
+    pub(crate) answer_won: bool,
+}
+
+impl IssuedRecoveryRun {
+    pub(crate) fn cancel(&mut self) {
+        self.canceled = true;
+        self.spawn.cancel();
+    }
+}
+
 pub(crate) struct ClaimedReceiverRun {
     pub(crate) claim: ReceiverRunClaim,
     pub(crate) identity: super::ReceiverRunIdentity,
@@ -152,6 +174,9 @@ pub(crate) enum SpawnedRecoveryStage {
 }
 
 pub(crate) struct SpawnedRecoveryRun {
+    pub(crate) handle: SessionHandle,
+    pub(crate) authority: PreparationAuthority,
+    pub(crate) answer_won: bool,
     pub(crate) claimed: ClaimedReceiverRun,
     pub(crate) attribution: ReceiverSessionAttribution,
     pub(crate) pid: i32,
@@ -161,6 +186,18 @@ pub(crate) struct SpawnedRecoveryRun {
     pub(crate) shutdown_complete: bool,
     pub(crate) artifacts_removed: bool,
     pub(crate) defer_once: bool,
+}
+
+impl SpawnedRecoveryRun {
+    /// Once revoked, an interrupted authorization cannot be resumed.
+    pub(crate) fn cancel(&mut self) {
+        use SpawnedRecoveryStage as Stage;
+        self.stage = match std::mem::replace(&mut self.stage, Stage::CleanupTabRemoved) {
+            Stage::PostSpawnOwner(controller) => Stage::CleanupDetached(controller),
+            Stage::PostAllocationOwner(tab_id) => Stage::CleanupTabbed(tab_id),
+            cleanup => cleanup,
+        };
+    }
 }
 
 pub(crate) struct CleanupPendingReceiverRun {

@@ -58,6 +58,15 @@ impl App {
                     }
                     std::thread::sleep(std::time::Duration::from_millis(2));
                 }
+                DurableReceiverRun::RecoveryIssued(issued) => {
+                    if issued.spawn.is_finished() {
+                        self.poll_issued_recovery_run(issued);
+                        break;
+                    }
+                    self.receiver
+                        .store_durable_run(DurableReceiverRun::RecoveryIssued(issued));
+                    std::thread::sleep(std::time::Duration::from_millis(2));
+                }
                 other => {
                     self.receiver.store_durable_run(other);
                     break;

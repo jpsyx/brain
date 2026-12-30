@@ -100,7 +100,15 @@ fn lost_record_holds_recovery_preparation_without_losing_cleanup_custody() {
             join_preparation(app, true, true);
             app.tick_receiver();
         }
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+        while app.receiver.has_issued_receiver() {
+            assert!(std::time::Instant::now() < deadline);
+            app.tick_receiver();
+            std::thread::yield_now();
+        }
+        assert!(app.receiver.active_durable_run().is_some());
         assert_eq!(recording.launch_specs().len(), 1);
+        app.shutdown_receiver_runtime();
     }
 }
 

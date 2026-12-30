@@ -191,7 +191,7 @@ impl App {
 
         let pid = i32::try_from(std::process::id()).unwrap_or(0);
         let scope = SessionScope::new(kind, self.context.workspace().id(), actor.clone());
-        let spawned = {
+        {
             let registration_result = ReceiverSessionRegistration::claim_resume(
                 &self.services,
                 claimed.claim.job().conversation_id(),
@@ -407,14 +407,6 @@ impl App {
                         pending,
                     },
                 ));
-            None
-        };
-        if let Some(spawned) = spawned {
-            self.continue_spawned_receiver_recovery(spawned);
-        }
-        #[cfg(test)]
-        if self.brain.deterministic_pending_drain() {
-            self.drain_preparing_receiver_for_test();
         }
     }
 }

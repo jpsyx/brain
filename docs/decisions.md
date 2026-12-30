@@ -8735,8 +8735,26 @@ The ordinary forwarder returns the original spawn-and-binding tuple, preserving
 the binding's lifetime in the caller. The worker forwards the same locked
 controller and prepared launch without changing their custody or ordering.
 
-Only the exact ordinary forwarding call is classified as an allowed issuance.
+Only the exact ordinary and recovery forwarding calls qualify as allowed issuance.
 The guard continues traversing its body, the controller implementation and the
 worker. Production reachability begins at the actual preparing method;
 keeping an unused helper cannot hide a missing edge. Synthetic mutations in
 the reachable bodies prove that controller input and waits remain detected.
+
+## Keep recovery authority through the final worker handoff (F49)
+
+Before issuance a recovery preparation can still be discarded without
+stopping an agent. After issuance the worker may have entered the transport
+even if its result is unread or it panicked. Brain retains that worker,
+the original admission and the committed Resume registration. Temporarily
+losing receiver intent or server registration permanently revokes adoption
+of this attempt. Close requests a cleanup-gated notice for a possible child.
+
+A visible launch commit can precede a caller error. Keeping the Starting
+admission until the exact recovery owner and observation are confirmed lets
+Brain retry that check without relaunching. Recovery then allocates its Live
+tab as before and retains the new generation through the final owner check.
+A superseded admission cannot authorize adoption or removal of its replacement.
+Shutdown failures keep the controller and registration available for retry.
+The exact cleanup transaction and acknowledgement still protect the native
+lock and any pending notice.

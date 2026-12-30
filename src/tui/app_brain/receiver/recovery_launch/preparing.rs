@@ -4,7 +4,7 @@ use crate::state::ReceiverRecoveryFailure;
 use crate::tui::App;
 use crate::tui::receiver::{DurableReceiverRun, ReceiverSessionRegistration};
 
-use super::{RecoveryOwnerDecision, effects};
+use super::RecoveryOwnerDecision;
 
 impl App {
     pub(in crate::tui::app_brain::receiver) fn poll_preparing_recovery_run(
@@ -19,11 +19,16 @@ impl App {
             return;
         }
         let handle = prep.handle;
+        let current = self.brain.receiver_destination_matches(
+            handle,
+            prep.claimed.claim.job().id(),
+            crate::tui::state::AdmissionPhase::Starting,
+        );
         let gate = prep.authority.check(
             std::time::Instant::now(),
             receiver_enabled,
             handle.generation,
-            self.receiver_admission_matches(handle),
+            current,
         );
         if gate != super::super::preparation::PreparationGate::Authorized {
             if gate == super::super::preparation::PreparationGate::PreparationBudgetExpired {
@@ -31,7 +36,9 @@ impl App {
             }
             prep.pending.cancel();
             let _ = self.services.release_receiver_session(&prep.attribution);
-            self.retire_unattached_receiver_admission(handle);
+            if current {
+                self.retire_unattached_receiver_admission(handle);
+            }
             return;
         }
         match self.recovery_owner_decision(&prep.claimed) {
@@ -53,43 +60,44 @@ impl App {
                 .store_durable_run(DurableReceiverRun::RecoveryPreparing(prep));
             return;
         };
-        let spawned = {
+        if let Ok(crate::tui::receiver::PreparedReceiverController {
+            controller,
+            prepared,
+        }) = outcome
+        {
+            let (spawn, _binding) = issue_recovery_spawn(controller, prepared);
+            self.receiver
+                .store_durable_run(DurableReceiverRun::RecoveryIssued(
+                    crate::tui::receiver::IssuedRecoveryRun {
+                        handle,
+                        claimed: prep.claimed,
+                        attribution: prep.attribution,
+                        pid: prep.pid,
+                        authority: prep.authority,
+                        spawn,
+                        canceled: false,
+                        cleanup_authority:
+                            crate::tui::receiver::ReceiverCleanupAuthority::Unresolved,
+                        answer_won: false,
+                    },
+                ));
+        } else {
+            crate::logging::log("receiver recovery failed boundary=async-preparation");
             let registration =
                 ReceiverSessionRegistration::from_committed(&self.services, prep.attribution);
-            if let Ok(crate::tui::receiver::PreparedReceiverController {
-                controller,
-                prepared,
-            }) = outcome
-            {
-                effects::spawn_prepared_claimed_receiver_recovery(
-                    &self.services,
-                    prep.claimed,
-                    registration,
-                    controller,
-                    prepared,
-                    prep.pid,
-                    || {
-                        #[cfg(test)]
-                        self.receiver.run_launch_boundary_hook(
-                            crate::tui::receiver::ReceiverLaunchBoundary::Spawn,
-                        );
-                    },
-                )
-            } else {
-                crate::logging::log("receiver recovery failed boundary=async-preparation");
-                let _ = registration.cleanup();
-                self.fail_receiver_recovery_attempt(
-                    &prep.claimed.claim,
-                    ReceiverRecoveryFailure::Spawn,
-                );
-                None
-            }
-        };
-        // Release the probe-entry Starting admission before recovery activation
-        // (which reserves and inserts its own receiver tab) or on prep failure.
-        self.retire_unattached_receiver_admission(handle);
-        if let Some(spawned) = spawned {
-            self.continue_spawned_receiver_recovery(spawned);
+            let _ = registration.cleanup();
+            self.fail_receiver_recovery_attempt(
+                &prep.claimed.claim,
+                ReceiverRecoveryFailure::Spawn,
+            );
+            self.retire_unattached_receiver_admission(handle);
         }
     }
+}
+
+fn issue_recovery_spawn(
+    controller: crate::agent::AgentController,
+    prepared: crate::agent::PreparedLaunch,
+) -> (crate::agent::IssuedSpawn, crate::agent::IssuedBinding) {
+    controller.issue_spawn(prepared)
 }

@@ -5,20 +5,27 @@ use crate::state::ReceiverLaunchFailure;
 use crate::tui::App;
 use crate::tui::receiver::{
     ActiveReceiverRun, ClaimedReceiverRun, CleanupPendingReceiverRun, DurableReceiverRun,
-    ReceiverCleanupAuthority, SpawnedRecoveryRun, SpawnedRecoveryStage,
+    ReceiverCleanupAuthority,
 };
 
 use super::diagnostic::receiver_observation_diagnostic;
+
+mod recovery;
 
 impl App {
     pub(crate) fn shutdown_receiver_runtime(&mut self) {
         self.services.cancel_receiver_absent_cleanup();
         self.services.cancel_receiver_delivery();
-        if self.receiver.has_issued_receiver()
-            && let DurableReceiverRun::Issued(mut issued) = self.receiver.take_durable_run()
-        {
-            issued.cancel();
-            self.collect_receiver_for_shutdown(issued);
+        match self.receiver.take_durable_run() {
+            DurableReceiverRun::Issued(mut issued) => {
+                issued.cancel();
+                self.collect_receiver_for_shutdown(issued);
+            }
+            DurableReceiverRun::RecoveryIssued(mut issued) => {
+                issued.cancel();
+                self.collect_recovery_for_shutdown(issued);
+            }
+            other => self.receiver.store_durable_run(other),
         }
         self.brain.restore_refused_stops_for_shutdown();
         if self.brain.receiver_run_observations().iter().any(|tab| {
@@ -32,7 +39,9 @@ impl App {
             self.finish_receiver_answer_controller_cleanup();
         }
         match self.receiver.take_durable_run() {
-            DurableReceiverRun::Issued(_) => unreachable!("joined before receiver shutdown"),
+            DurableReceiverRun::Issued(_) | DurableReceiverRun::RecoveryIssued(_) => {
+                unreachable!("joined before receiver shutdown")
+            }
             DurableReceiverRun::Idle => self.services.shutdown_receiver_attachments(),
             DurableReceiverRun::Claimed(claimed) => self.shutdown_claimed_receiver_run(&claimed),
             DurableReceiverRun::Probing(probe) => {
@@ -193,61 +202,6 @@ impl App {
                 }
             }
         }
-    }
-
-    fn shutdown_spawned_recovery_run(&mut self, mut spawned: SpawnedRecoveryRun) {
-        self.services.shutdown_receiver_attachments();
-        let shutdown = if spawned.shutdown_complete {
-            Ok(true)
-        } else {
-            match &mut spawned.stage {
-                SpawnedRecoveryStage::PostSpawnOwner(controller)
-                | SpawnedRecoveryStage::CleanupDetached(controller) => controller
-                    .shutdown()
-                    .map(|()| !controller.has_pending_cleanup()),
-                SpawnedRecoveryStage::PostAllocationOwner(tab_id)
-                | SpawnedRecoveryStage::CleanupTabbed(tab_id) => self.brain.shutdown_receiver_run(
-                    *tab_id,
-                    spawned.claimed.claim.job().id(),
-                    spawned.attribution.instance(),
-                ),
-                SpawnedRecoveryStage::CleanupTabRemoved => Ok(true),
-            }
-        };
-        if shutdown != Ok(true) {
-            crate::logging::log(format!(
-                "receiver shutdown preserved spawned recovery capability for restart cleanup pid={}",
-                spawned.pid
-            ));
-            return;
-        }
-        if let SpawnedRecoveryStage::PostAllocationOwner(tab_id)
-        | SpawnedRecoveryStage::CleanupTabbed(tab_id) = spawned.stage
-        {
-            let _ = self.brain.remove_shutdown_receiver_run(
-                tab_id,
-                spawned.claimed.claim.job().id(),
-                spawned.attribution.instance(),
-            );
-        }
-        self.cleanup_receiver_instance_files(spawned.attribution.instance());
-        if matches!(
-            spawned.cleanup_authority,
-            ReceiverCleanupAuthority::Unresolved
-        ) {
-            let now = self.receiver_now_unix_ms();
-            if let Err(error) = self.services.establish_receiver_spawned_recovery_cleanup(
-                spawned.claimed.claim.job().id(),
-                spawned.claimed.claim.job().token(),
-                spawned.claimed.claim.claim().owner(),
-                &spawned.attribution,
-                spawned.pid,
-                now,
-            ) {
-                super::diag::failed("shutdown-establish-cleanup", error.as_ref());
-            }
-        }
-        crate::logging::log("receiver shutdown preserved spawned recovery durable evidence");
     }
 
     fn shutdown_claimed_receiver_run(&mut self, claimed: &ClaimedReceiverRun) {

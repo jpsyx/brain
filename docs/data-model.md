@@ -2005,8 +2005,8 @@ millisecond value is range-checked before it is stored as an SQLite integer.
 The TUI keeps at most one durable receiver run locally. This is transient effect
 state, not an inbound work queue or scheduling authority; every later boundary
 revalidates the durable owner in the state DB. Its local state
-distinguishes ordinary claimed, recovery claimed, active, answer cleanup, and
-recovery cleanup. Recovery cleanup remembers whether controller shutdown and
+distinguishes ordinary and recovery claims, preparation, issued launches,
+active runs, answer cleanup and recovery cleanup. Recovery cleanup remembers whether controller shutdown and
 artifact removal already succeeded, so retries do not re-enter active renewal
 or repeat completed steps. Answer cleanup uses its separate state row after the
 answer transaction releases agent ownership. A separate bounded cleanup FIFO holds up
@@ -3638,6 +3638,15 @@ handoff moves the same claim, attribution and attachments to `Active`.
 `LaunchCleanupPending` holds them with the actual controller on an uncertain
 handoff. The existing cleanup fence gates delivery until shutdown, artifact
 cleanup and exact acknowledgement. No new durable field is needed.
+
+`IssuedRecoveryRun` holds the same worker and Starting authority with the
+recovery claim, its registered PID and the persisted frontend and native
+session attribution. It carries no original attachments. `SpawnedRecoveryRun`
+retains the returned controller and the original handle while checking the
+launch commit. After allocation it tracks the new Live handle. A caller error
+can follow a visible commit, so the local `durable_launch_committed` flag
+alone cannot prove that registration release is safe. Exact cleanup authority
+survives a pending stop or a failed acknowledgement.
 
 Title updates and interactive reserved-Main releases use a separate coalesced
 queue in `ownership/updates.rs`, keyed by the originating launch nonce, never by

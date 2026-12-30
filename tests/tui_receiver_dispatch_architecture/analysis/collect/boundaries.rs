@@ -6,8 +6,11 @@ impl BodyVisitor<'_, '_> {
         owner: &TypeFact,
         call: &syn::ExprMethodCall,
     ) -> bool {
-        self.caller == "crate::tui::app_brain::receiver::launch::preparing::issue_receiver_spawn"
-            && owner.all_variants(|fact| fact.agent_controller && !fact.borrowed)
+        matches!(
+            self.caller.as_str(),
+            "crate::tui::app_brain::receiver::launch::preparing::issue_receiver_spawn"
+                | "crate::tui::app_brain::receiver::recovery_launch::preparing::issue_recovery_spawn"
+        ) && owner.all_variants(|fact| fact.agent_controller && !fact.borrowed)
             && self
                 .scope
                 .method_call_target_scoped(
