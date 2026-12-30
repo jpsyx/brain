@@ -8624,3 +8624,31 @@ cleanup. Baseline transport/workspace operations remain synchronous. All final
 spawn barriers, receiver cleanup states, and shutdown within launch failure,
 retry and replacement handoffs remain outstanding F49 work. No schema, protocol,
 dependency or final spawn authorization changes belong to this partial unit.
+
+## Retry existing receiver cleanup without ownership waits (F49, fourth unit)
+
+Receiver cleanup already has exact pending states for active cancellation,
+committed answers, uncertain ordinary launches, recovery before spawn, and
+detached or tabbed recovery after spawn. Their interactive continuations now use
+`AgentController::shutdown_interactive`. Contention preserves the same controller,
+lease, registration, artifact and durable effect until a later tick can complete
+the stop. Existing per-state deferral remains in place. It never becomes a new
+launch or permission to release cleanup early. A stopped ordinary child similarly
+stays Active until its ownership cleanup can complete, then becomes Exited.
+
+`SessionTabs` shares one exact tab/job/instance comparator between immediate and
+ordered receiver shutdown. Refused-stop custody remains checked at the panel
+boundary. Answer controllers retain their existing independent queue and explicit
+shutdown acknowledgment: a durable answer can deliver while its controller is
+still awaiting cleanup. Canceled notices remain cleanup-gated. The ordered quit
+path selects a separate waiting answer drain, preserving its previous ordering.
+Pre-spawn cleanup no longer synchronously drains unrelated abandoned leases;
+those retain the existing maintenance and final-leave custody.
+
+This is a bounded corrective unit. `remove_receiver_run` and initial
+launch-failure, manual retry/replacement, and stale-result handoffs can discard a
+controller and need a different retention boundary before becoming pending.
+Their callers in receiver `launch_effects`, `cancel`, `cancel_spawned_recovery`
+and the ordinary lost-owner terminal branch are not silently changed here.
+Final `spawn_prepared` ownership transitions also remain for the next F49 unit.
+No transport, delivery, schema, wire protocol or dependency change is introduced.

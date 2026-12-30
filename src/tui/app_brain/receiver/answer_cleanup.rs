@@ -44,11 +44,24 @@ impl App {
     }
 
     pub(super) fn continue_oldest_receiver_answer_controller_cleanup(&mut self) {
+        self.drain_receiver_answer_controller_cleanup(true);
+    }
+
+    pub(super) fn finish_receiver_answer_controller_cleanup(&mut self) {
+        self.drain_receiver_answer_controller_cleanup(false);
+    }
+
+    fn drain_receiver_answer_controller_cleanup(&mut self, interactive: bool) {
         let Some(mut cleanup) = self.receiver.take_answer_controller_cleanup() else {
             return;
         };
         if !cleanup.shutdown_confirmed {
-            if cleanup.controller.shutdown().is_err() {
+            let stopped = if interactive {
+                cleanup.controller.shutdown_interactive()
+            } else {
+                cleanup.controller.shutdown().map(|()| true)
+            };
+            if stopped != Ok(true) {
                 let job_id = cleanup.active.claim.job().id();
                 self.receiver.push_answer_controller_cleanup(cleanup);
                 crate::logging::log(format!(

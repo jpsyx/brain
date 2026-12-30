@@ -46,13 +46,12 @@ pub(in crate::tui::app_brain::receiver) fn continue_recovery_pre_spawn_cleanup(
             receiver.store_durable_run(DurableReceiverRun::RecoveryPreSpawnCleanup(cleanup));
             return;
         }
-        if let Err(error) = cleanup.controller.shutdown() {
+        if cleanup.controller.shutdown_interactive() != Ok(true) {
             super::super::diag::note_edge(
                 &cleanup.claimed.claim.job().id().to_string(),
                 "pre-spawn-cleanup",
-                "shutdown-failed",
+                "shutdown-pending",
             );
-            let _ = error;
             cleanup.defer_once = true;
             receiver.store_durable_run(DurableReceiverRun::RecoveryPreSpawnCleanup(cleanup));
             return;

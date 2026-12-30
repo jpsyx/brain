@@ -22,13 +22,15 @@ impl App {
             }
             let shutdown = match &mut run.stage {
                 SpawnedRecoveryStage::CleanupDetached(controller) => controller
-                    .shutdown()
-                    .map(|()| !controller.has_pending_cleanup()),
-                SpawnedRecoveryStage::CleanupTabbed(tab_id) => self.brain.shutdown_receiver_run(
-                    *tab_id,
-                    run.claimed.claim.job().id(),
-                    run.attribution.instance(),
-                ),
+                    .shutdown_interactive()
+                    .map(|stopped| stopped && !controller.has_pending_cleanup()),
+                SpawnedRecoveryStage::CleanupTabbed(tab_id) => {
+                    self.brain.try_shutdown_receiver_run(
+                        *tab_id,
+                        run.claimed.claim.job().id(),
+                        run.attribution.instance(),
+                    )
+                }
                 SpawnedRecoveryStage::CleanupTabRemoved => Ok(true),
                 SpawnedRecoveryStage::PostSpawnOwner(_)
                 | SpawnedRecoveryStage::PostAllocationOwner(_) => Ok(false),

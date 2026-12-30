@@ -3,6 +3,8 @@ use std::path::Path;
 
 use syn::visit::Visit;
 
+#[path = "collect/boundaries.rs"]
+mod boundaries;
 #[path = "collect/expressions.rs"]
 mod expressions;
 #[path = "collect/patterns.rs"]
@@ -252,6 +254,8 @@ fn collect_function(
         }
     }
     let mut visitor = BodyVisitor {
+        caller: id,
+        signature,
         scope,
         lexical,
         variables,
@@ -263,7 +267,7 @@ fn collect_function(
     visitor.visit_block(block);
     program.receiver_tick_calls += visitor.receiver_tick_calls;
     program.merge_function(FunctionNode {
-        id,
+        id: visitor.caller,
         receiver_owned: audited_orphan || receiver_owned_module(&scope.module),
         calls: visitor.calls,
         violations: visitor.violations,
@@ -272,6 +276,8 @@ fn collect_function(
 }
 
 struct BodyVisitor<'scope, 'symbols> {
+    caller: String,
+    signature: &'scope syn::Signature,
     scope: &'scope Scope<'symbols>,
     lexical: LexicalScope,
     variables: Vec<HashMap<String, TypeFact>>,
@@ -362,9 +368,9 @@ impl<'ast> Visit<'ast> for BodyVisitor<'_, '_> {
                     self.record_global_operation(violation);
                 }
             }
-            self.calls.push(RawCall {
-                exact_target: self.scope.receiver_reachable_target(&owner, exact_target),
-            });
+            if !self.is_opt_in_spawn_gate(exact_target.as_deref(), call) {
+                self.record_call(&owner, exact_target, None);
+            }
         }
         syn::visit::visit_expr_call(self, call);
     }
@@ -375,7 +381,9 @@ impl<'ast> Visit<'ast> for BodyVisitor<'_, '_> {
         if is_receiver_tick_call(&owner, &name) {
             self.receiver_tick_calls += 1;
         }
-        if let Some(violation) = classify_method_operation(&owner, &name) {
+        if let Some(violation) = classify_method_operation(&owner, &name)
+            && !self.is_controller_stop(&owner, call)
+        {
             self.record_operation(&owner, &name, violation);
         }
         if name == "into_iter"
@@ -388,9 +396,7 @@ impl<'ast> Visit<'ast> for BodyVisitor<'_, '_> {
                 self.scope
                     .method_call_target_scoped(owner, &name, &self.lexical)
             });
-            self.calls.push(RawCall {
-                exact_target: self.scope.receiver_reachable_target(variant, exact_target),
-            });
+            self.record_call(variant, exact_target, Some(call));
         }
         syn::visit::visit_expr_method_call(self, call);
     }

@@ -163,6 +163,21 @@ impl BrainPanelState {
             .shutdown_receiver_run(id, job_id, instance)
     }
 
+    pub(crate) fn try_shutdown_receiver_run(
+        &mut self,
+        id: SessionTabId,
+        job_id: ReceiverJobId,
+        instance: &str,
+    ) -> Result<bool, AgentError> {
+        if self.is_refused_stopping(crate::tui::model::BrainTab::Session(id)) {
+            return Err(AgentError::Transport(
+                "refused receiver is still stopping".to_owned(),
+            ));
+        }
+        self.session_tabs
+            .try_shutdown_receiver_run(id, job_id, instance)
+    }
+
     pub(crate) fn remove_shutdown_receiver_run(
         &mut self,
         id: SessionTabId,

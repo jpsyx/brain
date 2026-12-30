@@ -135,13 +135,13 @@ impl App {
                 }
             }
         }
-        if self.brain.shutdown_receiver_run(
+        if self.brain.try_shutdown_receiver_run(
             active.tab_id,
             active.claim.job().id(),
             active.attribution.instance(),
         ) != Ok(true)
         {
-            super::super::diag::note("terminal", "shutdown-tab-miss");
+            super::super::diag::note("terminal", "shutdown-pending");
             self.receiver
                 .store_durable_run(crate::tui::receiver::DurableReceiverRun::Active(active));
             return;

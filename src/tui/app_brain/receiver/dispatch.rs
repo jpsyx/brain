@@ -254,8 +254,8 @@ impl App {
     ) {
         let now_ms = self.receiver_now_unix_ms();
         if !pending.shutdown_complete {
-            let shutdown_ok =
-                pending.controller.shutdown().is_ok() && !pending.controller.has_pending_cleanup();
+            let shutdown_ok = pending.controller.shutdown_interactive() == Ok(true)
+                && !pending.controller.has_pending_cleanup();
             if !shutdown_ok {
                 if pending.fenced_session_id.is_none() {
                     match self.services.fence_uncertain_ordinary_launch(

@@ -2,6 +2,8 @@ use std::path::{Path, PathBuf};
 
 #[path = "tui_receiver_dispatch_architecture/analysis.rs"]
 mod analysis;
+#[path = "tui_receiver_dispatch_architecture/ownership_boundaries.rs"]
+mod ownership_boundaries;
 #[path = "tui_receiver_dispatch_architecture/round_eight_mutations.rs"]
 mod round_eight_mutations;
 #[path = "tui_receiver_dispatch_architecture/round_eleven_mutations.rs"]

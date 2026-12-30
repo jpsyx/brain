@@ -203,7 +203,7 @@ impl App {
                 self.defer_receiver_cleanup(pending);
                 return;
             }
-            match self.brain.shutdown_receiver_run(
+            match self.brain.try_shutdown_receiver_run(
                 pending.active.tab_id,
                 pending.effect.job_id(),
                 pending.active.attribution.instance(),
@@ -211,7 +211,7 @@ impl App {
                 Ok(true) => pending.shutdown_complete = true,
                 Ok(false) => {
                     crate::logging::log(format!(
-                        "receiver recovery cleanup incomplete job={} boundary=shutdown reason=tab-miss",
+                        "receiver recovery cleanup incomplete job={} boundary=shutdown reason=pending",
                         pending.effect.job_id()
                     ));
                     self.defer_receiver_cleanup(pending);

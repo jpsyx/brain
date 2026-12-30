@@ -105,17 +105,39 @@ impl SessionTabs {
         job_id: ReceiverJobId,
         instance: &str,
     ) -> Result<bool, AgentError> {
-        let Some(tab) = self.tabs.iter_mut().find(|tab| tab.id == id) else {
+        let Some(controller) = self.receiver_controller_for_shutdown(id, job_id, instance) else {
             return Ok(false);
         };
-        let SessionTabKind::Receiver(receiver) = &tab.metadata else {
+        controller.shutdown()?;
+        Ok(true)
+    }
+
+    pub(in crate::tui::state::brain) fn try_shutdown_receiver_run(
+        &mut self,
+        id: SessionTabId,
+        job_id: ReceiverJobId,
+        instance: &str,
+    ) -> Result<bool, AgentError> {
+        let Some(controller) = self.receiver_controller_for_shutdown(id, job_id, instance) else {
             return Ok(false);
+        };
+        controller.shutdown_interactive()
+    }
+
+    fn receiver_controller_for_shutdown(
+        &mut self,
+        id: SessionTabId,
+        job_id: ReceiverJobId,
+        instance: &str,
+    ) -> Option<&mut AgentController> {
+        let tab = self.tabs.iter_mut().find(|tab| tab.id == id)?;
+        let SessionTabKind::Receiver(receiver) = &tab.metadata else {
+            return None;
         };
         if receiver.job_id != job_id || receiver.instance != instance {
-            return Ok(false);
+            return None;
         }
-        tab.controller.shutdown()?;
-        Ok(true)
+        Some(&mut tab.controller)
     }
 
     pub(in crate::tui::state::brain) fn remove_shutdown_receiver_run(

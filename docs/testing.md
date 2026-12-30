@@ -1084,10 +1084,20 @@ first move is a failing test that reproduces it, *then* the fix.
   ambiguous glob traits cannot select a forbidden peer, unrelated channel and
   socket types stay harmless, and unrelated same-name methods and ordinary
   interactive controller APIs remain disconnected.
-  Only the exact typed
-  `ServerClient::refresh_enabled_generation(ServerGeneration, WorkspaceId)`
-  target is treated as an outbound control capability; calls from every other
-  `ServerClient` method remain in the receiver-reachable graph.
+  The guard recognizes the exact typed outbound intent refresh
+  `ServerClient::refresh_enabled_generation(ServerGeneration, WorkspaceId)`.
+  Receiver status may also query registrations through
+  `status_of` calling `ServerClient::live_tuis` with the snapshot generation.
+  Only the shared client's typed `ControlRequest::LiveTuis` request crosses the
+  socket boundary. The projection itself stays in the graph. Any other caller,
+  a different payload, or a separate socket read fails the mutation tests.
+  The crash harness may pause a recorded launch only at the direct
+  `Preparation::spawn` call that reads `BRAIN_TEST_SPAWN_GATE`. Other paths
+  to the gate and waits alongside it remain audited. Controller shutdown
+  wrappers stay reachable through the shared stop implementation. Only the
+  immediate wrapper may pass `true` and only ordered shutdown may pass
+  `false`. Mutations cover the wrong mode, direct access to the private helper,
+  unknown operations, and input injection in its body.
   The composed durable tests use
   the real state store and App coordinator together rather than relying only on
   store unit tests. They explicitly cover freshness-first renewal, exact
@@ -2518,6 +2528,17 @@ transport exit for every role and distinguish lost/damaged records. Immediate
 record tests preserve the previous timeout through success, error and unwind,
 and retain pre/post authority and damaged-content checks. Receiver cleanup and
 spawn/launch-error handoff responsiveness remain outstanding.
+The fourth partial F49 unit exercises active Email/SMS cancellation and answer
+cleanup for Claude, Codex and pi under both a held writer and maintenance-owned
+mutex. Synthetic native bindings and delivery acknowledgments preserve the
+normal frontend and independent-delivery contracts. Actual search keys must run
+before the fixture releases the writer. Tests require exact claim, reply and
+cleanup custody, automatic completion, a single original launch, and rejection
+of a stale close against the next receiver. Further cases cover retained ordinary
+launch failure, detached and tabbed recovery cleanup, ordinary process exit, and
+pre-spawn recovery cleanup alongside an abandoned preparation. Final quit must
+wait for cancellation and answer cleanup. Initial launch failure and replacement
+handoffs, raw receiver removal, and final spawn waits remain outside this unit.
 The only excluded broad TUI case remains the accepted-base
 `localized_attachment_prompts_are_bounded_after_final_paths_for_every_frontend_and_history`
 command-size failure documented in the Task 7 plan.

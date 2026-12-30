@@ -23,7 +23,7 @@ impl App {
         }
         let answer_cleanup_attempts = self.receiver.answer_controller_cleanup_count();
         for _ in 0..answer_cleanup_attempts {
-            self.continue_oldest_receiver_answer_controller_cleanup();
+            self.finish_receiver_answer_controller_cleanup();
         }
         match self.receiver.take_durable_run() {
             DurableReceiverRun::Idle => self.services.shutdown_receiver_attachments(),
