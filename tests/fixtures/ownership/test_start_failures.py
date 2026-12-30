@@ -65,6 +65,22 @@ sqlite3.connect = connect
 """
 
 
+def change_metadata_before_failure(field):
+  return f"""
+report = hook._fail_start
+def report_after_update(launch, instance, pid, grant, session, attempt):
+  record = sqlite3.connect(grant['ownership_db'], isolation_level=None)
+  try:
+    record.execute("UPDATE launches SET {field}='updated', revision=revision+1 "
+                   "WHERE launch_nonce=? AND tui_id=? AND state='running'",
+                   (grant['launch_nonce'], grant['tui_id']))
+  finally:
+    record.close()
+  report(launch, instance, pid, grant, session, attempt)
+hook._fail_start = report_after_update
+"""
+
+
 class StartFailures(unittest.TestCase):
   def launches(self, skill=False):
     roles = [('skill', 'interactive', 'old')] if skill else [
@@ -136,6 +152,34 @@ class StartFailures(unittest.TestCase):
           self.assert_failure(launch)
           self.assertEqual(self.workspace(launch), before)
           self.assertEqual(launch.claims, ['old'] if stage == 'connect' else ['new', 'old'])
+
+  def test_launch_metadata_changes_do_not_silence_an_incomplete_switch(self):
+    for frontend in FRONTENDS:
+      for field in ('tab_title', 'agent_started'):
+        with self.subTest(frontend=frontend, field=field):
+          launch = Launch(frontend=frontend)
+          self.addCleanup(launch.close)
+          launch.start('old')
+          instrument = fail_write('binding-receipt.pending.json') + change_metadata_before_failure(field)
+          launch._run('agent_session_start_hook.py', 'new', instrument=instrument)
+          self.assertEqual(launch.record.execute(f"SELECT {field}, revision FROM launches WHERE launch_nonce='n1'").fetchone(),
+                           ('updated', 5))
+          self.assertEqual((launch.claims, launch.current, launch.saved), (['new', 'old'], 'old', ('old', ['old'])))
+          self.assert_failure(launch)
+
+  def test_launch_metadata_changes_preserve_a_later_completed_switch(self):
+    for frontend in FRONTENDS:
+      for field in ('tab_title', 'agent_started'):
+        with self.subTest(frontend=frontend, field=field):
+          launch = Launch(frontend=frontend)
+          self.addCleanup(launch.close)
+          launch.start('old')
+          instrument = fail_connect_after_receipt(None) + change_metadata_before_failure(field)
+          launch._run('agent_session_start_hook.py', 'new', instrument=instrument)
+          self.assertEqual(launch.record.execute(f"SELECT {field}, revision FROM launches WHERE launch_nonce='n1'").fetchone(),
+                           ('updated', 6))
+          self.assertEqual((launch.claims, launch.current, launch.saved), (['later'], 'later', ('later', ['later'])))
+          self.assertIsNone(launch.refusal)
 
   def test_final_receipt_failure_restores_existing_target_rows_exactly(self):
     for launch, case in self.launches():

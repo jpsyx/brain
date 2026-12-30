@@ -4017,6 +4017,11 @@ reject it inside their transactions. Record opens and identity rechecks also
 require a real owner-only immediate parent directory and private regular file.
 If workspace open, setup, or transaction start fails, Stop closes any connection before separately claiming or refusing the turn's
 ID. That protective attempt cannot reconcile pending proof or publish completion.
+Start rechecks a failed switch against the same live launch and its captured
+claim. The launch revision also advances on rename and delayed process updates.
+For refusal checks, a final receipt proves the binding at the claim revision
+or, after binding, while that launch still owns and names the conversation.
+Only exact revision equality authorizes maintenance to release a prior claim.
 Manual/receiver and skill paths retain their different receipt/bind write orders. pi forwards successful
 empty-text settlements once for ownership protection without publishing an answer.
 pi and delegated receiver bridges accept the same grant version.
@@ -4078,3 +4083,5 @@ pi and delegated receiver bridges accept the same grant version.
 - **Change log (2026-12-30, 0.128.14):** Reconciled the M3 ownership module map and authority diagram with the implemented read-only report, corrected the receiver hold module map, and recorded the actual status and output contracts.
 
 - **Change log (2026-12-30, 0.128.15):** Operational Start failures retain acquired claims and close workspace transactions before exact grant/revision revalidation and content-free failure publication. Failed compensation retains pending binding evidence. Refusal judgment requires current final binding proof before dismissing an owned but incomplete operational failure, and final application rejects changed receipt evidence.
+
+- **Change log (2026-12-30, 0.128.16)** Corrected the refusal checks for tab renames and delayed process metadata during and after binding. Claim release still requires the exact revision.

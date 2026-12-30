@@ -173,6 +173,58 @@ fn a_disconnected_refusal_check_retries_without_treating_the_file_as_authority()
 }
 
 #[test]
+fn a_completed_switch_stays_bound_after_a_rename_and_delayed_start_time() {
+    use crate::ownership::{model::NativeConversation, schema::Record};
+
+    for frontend in AgentKind::ALL {
+        let home = tempfile::tempdir_in("/tmp").unwrap();
+        let mine = owned::ownership(home.path(), "brain", true, std::process::id());
+        let mut identity = owned::identity("mine", "old", SessionRole::Additional);
+        identity.instance_id = Some("tab".into());
+        identity.frontend = frontend;
+        let mut lease = mine.claim(identity).unwrap();
+        lease.mark_spawning().unwrap();
+        let mut record = Record::open(home.path(), owned::BOOT).unwrap();
+        assert!(record.record_agent(mine.tui_id(), "mine", 77).unwrap());
+        let directory = tempfile::tempdir_in("/tmp").unwrap();
+        std::fs::set_permissions(directory.path(), std::fs::Permissions::from_mode(0o700)).unwrap();
+        let launch = WatchedLaunch {
+            tui_id: mine.tui_id(),
+            nonce: "mine".into(),
+            frontend,
+            lifecycle_dir: directory.path().to_owned(),
+        };
+        let next = NativeConversation {
+            frontend,
+            native_id: "new".into(),
+        };
+        record.add_claim(&next, "mine").unwrap();
+        let snapshot = record.launch("mine").unwrap().unwrap().launch;
+        publish_receipt(&launch, &receipt(&launch, "new", snapshot.revision));
+        assert!(
+            record
+                .settle_rotation(mine.tui_id(), &snapshot, &launch.bound().unwrap())
+                .unwrap()
+        );
+
+        mine.rename("tab", "Renamed").unwrap();
+        notice(&launch, "new", "conflict");
+        assert!(judge(&mine, &launch).is_none(), "rename lost binding proof");
+        assert!(!launch.was_refused());
+
+        record
+            .record_start_time(mine.tui_id(), "mine", 77, "later")
+            .unwrap();
+        notice(&launch, "new", "unavailable");
+        assert!(
+            judge(&mine, &launch).is_none(),
+            "start time lost binding proof"
+        );
+        assert!(!launch.was_refused());
+    }
+}
+
+#[test]
 fn a_binding_failure_needs_exact_current_proof_even_when_the_claim_is_ours() {
     use crate::ownership::schema::Record;
     for frontend in AgentKind::ALL {

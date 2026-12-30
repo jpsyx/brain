@@ -38,8 +38,8 @@ pub enum RefusalVerdict {
 }
 
 impl Ownership {
-    /// A final receipt is current either before or immediately after its bind.
-    /// Claims alone do not prove that workspace and receipt publication finished.
+    /// Before binding, require the exact claim revision. Once bound, metadata
+    /// updates can advance that revision without changing the conversation.
     pub(crate) fn binding_is_current(&self, receipt: &BindingReceipt) -> Result<bool, RecordError> {
         self.with_record(|record| {
             Ok(record
@@ -51,7 +51,7 @@ impl Ownership {
                         && launch.launch_nonce == receipt.launch_nonce
                         && matches!(launch.state, LaunchState::Spawning | LaunchState::Running)
                         && (launch.revision == receipt.revision
-                            || (receipt.revision.checked_add(1) == Some(launch.revision)
+                            || (launch.revision > receipt.revision
                                 && launch.native_id.as_deref()
                                     == Some(&receipt.conversation.native_id)))
                 }))

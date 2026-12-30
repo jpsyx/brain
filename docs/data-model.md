@@ -3670,8 +3670,12 @@ it passes the captured revision through unchanged.
 `launch_nonce`, `session_id`, and `reason` (`conflict`, `unavailable`, or
 `binding-failed`). A `binding-failed` report also has nullable positive integer
 `previous_revision` and `revision` fields. These contain the preceding final
-receipt revision and the failed claim revision, never synthesized authority. An
-allowed Start removes only the exact prior notice it observed. Publication and
+receipt revision and the failed claim revision, never synthesized authority.
+The launch revision can also increase when the title or process metadata changes.
+A higher value alone proves neither completion nor supersession. A completed
+binding remains current for refusal checks while this launch still holds the
+claim and names the receipt's native conversation.
+An allowed Start removes only the exact prior notice it observed. Publication and
 compare-and-clear share a private `binding-refused.lock` filesystem lock so later
 refusals survive. A lost-record fallback accepts only a valid
 versioned receipt naming this exact TUI, launch, frontend, and conversation.

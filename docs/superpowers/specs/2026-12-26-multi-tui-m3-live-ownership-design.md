@@ -444,7 +444,7 @@ If the ownership record could not be reached, the agent is stopped too, with:
 "Brain could not protect this conversation, so it was stopped." The saved
 conversation of the tab stays saved.
 
-**Operational Start failure.** Workspace contention or failed binding publication retains acquired protection and requests normal controller shutdown after exact grant and revision revalidation. An own claim without current final receipt proof does not dismiss the failure. Revoked or superseded attempts publish nothing, and a later successful binding invalidates an older report. Failed compensation keeps the existing pending proof and both claims for stopping or exact later settlement.
+**Operational Start failure.** Workspace contention or failed binding publication retains acquired protection and requests normal controller shutdown after revalidating the exact grant, live launch and any acquired claim. An own claim without current final receipt proof does not dismiss the failure. A tab rename or delayed process observation leaves the binding outcome unchanged. Revoked or superseded attempts publish nothing, and a later successful binding invalidates an older report. Failed compensation keeps the existing pending proof and both claims for stopping or exact later settlement.
 
 **What each frontend does by itself.** Claude 2.1.358 warns and switches. pi
 1.12.0 switches without a word. Codex 0.180.0 refuses to open a conversation that

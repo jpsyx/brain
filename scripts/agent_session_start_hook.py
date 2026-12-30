@@ -537,9 +537,9 @@ def _supersedes_failure(grant, failure, receipt, row, claims):
   session = receipt["session_id"]
   if failed is not None and (revision < failed or (revision == failed and session != failure["session_id"])):
     return False
-  # The receipt can be visible either side of the final ownership bind.
+  # Once bound, metadata updates leave the native ID and its claim intact.
   return row is not None and session in claims and (
-    row[1] == revision or (row[1] == revision + 1 and row[2] == session)
+    row[1] == revision or (row[1] > revision and row[2] == session)
   )
 
 
@@ -570,12 +570,6 @@ def _fail_start(launch, instance, pid, expected, session_id, attempt):
       ).fetchone()
       if row is None or row[0] not in ("spawning", "running"):
         return
-      binding = attempt["binding"]
-      if binding is not None and not (
-        row[1] == binding.get("revision")
-        or (row[1] == binding.get("revision", 0) + 1 and row[2] == session_id)
-      ):
-        return
       if not _is_the_record(expected, opened):
         return
       # Capture claims under this read transaction, before the refusal lock.
@@ -583,6 +577,10 @@ def _fail_start(launch, instance, pid, expected, session_id, attempt):
         "SELECT native_id FROM claims WHERE launch_nonce=? AND frontend=?",
         (expected["launch_nonce"], expected["frontend"]),
       )}
+      # A rename or delayed process observation also advances the launch.
+      # A higher revision alone cannot supersede a still-held failed claim.
+      if revision is not None and (row[1] < revision or session_id not in claims):
+        return
     if current():
       _update_refusal(lifecycle_dir, payload, authorize=current)
   except (OSError, sqlite3.Error):
