@@ -8775,3 +8775,18 @@ the stopped job directly because an older failed job may also await cleanup.
 An exact effect continues through the existing shutdown, artifact removal
 and acknowledgement sequence. Launch failure fencing would be inappropriate
 here because an active job may already have been accepted or answered.
+
+## Keep an explicit Main open through a busy ownership stop (F49)
+
+An open request can be the first operation to notice that Main's child
+exited. Its prompt belongs to the next launch, and the user may have
+requested an open without a prompt. Retirement discards the old generation's
+queue. Keeping one request on the retirement itself preserves both forms
+without accepting new input while Closing.
+
+Only the controller's pending ownership result can defer the request. The
+retained lease still identifies the launch if contention begins after the
+transport and its private bundle have stopped. A different nonce or admission
+cannot authorize a launch. A real shutdown or workspace error ends the
+request so cleanup retries cannot replay it. Comparing the navigation
+revision from the original request keeps later user navigation in effect.

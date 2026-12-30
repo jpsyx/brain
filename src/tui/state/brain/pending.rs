@@ -253,8 +253,15 @@ impl PendingLaunchTable {
         self.authorized.get(target).copied() == Some(generation)
     }
 
+    fn cancel_main_reopen(&mut self) {
+        if let Some(retirement) = &mut self.deferred_main_retire {
+            retirement.cancel_reopen();
+        }
+    }
+
     pub(crate) fn cancel_target(&mut self, target: &PendingLaunchTarget) {
         if *target == PendingLaunchTarget::Main {
+            self.cancel_main_reopen();
             self.main_readiness = MainReadiness::NotRequired;
         }
         self.authorized.remove(target);
@@ -283,6 +290,7 @@ impl PendingLaunchTable {
     pub(crate) fn cancel_all(&mut self) -> Vec<String> {
         let mut tokens = Vec::new();
         self.shutdown_started = true;
+        self.cancel_main_reopen();
         self.main_readiness = MainReadiness::NotRequired;
         self.authorized.clear();
         for entry in &self.issued {
@@ -471,6 +479,10 @@ impl PendingLaunchTable {
 }
 
 impl super::BrainPanelState {
+    pub(in crate::tui) fn cancel_main_reopen(&mut self) {
+        self.pending_launches.cancel_main_reopen();
+    }
+
     #[cfg(test)]
     pub(in crate::tui) fn issued_worker_finished_for_test(
         &self,

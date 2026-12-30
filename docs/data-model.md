@@ -2336,6 +2336,13 @@ and skill launches record safe retry metadata in `FailedSessionRegistry`
 `--no-manual-sessions`); a replacement native conversation
 retains the same manual ID, title, position, and live tab ID.
 
+For an explicit open that encounters an exited Main and a busy ownership
+stop, `MainRetirement` retains the original `SessionHandle` and launch nonce.
+Its optional `MainReopen` holds the navigation revision and an optional
+prompt. A request with no prompt still means open Main. Canceling the
+request leaves the retiring handle available for cleanup checks. These
+fields live only in memory and never enter the old generation's prompt queue.
+
 The table keeps issued manual spawns separate from discardable preparations.
 Each carries its pending key, launch generation, exact admitted handle, controller
 worker, and `DeferredManualCleanup` with the original scope, PID, manual record,

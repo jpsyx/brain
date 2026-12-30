@@ -12,8 +12,6 @@ impl App {
     /// generation.
     pub(crate) fn open_or_focus_brain(&mut self, prompt: Option<&str>) -> bool {
         let payload = prompt.map(str::trim).filter(|text| !text.is_empty());
-        let reopening_stopped =
-            self.brain.active_phase(BrainTab::Main) == Some(AdmissionPhase::Stopped);
         if self.brain.is_main_closing() {
             self.status.set_flash(FlashKind::Info(
                 crate::tui::app_manual_session::history::MAIN_STILL_CLOSING.to_owned(),
@@ -57,7 +55,7 @@ impl App {
             }
             Ok(None) => {}
             Err(error) => {
-                if reopening_stopped {
+                if self.brain.active_phase(BrainTab::Main) == Some(AdmissionPhase::Stopped) {
                     self.fail_stopped_reopen(&PendingLaunchTarget::Main);
                 }
                 self.report_manual_launch_error(&error.into());
@@ -65,17 +63,24 @@ impl App {
             }
         }
 
-        if self.brain.main_controller().is_some()
-            && !self.retire_main_session(
-                crate::tui::app_manual_session::MainRetireReason::StartupFailed,
-            )
-        {
-            return false;
-        }
         let initial_prompt = use_initial_prompt(true, payload).then(|| payload.unwrap_or_default());
+        if self.brain.main_controller().is_some() {
+            return self.reopen_exited_main(initial_prompt);
+        }
+        self.start_requested_main(initial_prompt, true)
+    }
+
+    pub(in crate::tui) fn start_requested_main(
+        &mut self,
+        initial_prompt: Option<&str>,
+        select_on_ready: bool,
+    ) -> bool {
+        let reopening_stopped =
+            self.brain.active_phase(BrainTab::Main) == Some(AdmissionPhase::Stopped);
         self.brain.admissions_mut().mark_starting(BrainTab::Main);
         self.brain.begin_interactive_session_launch();
-        match self.schedule_manual_launch(ManualLaunchTarget::Main, initial_prompt, true) {
+        match self.schedule_manual_launch(ManualLaunchTarget::Main, initial_prompt, select_on_ready)
+        {
             Ok(()) => {
                 #[cfg(test)]
                 if self.brain.deterministic_pending_drain() {

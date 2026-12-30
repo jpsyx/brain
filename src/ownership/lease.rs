@@ -19,6 +19,10 @@ pub struct LaunchLease {
 }
 
 impl LaunchLease {
+    pub(crate) fn nonce(&self) -> &str {
+        &self.nonce
+    }
+
     pub(super) fn new(ownership: Ownership, claimed: LaunchRow) -> Self {
         Self {
             ownership,

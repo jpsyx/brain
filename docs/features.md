@@ -3523,6 +3523,13 @@ finishes it automatically after contention clears; a second close or restart is
 unnecessary. Bulk manual close follows the same rule. Actual close failures still
 appear in the shared error banner.
 
+If Main's agent has just exited, `Ctrl+M`, **Message brain** or an action
+that sends Main a prompt can arrive before Brain has closed the tab. When
+the ownership record is busy, Brain remembers that request and opens Main
+once cleanup succeeds. You can move elsewhere without losing focus when
+Main opens. Closing Main, closing all manual sessions or quitting cancels
+the request. A tab already marked **Closing** accepts no further requests.
+
 Active Email/SMS cancellation, committed-answer cleanup, child-exit cleanup, and
 already-retained launch failure or recovery cleanup also continue on later ticks
 when the ownership record is busy. Navigation remains available. A canceled

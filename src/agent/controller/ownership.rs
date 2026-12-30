@@ -162,6 +162,11 @@ impl AgentController {
         Ok(())
     }
 
+    /// The lease can outlive the bundle when confirming exit must wait.
+    pub(crate) fn lease_nonce(&self) -> Option<&str> {
+        self.active_lease.as_ref().map(LaunchLease::nonce)
+    }
+
     /// Snapshot the identity and private receipt location without reading it.
     pub(crate) fn watched_launch(&self) -> Option<super::watch::WatchedLaunch> {
         let bundle = self.active_bundle.as_ref()?;

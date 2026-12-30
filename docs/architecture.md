@@ -2729,6 +2729,17 @@ bound Main to `ClosedUnbound`). Additional close removes
 only its mapping; shell shutdown calls `release_manual_session_locks()` only
 for confirmed stopped owned sessions after controller shutdown and preserves
 saved mappings.
+
+An explicit open can reach an attached Main after its child has exited.
+If `shutdown_interactive` returns `Ok(false)`, `app_manual_session/retire.rs`
+keeps that one request with the retiring admission. The retained-controller
+drain checks the original lease nonce and the Closing handle, including its
+generation. Only confirmed shutdown and successful workspace retirement let
+`app_brain/launch/session.rs` start the requested Main through the ordinary
+manual launch path. The original navigation revision determines whether to
+select it. An intervening Close, quit, or cleanup error cancels the request
+while cleanup continues.
+
 From successful server registration through final runtime assembly, one partial-
 startup owner retains the heartbeat lease. Assignment
 resolution, terminal acquisition, DB/config/model construction, initial-panel
@@ -4231,3 +4242,5 @@ pi and delegated receiver bridges accept the same grant version.
 - **Change log (2026-12-30, 0.128.30, partial F49 repair)** Recovery Email and SMS launches now issue the controller worker. Documented the Starting and Live admission checks, cancellation, deferred activation and shutdown custody. The dispatch guard traces both receiver paths through final spawn.
 
 - **Change log (2026-12-30, 0.128.31, partial F49 repair)** Active ordinary receivers now use checked interactive shutdown on lost ownership or polling identity. Pending stops retain their controllers and attachments, and a late cleanup fence can take over even when the first stop succeeds.
+
+- **Change log (2026-12-30, 0.128.32, F49)** An explicit Main open survives ownership contention during retirement of its exited child. Documented the admission, lease and navigation checks and corrected the Main close description in the integration guide.

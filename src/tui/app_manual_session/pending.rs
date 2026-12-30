@@ -252,14 +252,17 @@ impl App {
         let mut main_finalize_attempted = false;
         let mut additional_attempted = std::collections::BTreeSet::new();
         for mut item in retained {
-            let ownership_nonce = item.controller.watched_launch().map(|launch| launch.nonce);
-            let shutdown_err = if interactive {
-                item.controller.shutdown_interactive().err()
+            let ownership_nonce = item.controller.lease_nonce().map(str::to_owned);
+            let stopped = if interactive {
+                item.controller.shutdown_interactive()
             } else {
-                item.controller.shutdown().err()
+                item.controller.shutdown().map(|()| true)
             };
-            if shutdown_err.is_some() || item.controller.has_pending_cleanup() {
-                if let Some(err) = shutdown_err {
+            if stopped != Ok(true) || item.controller.has_pending_cleanup() {
+                if let Err(err) = stopped {
+                    if item.target == PendingLaunchTarget::Main && item.manual_cleanup.is_none() {
+                        self.brain.cancel_main_reopen();
+                    }
                     crate::logging::log(format!(
                         "retained failed-launch controller shutdown still failing target={:?} error={err}",
                         item.target
@@ -282,13 +285,17 @@ impl App {
                     PendingLaunchTarget::Main => {
                         main_finalize_attempted = true;
                         let old_handles = self.brain.projected_handles();
-                        let reason = self.brain.take_deferred_main_retire().unwrap_or(
-                            super::MainRetirement {
-                                reason: super::retire::MainRetireReason::StartupFailed,
+                        let deferred = self.brain.take_deferred_main_retire();
+                        let retirement = if let Some(mut retirement) = deferred {
+                            retirement.confirm_stopped_launch(ownership_nonce);
+                            retirement
+                        } else {
+                            super::MainRetirement::new(
+                                super::retire::MainRetireReason::StartupFailed,
                                 ownership_nonce,
-                            },
-                        );
-                        if !self.finalize_main_retirement(reason, &old_handles) {
+                            )
+                        };
+                        if !self.finalize_main_retirement(retirement, &old_handles) {
                             errors.push(crate::agent::AgentError::Frontend(
                                 "deferred main session retirement still pending after store error"
                                     .to_owned(),

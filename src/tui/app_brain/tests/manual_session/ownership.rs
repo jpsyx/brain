@@ -4,6 +4,7 @@ use crate::ownership::model::{LaunchState, SessionRole};
 mod claim_storage;
 mod close_responsiveness;
 mod pending_rename;
+mod reopen_pending;
 mod reservation_responsiveness;
 mod title_responsiveness;
 

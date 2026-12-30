@@ -1621,7 +1621,8 @@ Which session to run is decided by **saved manual mappings and scoped locks** in
 5. Shell shutdown stops every controller, then releases each mapped manual
    session's exact native lock in its immutable scope. Mappings survive for
    ordered restoration. Closing an Additional manual session releases only its
-   exact lock and removes its mapping; Main has no user-close operation.
+   exact lock and removes its mapping. Closing Main reserves its bound
+   conversation until this shell quits.
 
 **Durable receiver conversations are separate from interactive session
 selection.** `state::receiver` persists one logical conversation for the exact
@@ -3057,6 +3058,13 @@ controller and lease for automatic polling, including contention after confirmed
 transport exit. Lost or damaged records keep the existing transport-stop behavior.
 Final ordered quit still waits and drains retained controllers before releasing
 workspace locks.
+
+An explicit open that finds Main's attached child already gone can wait
+through a busy ownership stop. The controller exposes the retained lease's
+nonce even after transport exit and bundle removal. The TUI checks it against
+the launch captured before shutdown. After that stop and workspace retirement
+succeed, the normal Main launch receives any prompt once as initial launch
+data. Claude, Codex and pi use the same path. No input goes to the old child.
 
 Ordinary Email and SMS launches use `AgentController::issue_spawn` for
 Claude, Codex and pi. The worker gets the already prepared launch with its

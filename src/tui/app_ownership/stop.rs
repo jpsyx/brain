@@ -72,10 +72,7 @@ impl App {
                     self.brain.disarm_resume_arrival();
                     let handles = self.brain.projected_handles();
                     self.finalize_main_retirement(
-                        MainRetirement {
-                            reason: MainRetireReason::Refused,
-                            ownership_nonce,
-                        },
+                        MainRetirement::new(MainRetireReason::Refused, ownership_nonce),
                         &handles,
                     );
                 }

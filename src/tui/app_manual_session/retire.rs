@@ -5,7 +5,7 @@
 use crate::manual_session::ManualSessionRole;
 use crate::state::MainReservation;
 use crate::tui::App;
-use crate::tui::model::BrainTab;
+use crate::tui::model::{BrainTab, SessionHandle};
 use crate::tui::state::{PendingLaunchTarget, RetainedFailedController};
 
 use super::history::MainHistoryState;
@@ -20,10 +20,38 @@ pub(in crate::tui) enum MainRetireReason {
     RetryFresh,
 }
 
-#[derive(Debug, Clone)]
+struct MainReopen {
+    navigation_revision: u64,
+    prompt: Option<String>,
+}
+
 pub(in crate::tui) struct MainRetirement {
-    pub(in crate::tui) reason: MainRetireReason,
+    reason: MainRetireReason,
     pub(in crate::tui) ownership_nonce: Option<String>,
+    replacing: Option<SessionHandle>,
+    reopen: Option<MainReopen>,
+}
+
+impl MainRetirement {
+    pub(in crate::tui) fn new(reason: MainRetireReason, ownership_nonce: Option<String>) -> Self {
+        Self {
+            reason,
+            ownership_nonce,
+            replacing: None,
+            reopen: None,
+        }
+    }
+
+    pub(in crate::tui) fn cancel_reopen(&mut self) {
+        self.reopen = None;
+    }
+
+    pub(super) fn confirm_stopped_launch(&mut self, nonce: Option<String>) {
+        if self.replacing.is_some() && self.ownership_nonce != nonce {
+            self.cancel_reopen();
+            self.ownership_nonce = nonce;
+        }
+    }
 }
 
 impl App {
@@ -82,16 +110,31 @@ impl App {
     /// controller/pending launch has settled cleanly; returns `false` if
     /// shutdown failed and Main remains in a retryable closing state.
     pub(in crate::tui) fn retire_main_session(&mut self, reason: MainRetireReason) -> bool {
+        self.retire_or_reopen_main(reason, None)
+    }
+
+    pub(in crate::tui) fn reopen_exited_main(&mut self, prompt: Option<&str>) -> bool {
+        let request = MainReopen {
+            navigation_revision: self.shell.navigation_revision(),
+            prompt: prompt.map(str::to_owned),
+        };
+        self.retire_or_reopen_main(MainRetireReason::StartupFailed, Some(request))
+    }
+
+    fn retire_or_reopen_main(
+        &mut self,
+        reason: MainRetireReason,
+        reopen: Option<MainReopen>,
+    ) -> bool {
         let old_handles = self.brain.projected_handles();
         let main_handle = self.brain.admissions().handle_for_tab(BrainTab::Main);
-        let retirement = MainRetirement {
+        let mut retirement = MainRetirement::new(
             reason,
-            ownership_nonce: self
-                .brain
+            self.brain
                 .main_controller()
                 .and_then(crate::agent::AgentController::watched_launch)
                 .map(|launch| launch.nonce),
-        };
+        );
 
         // Always cancel any in-flight pending preparation for Main first so a
         // late worker outcome is fenced out, and discard any unsent queued requests.
@@ -163,9 +206,19 @@ impl App {
         }
 
         if let Some(controller) = self.brain.main_controller_mut() {
-            let shutdown_err = controller.shutdown_interactive().err();
-            if shutdown_err.is_some() || controller.has_pending_cleanup() {
+            let stopped = controller.shutdown_interactive();
+            if stopped != Ok(true) || controller.has_pending_cleanup() {
+                let mut accepted = false;
                 if let Some(failed_controller) = self.brain.take_main_controller_only() {
+                    if stopped == Ok(false)
+                        && retirement.ownership_nonce.is_some()
+                        && main_handle.is_some()
+                        && reopen.is_some()
+                    {
+                        retirement.replacing = main_handle;
+                        retirement.reopen = reopen;
+                        accepted = true;
+                    }
                     self.brain.disarm_resume_arrival();
                     self.brain.set_deferred_main_retire(retirement);
                     self.brain
@@ -176,10 +229,10 @@ impl App {
                             skill_cleanup: None,
                         });
                 }
-                if let Some(error) = shutdown_err {
+                if let Err(error) = stopped {
                     self.report_manual_launch_error(&error.into());
                 }
-                return false;
+                return accepted;
             }
         }
 
@@ -192,17 +245,29 @@ impl App {
         self.brain.disarm_resume_arrival();
 
         self.finalize_main_retirement(retirement, &old_handles)
+            && reopen
+                .is_none_or(|request| self.start_requested_main(request.prompt.as_deref(), true))
     }
 
     pub(in crate::tui) fn finalize_main_retirement(
         &mut self,
-        retirement: MainRetirement,
+        mut retirement: MainRetirement,
         old_handles: &[crate::tui::model::SessionHandle],
     ) -> bool {
         let reason = retirement.reason;
         let scope = self.manual_session_scope();
         let pid = i32::try_from(std::process::id()).unwrap_or(0);
         let main_handle = self.brain.admissions().handle_for_tab(BrainTab::Main);
+        if let Some(original) = retirement.replacing
+            && (main_handle != Some(original)
+                || !self.brain.is_main_closing()
+                || self.brain.main_controller().is_some())
+        {
+            self.defer_main_claim_release(retirement.ownership_nonce.as_deref());
+            return true;
+        }
+        // A store error retries cleanup alone. The original request is spent.
+        let reopen = retirement.reopen.take();
 
         // Reconcile the winning native session binding (including any hook
         // rotation that occurred while Main was alive), propagating SQLite
@@ -305,6 +370,10 @@ impl App {
         self.reload_after_brain();
         if !matches!(self.brain.main_history(), MainHistoryState::Reserved(_)) {
             self.defer_main_claim_release(retirement.ownership_nonce.as_deref());
+        }
+        if let Some(request) = reopen {
+            let select = request.navigation_revision == self.shell.navigation_revision();
+            self.start_requested_main(request.prompt.as_deref(), select);
         }
         true
     }

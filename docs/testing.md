@@ -2614,6 +2614,15 @@ The tests check successful and failed first stops, staged attachments,
 artifact and acknowledgement retries, and exclusion of competing native
 claims until the exact acknowledgement.
 
+`manual_session::ownership::reopen_pending` exercises explicit Main opens
+with and without a prompt across Claude, Codex and pi. It holds an exclusive
+writer or maintenance's record mutex through the next search key, then
+checks one replacement launch using its exact environment nonce. A second
+fixture takes the writer during transport shutdown. Controls cover unchanged
+focus intent, navigation away, superseded admissions, nonce mismatch, Close,
+bulk close, quit, actual transport and workspace failures, and rejection of
+later requests while Closing.
+
 ### M3 Task 8 hook recovery
 
 `tests/ownership_hooks.rs` runs the real Python hooks against temporary SQLite
