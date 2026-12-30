@@ -1124,9 +1124,17 @@ admissions before acknowledgement. Replay and heartbeat preserve draining.
 and accepting flags. Background leases are absent. Listings exceeding the
 16 KiB control frame return an empty list with `omitted: true`.
 The runtime tick drains health events before skill-session, receiver, sync, and
-triage work. Orderly exit stops the worker and unregisters before agent
-shutdown, periodic-puller and watcher drop, session-lock release, terminal
-restoration, and final singleton release. Startup passes one owned
+triage work. The same stage copies `HeartbeatWorker::registered` to the
+receiver: it is false from a failed heartbeat until a heartbeat or a
+re-registration succeeds. While it is false no receiver job or recovery starts.
+An answer that is already running continues, and committed answers are still
+delivered. Orderly exit sends `StopIngress` within one two-second control
+request, shuts down the receiver and every agent, releases the session locks and
+the ownership claims, and only then stops the worker and unregisters. The
+periodic puller, the watcher, the sync lease, terminal restoration, and the final
+singleton release follow. After `StopIngress` the worker still renews the lease
+but starts no recovery. A recovery that was already running passes `StopIngress`
+on to the server it found. Startup passes one owned
 `TuiLaunch` request to `run_tui`; the runtime converts it to one internal
 `AppInit` request, and the resulting `App` retains no borrowed launch data.
 

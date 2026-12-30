@@ -2629,19 +2629,25 @@ One runtime tick first polls ownership recovery and maintenance, then coordinate
 the established order: settle manual-session exits
 and drain retained/deferred retirement cleanups (retire Main into reservation,
 close an established Additional session, or close a failed startup into
-`FailedSessionRegistry`) and refresh tasks if needed, drain heartbeat/server-health events, tick skill
-sessions, tick the receiver, poll sync status and conditionally refresh tasks,
+`FailedSessionRegistry`) and refresh tasks if needed, drain heartbeat/server-health events and tell the
+receiver whether the server has this TUI, tick skill sessions, tick the receiver, poll sync status and conditionally refresh tasks,
 then poll the triage gate and conditionally refresh tasks. Manual refresh has a
 second explicit order: advance the logical day, reload tasks, check triage only
 after a day rollover, then report the refresh. The terminal loop itself contains
 only runtime tick, draw, terminal poll/read, and one application update call.
 
-Orderly shutdown is idempotent. It stops the heartbeat worker and attempts the
-bounded unregister, shuts down the receiver runtime and all agent controllers,
-stops the periodic puller and watcher, releases sync and exact manual-session
-locks, and then runs `LeaveOwnership` before restoring the terminal. Leaving
+Orderly shutdown is idempotent. `StopIngress` comes first: the server sends this
+TUI no more messages, but the lease stays and the heartbeat worker keeps
+renewing it. Then the receiver runtime and all agent controllers shut down,
+exact manual-session locks are released, and `LeaveOwnership` runs. Leaving
 releases reserved Main claims and removes the idle TUI row; unresolved launches
-remain recorded and contribute to the shutdown error. The singleton remains held until the runtime itself is
+remain recorded and contribute to the shutdown error. Only then does the worker
+stop and attempt the bounded unregister, so an agent can report a completion
+until it has stopped. The periodic puller, the watcher and the sync lease follow,
+and the terminal is restored last. A missing server is logged and stops nothing:
+no message can arrive without one. From `StopIngress` on, the worker never looks
+for another server. If it was already electing one, it tells that server to send
+no messages. The singleton remains held until the runtime itself is
 dropped, after every owned resource has completed its orderly teardown. `Drop`
 reuses the same sequence as a best-effort fallback and logs restoration errors
 without panicking. Agent-controller and session-lock teardown failures are also
@@ -4025,3 +4031,5 @@ pi and delegated receiver bridges accept the same grant version.
 - **Change log (2026-12-29, 0.125.15):** The check for symlinked or foreign workspace roots moved to `startup_migration/ready_roots.rs`. It now covers every file a start may write except bundled skills, decides per root instead of for all roots at once, and names the file and the remedy. The log line for a refused registration holds only the short message and the record's own detail, neither of which names a file.
 
 - **Change log (2026-12-29, 0.125.16):** A symlinked or foreign root with a missing `.brain`, `.claude` or `.codex` directory gets the refusal that names the cause and the remedy, because `ready_roots.rs` looks at the root before it checks any destination. Corrected how the skill refresh treats a symlinked root.
+
+- **Change log (2026-12-29, 0.125.17):** A quit stops new messages first and unregisters only after its agents have stopped and their claims are settled. `HeartbeatWorker` tells the TUI whether the server has it, and `App::receiver_may_start` holds new receiver work until it does.

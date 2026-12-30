@@ -9907,9 +9907,11 @@ help-me-pick: implement L3 (hours=2 cause=known material=familiar stakes=high ve
 - Modify: `src/server/control/heartbeat.rs`, `src/tui/receiver/runtime.rs`, `src/tui/app_ownership/mod.rs`, `src/tui/runtime/{mod,shutdown,tick}.rs`, `docs/{architecture,features,integrations,decisions}.md`
 - Test: `tests/server_lifecycle/recovery.rs`, `src/tui/app_brain/tests/manual_session/ownership.rs`
 
+**Implementation status (2026-12-29):** Implemented at 0.125.17 from accepted 0.125.16. The version named here was already used. Differences from the text below: the health stage of the tick is the function `drain_server_health`, so that a test can check that the receiver follows the heartbeat without running the whole tick, which reads this computer's logs. Three tests are new: a server elected during a quit is told to send no messages, the receiver learns that the server is gone, and a quit without a server stops its agents before it gives up the lease. The senders in `Stepped` come before its worker, because a failed assertion otherwise waits for the worker forever.
+
 **Provides:** `HeartbeatWorker::{registered, stop_ingress}`, `ReceiverRuntime::{server_registered, set_server_registered}`, the final quit order.
 
-- [ ] **Step 1: Write the failing tests of the worker.** Append to `tests/server_lifecycle/recovery.rs`:
+- [x] **Step 1: Write the failing tests of the worker.** Append to `tests/server_lifecycle/recovery.rs`:
 
 ```rust
 /// Ticks when told, and reports every step.
@@ -10026,7 +10028,7 @@ fn a_quitting_tui_takes_no_messages_and_never_starts_another_server() {
 
 `LiveTui.owned` becomes `pub(super)`.
 
-- [ ] **Step 2: Write the failing tests of the TUI.** Append to `src/tui/app_brain/tests/manual_session/ownership.rs`:
+- [x] **Step 2: Write the failing tests of the TUI.** Append to `src/tui/app_brain/tests/manual_session/ownership.rs`:
 
 ```rust
 #[test]
@@ -10069,9 +10071,9 @@ In `shutdown.rs`, `orderly_shutdown_preserves_resource_order_and_runs_only_once`
             ]
 ```
 
-- [ ] **Step 3: See them fail.** Run `runtest --test server_lifecycle recovery`, `runtest --lib tui::app_brain::tests::manual_session::ownership` and `runtest --lib tui::runtime::shutdown`. Expected: no `registered`, `stop_ingress`, `set_server_registered` or `StopIngress`.
+- [x] **Step 3: See them fail.** Run `runtest --test server_lifecycle recovery`, `runtest --lib tui::app_brain::tests::manual_session::ownership` and `runtest --lib tui::runtime::shutdown`. Expected: no `registered`, `stop_ingress`, `set_server_registered` or `StopIngress`.
 
-- [ ] **Step 4: Let the worker know what it is doing.** In `heartbeat.rs`, shared with the thread as `Arc<Link>` in a field `link`:
+- [x] **Step 4: Let the worker know what it is doing.** In `heartbeat.rs`, shared with the thread as `Arc<Link>` in a field `link`:
 
 ```rust
 /// What the TUI and its heartbeat thread tell each other.
@@ -10131,7 +10133,7 @@ After a successful recovery stored the new generation:
     }
 ```
 
-- [ ] **Step 5: Hold the receiver.** `ReceiverRuntime` gets `server_registered: bool`, `true` in `new` because a TUI registers before it builds the app, with `const fn server_registered(&self) -> bool` and `const fn set_server_registered(&mut self, registered: bool)`. `App::receiver_may_start` becomes:
+- [x] **Step 5: Hold the receiver.** `ReceiverRuntime` gets `server_registered: bool`, `true` in `new` because a TUI registers before it builds the app, with `const fn server_registered(&self) -> bool` and `const fn set_server_registered(&mut self, registered: bool)`. `App::receiver_may_start` becomes:
 
 ```rust
         self.services.ownership_recovered()
@@ -10141,7 +10143,7 @@ After a successful recovery stored the new generation:
 
 First line of `RecurringStage::DrainServerHealthEvents` in `tick.rs`: `app.receiver.set_server_registered(server_lease.registered());`. It runs before `TickReceiver`.
 
-- [ ] **Step 6: Quit in the new order.** `ShutdownStage::StopIngress` is new, and `SHUTDOWN_ORDER` is the list from Step 2. In `mod.rs`:
+- [x] **Step 6: Quit in the new order.** `ShutdownStage::StopIngress` is new, and `SHUTDOWN_ORDER` is the list from Step 2. In `mod.rs`:
 
 ```rust
                 ShutdownStage::StopIngress => {
@@ -10156,11 +10158,11 @@ First line of `RecurringStage::DrainServerHealthEvents` in `tick.rs`: `app.recei
 
 `_live` stays declared after every other field except the singleton, so the live lock is still dropped last.
 
-- [ ] **Step 7: See them pass.** Run the Step 3 commands, then `runtest --lib tui::runtime`, `runtest --lib tui::app_brain::tests` and `runtest --test tui_receiver_runtime_architecture`.
+- [x] **Step 7: See them pass.** Run the Step 3 commands, then `runtest --lib tui::runtime`, `runtest --lib tui::app_brain::tests` and `runtest --test tui_receiver_runtime_architecture`.
 
-- [ ] **Step 8: Document.** Architecture and integrations: the quit order (integrations says today that a TUI unregisters before its agents stop) and the `registered` rule. Features: a waiting message starts only once this TUI is registered, a running answer continues. Decisions: replace the paragraph that explains why the server unregisters first.
+- [x] **Step 8: Document.** Architecture and integrations: the quit order (integrations says today that a TUI unregisters before its agents stop) and the `registered` rule. Features: a waiting message starts only once this TUI is registered, a running answer continues. Decisions: replace the paragraph that explains why the server unregisters first.
 
-- [ ] **Step 9: Commit** with gate G. Version 0.125.4. Subject: `feat(tui): keep the lease until agents have stopped (v0.125.4)`.
+- [x] **Step 9: Commit** with gate G. Version 0.125.17. Subject: `feat(tui): keep the lease until agents have stopped (v0.125.17)`.
 
 ## Phase C: What people see
 

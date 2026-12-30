@@ -51,8 +51,11 @@ impl App {
     }
 
     /// Whether the receiver may start another job. A job that could not claim its
-    /// conversation stays queued instead of failing.
+    /// conversation stays queued instead of failing, and so does one that comes
+    /// while the server does not have this TUI.
     pub(in crate::tui) fn receiver_may_start(&self) -> bool {
-        self.services.ownership_recovered() && self.services.ownership_is_usable()
+        self.services.ownership_recovered()
+            && self.services.ownership_is_usable()
+            && self.receiver.server_registered()
     }
 }

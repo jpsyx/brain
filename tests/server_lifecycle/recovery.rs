@@ -1,6 +1,7 @@
 use brain::server::control::{HeartbeatClock, HeartbeatEvent, HeartbeatWorker, RegistrationGate};
 use brain::server::lifecycle::{ProcessRecord, ServerDecision};
 use std::sync::{Arc, Barrier, Mutex, mpsc::Receiver};
+use std::time::Duration;
 
 use super::support::{
     LiveTui, PROCESS_FIXTURE_PERMITS, RunningServer, prepare_workspace_registry, wait_for,
@@ -353,4 +354,138 @@ impl RegistrationGate for CleanupFailureGate {
     }
 
     fn after_connect(&mut self, _record: &ProcessRecord) {}
+}
+
+/// Ticks when told, and reports every step.
+struct StepClock {
+    tick: Receiver<()>,
+    waiting: std::sync::mpsc::Sender<()>,
+    recovering: std::sync::mpsc::Sender<()>,
+    recover: Receiver<()>,
+}
+
+impl HeartbeatClock for StepClock {
+    fn wait_for_tick(&mut self, _stop: &Receiver<()>) -> bool {
+        let _ = self.waiting.send(());
+        self.tick.recv().is_ok()
+    }
+
+    fn recovery_boundary(&mut self) {
+        let _ = self.recovering.send(());
+        let _ = self.recover.recv();
+    }
+}
+
+/// The senders come before the worker: a failed test drops them first, and the
+/// worker it then waits for ends.
+struct Stepped {
+    tick: std::sync::mpsc::Sender<()>,
+    recover: std::sync::mpsc::Sender<()>,
+    worker: HeartbeatWorker,
+    waiting: Receiver<()>,
+    recovering: Receiver<()>,
+    family: LiveTui,
+    server: RunningServer,
+}
+
+const STEP: Duration = Duration::from_secs(10);
+
+fn stepped() -> Stepped {
+    let server = RunningServer::start();
+    let family = LiveTui::new(
+        server.home(),
+        "family",
+        "e806258e-491a-436d-9db4-a5ca9903e0d4",
+        "57b162df-983a-45c3-ac7e-bad94eb27a99",
+        "00000000-0000-0000-0000-000000000041",
+    );
+    let registration = family.registration(server.generation);
+    server.client.register_generation(&registration).unwrap();
+    let (tick, tick_rx) = std::sync::mpsc::channel();
+    let (waiting_tx, waiting) = std::sync::mpsc::channel();
+    let (recovering_tx, recovering) = std::sync::mpsc::channel();
+    let (recover, recover_rx) = std::sync::mpsc::channel();
+    let worker = HeartbeatWorker::start_with_clock(
+        server.client.clone(),
+        registration,
+        StepClock {
+            tick: tick_rx,
+            waiting: waiting_tx,
+            recovering: recovering_tx,
+            recover: recover_rx,
+        },
+    );
+    waiting.recv_timeout(STEP).unwrap();
+    Stepped {
+        tick,
+        recover,
+        worker,
+        waiting,
+        recovering,
+        family,
+        server,
+    }
+}
+
+#[test]
+fn a_tui_counts_as_registered_only_while_the_server_has_it() {
+    let mut stepped = stepped();
+    assert!(stepped.worker.registered());
+    stepped.server.child.kill().unwrap();
+    stepped.server.child.wait().unwrap();
+    stepped.tick.send(()).unwrap();
+    stepped.recovering.recv_timeout(STEP).unwrap();
+    assert!(!stepped.worker.registered());
+    stepped.recover.send(()).unwrap();
+    stepped.waiting.recv_timeout(STEP).unwrap();
+    assert!(stepped.worker.registered());
+    drop(stepped.tick);
+    stepped.worker.shutdown().unwrap();
+}
+
+#[test]
+fn a_quitting_tui_takes_no_messages_and_never_starts_another_server() {
+    let mut stepped = stepped();
+    stepped.worker.stop_ingress().unwrap();
+    let (tuis, _) = stepped
+        .server
+        .client
+        .live_tuis(stepped.server.generation)
+        .unwrap();
+    assert_eq!(tuis[0].tui_id, stepped.family.owned.id);
+    assert!(!tuis[0].accepting);
+
+    stepped.server.child.kill().unwrap();
+    stepped.server.child.wait().unwrap();
+    drop(stepped.recover);
+    stepped.tick.send(()).unwrap();
+    stepped.waiting.recv_timeout(STEP).unwrap();
+    assert!(stepped.recovering.try_recv().is_err());
+    assert_eq!(stepped.worker.poll().count(), 0);
+    assert!(stepped.server.client.connect_existing().is_err());
+    // A missing server is not a reason to wait.
+    assert!(stepped.worker.stop_ingress().is_err());
+    drop(stepped.tick);
+    assert!(stepped.worker.shutdown().is_err());
+}
+
+/// The quit finds no server while the worker is already electing a new one.
+#[test]
+fn a_server_elected_during_a_quit_is_told_to_send_no_messages() {
+    let mut stepped = stepped();
+    stepped.server.child.kill().unwrap();
+    stepped.server.child.wait().unwrap();
+    stepped.tick.send(()).unwrap();
+    stepped.recovering.recv_timeout(STEP).unwrap();
+    assert!(stepped.worker.stop_ingress().is_err());
+    stepped.recover.send(()).unwrap();
+    stepped.waiting.recv_timeout(STEP).unwrap();
+    let Some(HeartbeatEvent::Recovered(generation)) = stepped.worker.poll().next() else {
+        panic!("the running election finishes");
+    };
+    let (tuis, _) = stepped.server.client.live_tuis(generation).unwrap();
+    assert_eq!(tuis[0].tui_id, stepped.family.owned.id);
+    assert!(!tuis[0].accepting);
+    drop(stepped.tick);
+    stepped.worker.shutdown().unwrap();
 }

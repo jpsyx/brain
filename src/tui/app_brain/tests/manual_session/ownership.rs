@@ -180,4 +180,127 @@ fn actual_reserved_main_collision_names_the_owner_without_leaking_into_logs() {
     assert_eq!(owned_launches(&temporary).len(), 1);
 }
 
+#[test]
+fn a_waiting_message_is_not_started_while_the_server_does_not_have_this_tui() {
+    let temporary = tempfile::tempdir_in("/tmp").unwrap();
+    let (mut app, _ownership) = test_app_with_ownership(&temporary, AgentKind::Claude);
+    app.receiver.record_intent(true);
+    let db = Db::open(app.context.workspace()).unwrap();
+    super::super::receiver_durable_support::accept_email_job(&app, &db, "hello", 100);
+    let recording = TransportRecording::default();
+    app.brain.replace_receiver_transport(recording.transport());
+
+    app.receiver.set_server_registered(false);
+    app.tick_receiver();
+    assert!(recording.launch_specs().is_empty());
+    app.receiver.set_server_registered(true);
+    app.tick_receiver();
+    assert_eq!(recording.launch_specs().len(), 1);
+    // A running answer is not interrupted by a lost server.
+    app.receiver.set_server_registered(false);
+    app.tick_receiver();
+    assert_eq!(recording.shutdowns(), 0);
+}
+
+/// A TUI whose server is gone. Its heartbeats follow `clock`.
+fn worker_without_a_server(
+    app: &App,
+    home: &Path,
+    clock: impl crate::server::control::HeartbeatClock,
+) -> crate::server::control::HeartbeatWorker {
+    use crate::server::lifecycle::{IngressId, LeaseId, ServerGeneration, ServerPaths};
+
+    let workspace = app.context.workspace();
+    crate::server::control::HeartbeatWorker::start_with_clock(
+        crate::server::control::ServerClient::with_launch_context(
+            ServerPaths::from_home(&home.join("no-server")),
+            "/usr/bin/false".into(),
+            home.to_path_buf(),
+        ),
+        crate::server::control::LeaseRegistration {
+            tui_id: app.context.ownership().map(|ownership| ownership.tui_id()),
+            generation: ServerGeneration::new(),
+            lease_id: LeaseId::new(),
+            workspace_id: workspace.id(),
+            canonical_name: workspace.name().to_string(),
+            ingress_id: IngressId::from(workspace.id()),
+            tui_pid: std::process::id(),
+            resolved_root: workspace.root().to_path_buf(),
+        },
+        clock,
+    )
+}
+
+/// One heartbeat per message, for a TUI that looks for no other server.
+struct ToldClock {
+    tick: std::sync::mpsc::Receiver<()>,
+    waiting: std::sync::mpsc::Sender<()>,
+}
+
+impl crate::server::control::HeartbeatClock for ToldClock {
+    fn wait_for_tick(&mut self, _stop: &std::sync::mpsc::Receiver<()>) -> bool {
+        let _ = self.waiting.send(());
+        self.tick.recv().is_ok()
+    }
+
+    fn may_register(&self) -> bool {
+        false
+    }
+}
+
+#[test]
+fn the_receiver_learns_from_the_heartbeat_that_the_server_is_gone() {
+    let temporary = tempfile::tempdir_in("/tmp").unwrap();
+    let (mut app, _ownership) = test_app_with_ownership(&temporary, AgentKind::Claude);
+    let (tick, tick_rx) = std::sync::mpsc::channel();
+    let (waiting_tx, waiting) = std::sync::mpsc::channel();
+    let worker = worker_without_a_server(
+        &app,
+        temporary.path(),
+        ToldClock {
+            tick: tick_rx,
+            waiting: waiting_tx,
+        },
+    );
+    // Dropped before the worker, so a failed assertion does not wait for it.
+    let tick = tick;
+    let deadline = std::time::Duration::from_secs(10);
+    waiting.recv_timeout(deadline).unwrap();
+    crate::tui::runtime::tick::drain_server_health(&mut app, &worker);
+    assert!(app.receiver_may_start());
+
+    tick.send(()).unwrap();
+    waiting.recv_timeout(deadline).unwrap();
+    crate::tui::runtime::tick::drain_server_health(&mut app, &worker);
+    assert!(!app.receiver_may_start());
+}
+
+#[test]
+fn a_quit_stops_its_agents_before_it_gives_up_the_lease_and_needs_no_server() {
+    let temporary = tempfile::tempdir_in("/tmp").unwrap();
+    let (mut app, _ownership) = test_app_with_ownership(&temporary, AgentKind::Claude);
+    let recording = TransportRecording::default();
+    app.brain.replace_brain_transport(recording.transport());
+    assert!(app.open_or_focus_brain(None));
+    let (tick, tick_rx) = std::sync::mpsc::channel();
+    let worker = worker_without_a_server(
+        &app,
+        temporary.path(),
+        ToldClock {
+            tick: tick_rx,
+            waiting: std::sync::mpsc::channel().0,
+        },
+    );
+    drop(tick);
+    let mut runtime = crate::tui::runtime::TuiRuntime::for_test(app, temporary.path()).unwrap();
+    runtime.set_server_lease_for_test(worker);
+
+    let logs = crate::logging::capture_logs(|| runtime.shutdown().unwrap());
+
+    let at = |text: &str| logs.iter().position(|line| line.contains(text)).unwrap();
+    assert!(at("ingress was not stopped") < at("stage=ShutdownAgentControllers"));
+    assert!(at("stage=LeaveOwnership") < at("shared-server lease unregister failed"));
+    assert_eq!(recording.shutdowns(), 1);
+}
+
 pub(super) mod recovery;

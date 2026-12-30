@@ -191,24 +191,7 @@ pub(super) fn tick(app: &mut App, server_lease: &HeartbeatWorker) {
             RecurringStage::TickManualSessionsAndRefreshTasks => {
                 app.tick_manual_sessions();
             }
-            RecurringStage::DrainServerHealthEvents => {
-                for event in server_lease.poll() {
-                    match event {
-                        HeartbeatEvent::Recovered(generation) => {
-                            app.services.ownership_work().run_soon();
-                            crate::logging::log(format!(
-                                "shared server recovered at generation {generation}"
-                            ));
-                        }
-                        HeartbeatEvent::RecoveryFailed(error) => {
-                            crate::logging::log(format!("shared server recovery failed: {error}"));
-                            app.status.set_flash(FlashKind::Error(
-                                "shared server unavailable; reconnecting".to_owned(),
-                            ));
-                        }
-                    }
-                }
-            }
+            RecurringStage::DrainServerHealthEvents => drain_server_health(app, server_lease),
             RecurringStage::TickSkillSessions => {
                 app.poll_pending_launches();
                 app.tick_skill_sessions();
@@ -216,6 +199,28 @@ pub(super) fn tick(app: &mut App, server_lease: &HeartbeatWorker) {
             RecurringStage::TickReceiver => app.tick_receiver(),
             RecurringStage::TickSyncStatusAndRefreshTasks => app.tick_sync_status(),
             RecurringStage::TickTriageGateAndRefreshTasks => app.tick_triage_gate(),
+        }
+    }
+}
+
+/// Runs before the receiver's stage, so a message never starts on an old answer.
+pub(in crate::tui) fn drain_server_health(app: &mut App, server_lease: &HeartbeatWorker) {
+    app.receiver
+        .set_server_registered(server_lease.registered());
+    for event in server_lease.poll() {
+        match event {
+            HeartbeatEvent::Recovered(generation) => {
+                app.services.ownership_work().run_soon();
+                crate::logging::log(format!(
+                    "shared server recovered at generation {generation}"
+                ));
+            }
+            HeartbeatEvent::RecoveryFailed(error) => {
+                crate::logging::log(format!("shared server recovery failed: {error}"));
+                app.status.set_flash(FlashKind::Error(
+                    "shared server unavailable; reconnecting".to_owned(),
+                ));
+            }
         }
     }
 }

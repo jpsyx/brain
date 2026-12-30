@@ -67,6 +67,11 @@ impl TuiRuntime {
         })
     }
 
+    #[cfg(test)]
+    pub(crate) fn set_server_lease_for_test(&mut self, server_lease: HeartbeatWorker) {
+        self.server_lease = Some(server_lease);
+    }
+
     /// Runs the TUI event loop until the user quits or requests an in-place restart.
     pub(crate) fn run(&mut self) -> Result<TuiExit> {
         crate::tui::event_loop::event_loop(self)
@@ -111,6 +116,14 @@ impl TuiRuntime {
         for stage in stages {
             let stage_started = std::time::Instant::now();
             match stage {
+                ShutdownStage::StopIngress => {
+                    if let Some(server_lease) = self.server_lease.as_ref()
+                        && let Err(error) = server_lease.stop_ingress()
+                    {
+                        // Without a server no message can arrive either.
+                        crate::logging::log(format!("ingress was not stopped: {error:#}"));
+                    }
+                }
                 ShutdownStage::StopServerLease => {
                     if let Some(mut server_lease) = self.server_lease.take()
                         && let Err(error) = server_lease.shutdown()

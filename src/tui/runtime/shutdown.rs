@@ -19,26 +19,30 @@ const ACQUISITION_ORDER: [AcquisitionStage; 6] = [
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) enum ShutdownStage {
-    StopServerLease,
+    StopIngress,
     ShutdownReceiverRuntime,
     ShutdownAgentControllers,
+    ReleaseSessionLocks,
+    LeaveOwnership,
+    StopServerLease,
     StopPeriodicPuller,
     StopWatcher,
     ReleaseSyncLease,
-    ReleaseSessionLocks,
-    LeaveOwnership,
     RestoreTerminal,
 }
 
-const SHUTDOWN_ORDER: [ShutdownStage; 9] = [
-    ShutdownStage::StopServerLease,
+/// The lease outlives the agents: until one has stopped, it can report a
+/// completion to the server.
+const SHUTDOWN_ORDER: [ShutdownStage; 10] = [
+    ShutdownStage::StopIngress,
     ShutdownStage::ShutdownReceiverRuntime,
     ShutdownStage::ShutdownAgentControllers,
+    ShutdownStage::ReleaseSessionLocks,
+    ShutdownStage::LeaveOwnership,
+    ShutdownStage::StopServerLease,
     ShutdownStage::StopPeriodicPuller,
     ShutdownStage::StopWatcher,
     ShutdownStage::ReleaseSyncLease,
-    ShutdownStage::ReleaseSessionLocks,
-    ShutdownStage::LeaveOwnership,
     ShutdownStage::RestoreTerminal,
 ];
 
@@ -201,14 +205,15 @@ mod tests {
         assert_eq!(
             lifecycle.begin_shutdown(),
             vec![
-                ShutdownStage::StopServerLease,
+                ShutdownStage::StopIngress,
                 ShutdownStage::ShutdownReceiverRuntime,
                 ShutdownStage::ShutdownAgentControllers,
+                ShutdownStage::ReleaseSessionLocks,
+                ShutdownStage::LeaveOwnership,
+                ShutdownStage::StopServerLease,
                 ShutdownStage::StopPeriodicPuller,
                 ShutdownStage::StopWatcher,
                 ShutdownStage::ReleaseSyncLease,
-                ShutdownStage::ReleaseSessionLocks,
-                ShutdownStage::LeaveOwnership,
                 ShutdownStage::RestoreTerminal,
             ]
         );

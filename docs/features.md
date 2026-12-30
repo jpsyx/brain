@@ -1718,7 +1718,11 @@ SMS number produces a persistent yellow warning in the TUI status line. The
 former generic `/webhooks/capture` route has been removed.
 
 Each ready TUI registers a validated live lease, heartbeats it, recovers the
-shared process after a crash, and unregisters on orderly shutdown. Provider
+shared process after a crash, and unregisters on orderly shutdown. A waiting
+message starts only while the shared server has this TUI registered. If the
+server disappears, the message waits until the TUI has registered again; an
+answer that is already running continues. A quit first stops new messages, then
+stops the agents, and unregisters last. Provider
 ingress commits the complete immutable job and
 logical conversation to the addressed workspace DB, and only that commit or a
 durable dedup hit permits provider success. Disabled, missing, storage-failed,

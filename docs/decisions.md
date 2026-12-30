@@ -224,10 +224,16 @@ worker, watcher, periodic puller, and shell instance/session lock. It does not
 wrap or duplicate their cleanup internals.
 
 Startup uses named stages in the established order. A pure lifecycle model pins
-that acquisition sequence and makes orderly shutdown idempotent. Shutdown keeps
-the server unregister before agent shutdown, then stops the periodic puller and
-watcher, releases the session lock, restores the terminal, and holds the
-workspace singleton until the runtime drops. `Drop` invokes the same sequence
+that acquisition sequence and makes orderly shutdown idempotent. Until 0.125.16
+shutdown unregistered from the server before it stopped the agents, so that no
+message could arrive during a quit. That also took away the server an agent
+reports its completion to, and it ended the shared server while agents still ran.
+`StopIngress` separates the two. Shutdown now stops new messages first, stops the
+receiver and the agents, releases session locks and ownership claims, and then
+unregisters. It stops the periodic puller and watcher after that, restores the
+terminal, and holds the workspace singleton until the runtime drops. A quitting
+TUI does not replace a server that disappears: nothing it still has to do needs
+one. `Drop` invokes the same sequence
 as a best-effort fallback, so an early return cannot bypass cleanup. Controller
 and session-release failures are logged while later teardown stages continue.
 
@@ -8396,6 +8402,16 @@ revokes pending admission while keeping the lease alive. Its draining state
 survives replay, heartbeat and receiver-intent refresh until unregister/expiry.
 The content-free TUI listing omits all entries when it cannot fit one frame,
 rather than exposing partial status as a complete view.
+
+## The receiver waits for the server, running answers do not (2026-12-29)
+
+A TUI whose server is gone still holds its conversations, so nothing forces its
+agents to stop. Starting another message is different: until this TUI has
+registered again, no server knows it, and a server that comes back checks the TUI
+before it accepts it. The receiver therefore reads one flag that the heartbeat
+worker sets after each exchange. The flag starts as true because a TUI registers
+before it builds the app. A job that was being prepared when the server
+disappeared is kept, and its claim is checked again before anything starts.
 
 ## A local completion belongs to a registration, not to receiver authority (2026-12-29)
 

@@ -85,7 +85,7 @@ pub(super) struct LiveTui {
     ingress_id: IngressId,
     pub(super) lease_id: LeaseId,
     root: std::path::PathBuf,
-    owned: OwnedTui,
+    pub(super) owned: OwnedTui,
     _guard: brain::tui::singleton::Guard,
 }
 

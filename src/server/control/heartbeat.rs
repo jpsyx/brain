@@ -1,5 +1,6 @@
 //! TUI-owned heartbeat and crash-recovery worker.
 
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{self, Receiver, Sender};
 use std::sync::{Arc, Mutex};
 use std::thread::{self, JoinHandle};
@@ -82,11 +83,21 @@ pub enum HeartbeatEvent {
     RecoveryFailed(String),
 }
 
+/// What the TUI and its heartbeat thread tell each other.
+#[derive(Default)]
+struct Link {
+    /// The server does not have this TUI right now.
+    lost: AtomicBool,
+    /// The TUI is quitting: renew the lease, but never look for a new server.
+    closing: AtomicBool,
+}
+
 /// Background owner of one registered TUI lease.
 pub struct HeartbeatWorker {
     client: ServerClient,
     registration: LeaseRegistration,
     generation: Arc<Mutex<ServerGeneration>>,
+    link: Arc<Link>,
     stop: Sender<()>,
     events: Receiver<HeartbeatEvent>,
     join: Option<JoinHandle<()>>,
@@ -119,6 +130,8 @@ impl HeartbeatWorker {
     ) -> Self {
         let generation = Arc::new(Mutex::new(registration.generation));
         let worker_generation = Arc::clone(&generation);
+        let link = Arc::new(Link::default());
+        let worker_link = Arc::clone(&link);
         let worker_client = client.clone();
         let mut worker_registration = registration.clone();
         let (stop, stop_rx) = mpsc::channel();
@@ -134,6 +147,7 @@ impl HeartbeatWorker {
                     lease_id: worker_registration.lease_id,
                 });
                 if heartbeat_disposition(response.as_ref().ok()) == HeartbeatDisposition::Current {
+                    worker_link.lost.store(false, Ordering::SeqCst);
                     if in_failure {
                         in_failure = false;
                         crate::logging::log("shared-server heartbeat recovered");
@@ -148,7 +162,8 @@ impl HeartbeatWorker {
                     };
                     crate::logging::log(format!("shared-server heartbeat failed detail={detail}"));
                 }
-                if !clock.may_register() {
+                worker_link.lost.store(true, Ordering::SeqCst);
+                if worker_link.closing.load(Ordering::SeqCst) || !clock.may_register() {
                     continue;
                 }
                 clock.recovery_boundary();
@@ -163,6 +178,13 @@ impl HeartbeatWorker {
                         *worker_generation
                             .lock()
                             .unwrap_or_else(std::sync::PoisonError::into_inner) = recovered;
+                        // `stop_ingress` sets `closing` before it reads the
+                        // generation, so one of the two always tells this server.
+                        if worker_link.closing.load(Ordering::SeqCst) {
+                            let _ =
+                                worker_client.stop_ingress(recovered, worker_registration.lease_id);
+                        }
+                        worker_link.lost.store(false, Ordering::SeqCst);
                         let _ = event_tx.send(HeartbeatEvent::Recovered(recovered));
                     }
                     Err(error) => {
@@ -179,6 +201,7 @@ impl HeartbeatWorker {
             client,
             registration,
             generation,
+            link,
             stop,
             events,
             join: Some(join),
@@ -202,7 +225,32 @@ impl HeartbeatWorker {
         self.registration.lease_id
     }
 
-    /// Stop heartbeats, then unregister before the caller tears down its runtime.
+    /// Whether the last exchange with the server succeeded.
+    #[must_use]
+    pub fn registered(&self) -> bool {
+        !self.link.lost.load(Ordering::SeqCst)
+    }
+
+    /// First step of a quit: take no more messages, keep the lease. Waits at
+    /// most as long as one control request, 2 seconds.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error when no server has this lease.
+    pub fn stop_ingress(&self) -> Result<()> {
+        self.link.closing.store(true, Ordering::SeqCst);
+        let generation = *self
+            .generation
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        self.client
+            .stop_ingress(generation, self.registration.lease_id)
+            .context("stopping new messages for this TUI")?;
+        Ok(())
+    }
+
+    /// Stop heartbeats, then unregister. In a quit this comes after every agent
+    /// has stopped.
     ///
     /// # Errors
     ///

@@ -57,6 +57,8 @@ struct ReceiverSyncGate {
 
 pub(crate) struct ReceiverRuntime {
     enabled: bool,
+    /// The shared server has this TUI, so a message can start.
+    server_registered: bool,
     sync_gate: Option<ReceiverSyncGate>,
     /// The v2 remote check the claimed run asked for (M5.7).
     engine_freshness: Option<sync::EngineFreshnessRequest>,
@@ -95,6 +97,8 @@ impl ReceiverRuntime {
     pub(crate) fn new(enabled: bool) -> Self {
         Self {
             enabled,
+            // A TUI registers before it builds the app.
+            server_registered: true,
             sync_gate: None,
             engine_freshness: None,
             durable_run: DurableReceiverRun::Idle,
@@ -424,6 +428,15 @@ impl ReceiverRuntime {
     #[must_use]
     pub(crate) const fn is_enabled(&self) -> bool {
         self.enabled
+    }
+
+    #[must_use]
+    pub(crate) const fn server_registered(&self) -> bool {
+        self.server_registered
+    }
+
+    pub(crate) const fn set_server_registered(&mut self, registered: bool) {
+        self.server_registered = registered;
     }
 
     pub(crate) fn record_intent(&mut self, enabled: bool) {
