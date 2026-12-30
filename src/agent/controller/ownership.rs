@@ -189,11 +189,20 @@ impl AgentController {
 
     /// Shut down the active child through its transport.
     pub fn shutdown(&mut self) -> Result<(), AgentError> {
+        self.shutdown_with(false).map(|_| ())
+    }
+
+    /// Try an interactive stop. `false` retains custody for an automatic retry.
+    pub(crate) fn shutdown_interactive(&mut self) -> Result<bool, AgentError> {
+        self.shutdown_with(true)
+    }
+
+    fn shutdown_with(&mut self, immediate: bool) -> Result<bool, AgentError> {
         if self.shutdown {
-            if let Some(ownership) = &self.ownership {
+            if !immediate && let Some(ownership) = &self.ownership {
                 ownership.retry_abandoned()?;
             }
-            return Ok(());
+            return Ok(true);
         }
         let revoke_err = self
             .active_bundle
@@ -201,10 +210,21 @@ impl AgentController {
             .and_then(|bundle| bundle.revoke_grant().err());
         let frontend = self.frontend.kind().as_str();
         let started = std::time::Instant::now();
-        if let Some(lease) = self.active_lease.as_ref()
-            && let Err(error) = lease.mark_stopping()
-        {
-            crate::logging::log(format!("ownership record missed a stop: {error:?}"));
+        if let Some(lease) = self.active_lease.as_ref() {
+            let stopping = if immediate {
+                lease.try_mark_stopping()
+            } else {
+                lease.mark_stopping()
+            };
+            if let Err(error) = stopping {
+                if immediate && matches!(error, RecordError::Busy) {
+                    if let Some(bundle) = self.active_bundle.as_mut() {
+                        bundle.mark_cleanup_pending();
+                    }
+                    return Ok(false);
+                }
+                crate::logging::log(format!("ownership record missed a stop: {error:?}"));
+            }
         }
         let transport_result = self.transport.shutdown();
         let elapsed_ms = started.elapsed().as_millis();
@@ -237,7 +257,13 @@ impl AgentController {
             return Err(error);
         }
         if let Some(lease) = self.active_lease.as_mut() {
-            match lease.confirm_exit() {
+            let confirmed = if immediate {
+                lease.try_confirm_exit()
+            } else {
+                lease.confirm_exit()
+            };
+            match confirmed {
+                Err(RecordError::Busy) if immediate => return Ok(false),
                 Ok(())
                 | Err(
                     crate::ownership::schema::RecordError::Damaged(_)
@@ -246,10 +272,10 @@ impl AgentController {
                 Err(error) => return Err(error.into()),
             }
         }
-        if let Some(ownership) = &self.ownership {
+        if !immediate && let Some(ownership) = &self.ownership {
             ownership.retry_abandoned()?;
         }
         self.shutdown = true;
-        Ok(())
+        Ok(true)
     }
 }

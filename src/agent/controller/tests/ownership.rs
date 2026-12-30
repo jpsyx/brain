@@ -279,6 +279,7 @@ fn only_an_id_that_is_really_known_is_claimed_before_the_agent_starts() {
 }
 
 mod failures;
+mod interactive_stop;
 mod record_retry;
 
 mod claim_storage;

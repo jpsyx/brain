@@ -153,7 +153,9 @@ impl Home {
             Ok(contents) => (contents, RecordState::Readable),
             Err(RecordError::Damaged(_)) => (Contents::default(), RecordState::Damaged),
             Err(RecordError::Lost) => (Contents::default(), RecordState::Lost),
-            Err(RecordError::Unavailable(_)) => (Contents::default(), RecordState::Busy),
+            Err(RecordError::Busy | RecordError::Unavailable(_)) => {
+                (Contents::default(), RecordState::Busy)
+            }
         };
         let judge = self.judge();
         let report = build(

@@ -3497,6 +3497,12 @@ registration protected until cleanup can finish. Changed registrations and
 interrupted cleanup retain their durable fence for retry.
 
 
+Closing a manual or Skill session remains responsive while another Brain window
+uses the conversation ownership record. Brain retains pending cleanup and
+finishes it automatically after contention clears; a second close or restart is
+unnecessary. Bulk manual close follows the same rule. Actual close failures still
+appear in the shared error banner.
+
 Closing Main reserves its conversation until this TUI quits. Reopening resumes
 that exact conversation when its frontend evidence exists; starting fresh gives
 back the previous claim. A failed reopen gives back its failed machine claim

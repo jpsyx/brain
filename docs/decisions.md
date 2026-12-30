@@ -8591,3 +8591,36 @@ This second corrective unit leaves interactive spawn and close ownership waits
 pending. It changes their metadata handoff only, preserving final grant checks,
 transport behavior, cancellation generations, uncertain cleanup custody, and
 ordered final quit. No schema, dependency, or wire changes are required.
+
+
+## Retry interactive close without waiting for ownership (F49, third partial unit)
+
+Moving a prepared spawn into the existing preparation worker is not a mechanical
+thread switch: cancellation currently discards its outcome and retains only its
+join handle, which is safe only before a child can exist. Receiver registration
+also borrows its store across final spawn. Those handoffs remain separate work.
+
+Manual and Skill close already retain the exact controller and defer workspace
+cleanup until confirmed exit. They now use `shutdown_interactive`, which returns
+pending for record contention. `ownership/immediate.rs` tries the shared mutex
+and scopes a zero SQLite busy timeout to that owned mutex guard, restoring its
+previous value on every exit and unwind. It preserves the same original-file,
+authority-note, transaction-content, TUI and nonce checks. Typed `RecordError::Busy`
+separates genuine contention from lost/damaged authority, exact-row mismatch and
+transport failure; external busy wording and status remain unchanged.
+
+Before transport shutdown, pending work keeps the revoked bundle and lease.
+After confirmed transport exit, a busy final reservation/release keeps the lease
+and guard. Existing retained-controller polling retries automatically. This
+applies to explicit manual close, bulk preserve-close, Skill close and the shared
+failed-controller drain. A pending close does not become a failure banner. Real
+transport or workspace errors retain their existing reporting. Bulk preserve-close
+also cancels the exact pending/readiness target before detachment, preventing a
+late readiness poll from reporting an intentional pending close as failed launch.
+
+Ordered quit explicitly selects the original waiting shutdown for retained
+controllers. It must not mistake a pending interactive result for completed
+cleanup. Baseline transport/workspace operations remain synchronous. All final
+spawn barriers, receiver cleanup states, and shutdown within launch failure,
+retry and replacement handoffs remain outstanding F49 work. No schema, protocol,
+dependency or final spawn authorization changes belong to this partial unit.

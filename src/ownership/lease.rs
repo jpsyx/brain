@@ -95,6 +95,26 @@ impl LaunchLease {
         })
     }
 
+    pub(crate) fn try_mark_stopping(&self) -> Result<(), RecordError> {
+        require_recorded(self.ownership.try_with_record(|record| {
+            record.advance(self.ownership.tui_id(), &self.nonce, LaunchState::Stopping)
+        })?)
+    }
+
+    pub(crate) fn try_confirm_exit(&mut self) -> Result<(), RecordError> {
+        let tui = self.ownership.tui_id();
+        self.ownership.try_with_record(|record| {
+            if self.reserve_on_exit {
+                record.advance(tui, &self.nonce, LaunchState::Reserved)
+            } else {
+                record.release(tui, &self.nonce)
+            }
+        })?;
+        self.ownership.home().guards().remove(&self.nonce);
+        self.may_have_started = true;
+        Ok(())
+    }
+
     /// The controller confirmed that the whole process group exited. A closed
     /// successfully launched Main keeps its conversation for this TUI.
     pub fn confirm_exit(&mut self) -> Result<(), RecordError> {
@@ -124,9 +144,14 @@ impl LaunchLease {
         &self,
         run: impl FnOnce(&mut Record) -> Result<bool, RecordError>,
     ) -> Result<(), RecordError> {
-        if self.ownership.with_record(run)? {
-            return Ok(());
-        }
+        require_recorded(self.ownership.with_record(run)?)
+    }
+}
+
+fn require_recorded(recorded: bool) -> Result<(), RecordError> {
+    if recorded {
+        Ok(())
+    } else {
         Err(RecordError::Unavailable(
             "this launch is no longer recorded".to_owned(),
         ))

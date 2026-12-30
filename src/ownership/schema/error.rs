@@ -3,6 +3,8 @@
 /// The ownership record could not be used.
 #[derive(Debug)]
 pub enum RecordError {
+    /// A concurrent reader or writer is using the record. Retry without changing custody.
+    Busy,
     /// Unsafe path, foreign owner, newer schema, or not a database.
     Damaged(String),
     /// This boot had a record, and the file at its path is not that one. What
@@ -23,7 +25,7 @@ impl std::fmt::Display for RecordError {
         match self {
             Self::Damaged(_) => formatter.write_str(DAMAGED),
             Self::Lost => formatter.write_str(LOST),
-            Self::Unavailable(_) => formatter.write_str(BUSY),
+            Self::Busy | Self::Unavailable(_) => formatter.write_str(BUSY),
         }
     }
 }
@@ -66,6 +68,9 @@ impl From<rusqlite::Error> for RecordError {
             return Self::Damaged(detail(&error));
         }
         match error.sqlite_error_code() {
+            Some(rusqlite::ErrorCode::DatabaseBusy | rusqlite::ErrorCode::DatabaseLocked) => {
+                Self::Busy
+            }
             Some(DatabaseCorrupt | NotADatabase | Unknown) => Self::Damaged(detail(&error)),
             _ => Self::Unavailable(detail(&error)),
         }

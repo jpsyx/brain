@@ -3014,6 +3014,14 @@ reservation. Interactive replacement releases only the captured reserved launch
 on a worker, with full-row/revision and role/state checks. No transport, grant,
 hook, database schema, or protocol contract changes in this partial F49 unit.
 
+For Claude, Codex and pi, explicit manual/Skill close and bulk manual close use
+non-waiting machine-record transitions. A busy record retains the original
+controller and lease for automatic polling, including contention after confirmed
+transport exit. Lost or damaged records keep the existing transport-stop behavior.
+Final ordered quit still waits and drains retained controllers before releasing
+workspace locks. This partial unit does not move receiver cleanup or spawn and
+launch-failure handoffs off their existing interactive paths.
+
 The same storage validation applies to status, server re-registration, receiver
 maintenance, protection checks, recovery, and all ownership mutations. Each read
 or write transaction checks claim keys, values, and orphan references once. Final

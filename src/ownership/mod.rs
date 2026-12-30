@@ -6,6 +6,7 @@ mod abandoned_tests;
 pub mod decision;
 pub mod guard;
 pub mod handle;
+mod immediate;
 pub mod lease;
 pub mod model;
 pub mod process;

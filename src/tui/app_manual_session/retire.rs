@@ -127,7 +127,7 @@ impl App {
         }
 
         if let Some(controller) = self.brain.main_controller_mut() {
-            let shutdown_err = controller.shutdown().err();
+            let shutdown_err = controller.shutdown_interactive().err();
             if shutdown_err.is_some() || controller.has_pending_cleanup() {
                 if let Some(failed_controller) = self.brain.take_main_controller_only() {
                     self.brain.disarm_resume_arrival();

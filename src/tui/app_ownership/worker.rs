@@ -223,7 +223,7 @@ impl OwnershipWork {
         match &result {
             Ok(()) => self.broken = false,
             Err(RecordError::Lost | RecordError::Damaged(_)) => self.broken = true,
-            Err(RecordError::Unavailable(_)) => {}
+            Err(RecordError::Busy | RecordError::Unavailable(_)) => {}
         }
         let error = result.err()?;
         crate::logging::log(format!("ownership maintenance failed: {error:?}"));

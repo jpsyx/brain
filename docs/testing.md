@@ -2509,6 +2509,15 @@ nonce through failed transport shutdown and failed workspace finalization. Store
 controls cover superseded intent after a writer wait, complete row/revision
 comparison, newer preparations of the same instance, original-record restoration,
 and ordered leave. Interactive spawn/close responsiveness remains pending.
+The third partial F49 unit holds an exclusive writer or a maintenance-owned mutex
+through actual Main, Additional and Skill close, bulk preserve-close, cleanup
+polling and the next search key. It requires automatic settlement after release,
+exact retained launch custody, no false readiness/close failure, and ordered quit
+that waits for pending cleanup. Controller controls introduce contention after
+transport exit for every role and distinguish lost/damaged records. Immediate
+record tests preserve the previous timeout through success, error and unwind,
+and retain pre/post authority and damaged-content checks. Receiver cleanup and
+spawn/launch-error handoff responsiveness remain outstanding.
 The only excluded broad TUI case remains the accepted-base
 `localized_attachment_prompts_are_bounded_after_final_paths_for_every_frontend_and_history`
 command-size failure documented in the Task 7 plan.

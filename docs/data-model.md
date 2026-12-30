@@ -3542,6 +3542,8 @@ conversation across all workspaces on this computer (schema `PRAGMA user_version
   schema or column decoding errors on reads also return `RecordError::Damaged`.
   Write connections keep SQLite's default rollback journal (`journal_mode = delete`)
   with `synchronous = OFF`, `foreign_keys = ON`, and a 5-second busy timeout;
+  interactive close temporarily uses zero wait while holding the record mutex,
+  then restores its prior timeout on success, error, or unwind;
   `Record::contents` reads `tuis` and `owners` in a single deferred read transaction.
   Every snapshot, targeted ownership read, and write transaction validates claim
   storage once: required columns, the `(frontend, native_id)` primary key, the
@@ -3618,6 +3620,17 @@ the original nonce and rechecks its role/state. Replacing queued intent cancels
 the older attempt. Missing or damaged original records retain intent for retry.
 Maintenance wakes promptly for this queue too, and ordered final leave drains it.
 
+
+Interactive manual and Skill close use the original lease's owning TUI and nonce.
+A busy mutex or SQLite busy/locked result is `RecordError::Busy`, distinct from
+missing identity, lost authority, damaged storage, and other operational errors.
+The controller returns a pending stop and retains its bundle/lease. If transport
+exit already succeeded, the lease still retains the exact record and guard until
+confirmed settlement. Existing Closing and retained-controller state retries on
+later ticks without deleting mappings or allowing duplicate launches. Bulk close
+cancels the same target's readiness tracking before detaching its controller.
+Final ordered shutdown uses the original waiting transitions and drains abandoned
+custody before releasing session locks and leaving ownership.
 
 ### TUI ownership context and launch names (Task 7)
 

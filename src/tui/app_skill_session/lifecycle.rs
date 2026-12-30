@@ -417,19 +417,15 @@ impl App {
             }
             return true;
         };
-        let shutdown_failure = match removed.controller.shutdown() {
-            Ok(()) if removed.controller.has_pending_cleanup() => {
-                Some("session controller still has pending cleanup".to_owned())
-            }
-            Ok(()) => None,
-            Err(error) => {
-                crate::logging::log(format!(
-                    "skill session tab close shutdown failed error={error}"
-                ));
-                Some(error.to_string())
-            }
-        };
-        if shutdown_failure.is_some() {
+        let shutdown = removed.controller.shutdown_interactive();
+        let closed = matches!(shutdown, Ok(true)) && !removed.controller.has_pending_cleanup();
+        let shutdown_failure = shutdown.err().map(|error| {
+            crate::logging::log(format!(
+                "skill session tab close shutdown failed error={error}"
+            ));
+            error.to_string()
+        });
+        if !closed {
             self.brain
                 .retain_failed_controller(crate::tui::state::RetainedFailedController {
                     target: crate::tui::state::PendingLaunchTarget::Skill(removed.key),
@@ -439,7 +435,8 @@ impl App {
         }
         forget_unmet_require(&removed.token);
         match &shutdown_failure {
-            None => crate::logging::log("skill session tab closed"),
+            None if closed => crate::logging::log("skill session tab closed"),
+            None => crate::logging::log("skill session close pending"),
             Some(detail) => crate::logging::log(format!(
                 "skill session tab removed with its controller retained detail={detail}"
             )),
@@ -447,7 +444,6 @@ impl App {
         crate::skill_session::signal::clear(self.context.workspace(), &removed.token);
         self.reconcile_brain_after_change(&old_handles);
         self.reload_after_brain();
-        let closed = shutdown_failure.is_none();
         if let Some(detail) = shutdown_failure {
             self.status
                 .set_error(format!("session could not close: {detail}"));

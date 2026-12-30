@@ -86,7 +86,7 @@ pub(super) struct Inner {
     pub(super) home: Home,
     pub(super) tui: TuiRow,
     file: RecordFile,
-    record: Mutex<Record>,
+    pub(super) record: Mutex<Record>,
     pub(super) abandoned: Mutex<Vec<LaunchRow>>,
     pub(super) updates: super::updates::Updates,
 }

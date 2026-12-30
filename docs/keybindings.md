@@ -105,6 +105,10 @@ error. The saved title and tab update immediately; the ownership display updates
 on a worker for that same launch, without waiting on the machine record. Esc and `Ctrl+C` cancel these modals. Panel accelerators are captive
 while a picker or rename input is open; `Ctrl+Q` retains app-level quit with
 the same pending-task save guard.
+Closing a Manual or Skill session through Ctrl+X or the Close picker, and closing
+all manual sessions, can retain pending cleanup when conversation ownership is
+busy. Navigation continues and cleanup retries automatically. This pending state
+does not show a failure banner; final Quit still waits for ordered cleanup.
 Manual launch, persistence, and close errors remain in the shared banner until
 Esc acknowledges them. Other keystrokes and view or focus changes preserve the
 message, including input received before its first render.

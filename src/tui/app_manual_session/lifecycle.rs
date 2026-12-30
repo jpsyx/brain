@@ -101,12 +101,9 @@ impl App {
             let _ = self.brain.admissions_mut().mark_closing(handle);
         }
         if let Some(controller) = self.brain.active_controller_mut(BrainTab::Session(id)) {
-            let shutdown_err = controller.shutdown().err();
+            let shutdown_err = controller.shutdown_interactive().err();
             if shutdown_err.is_some() || controller.has_pending_cleanup() {
-                let detail = shutdown_err.map_or_else(
-                    || "session controller still has pending cleanup".to_owned(),
-                    |error| error.to_string(),
-                );
+                let detail = shutdown_err.map(|error| error.to_string());
                 if let Some(failed_controller) = self.brain.take_manual_controller_only(id) {
                     self.brain
                         .set_deferred_additional_retire(DeferredAdditionalRetire {
@@ -121,8 +118,10 @@ impl App {
                             manual_cleanup: None,
                         });
                 }
-                self.status
-                    .set_error(format!("session could not close: {detail}"));
+                if let Some(detail) = detail {
+                    self.status
+                        .set_error(format!("session could not close: {detail}"));
+                }
                 return;
             }
         }
@@ -250,7 +249,7 @@ impl App {
         manual_id: &crate::manual_session::ManualSessionId,
     ) -> anyhow::Result<()> {
         if let Some(controller) = self.brain.active_controller_mut(BrainTab::Session(tab_id)) {
-            let shutdown_err = controller.shutdown().err();
+            let shutdown_err = controller.shutdown_interactive().err();
             if shutdown_err.is_some() || controller.has_pending_cleanup() {
                 if let Some(handle) = self
                     .brain

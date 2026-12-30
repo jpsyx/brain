@@ -374,7 +374,7 @@ fn schema_and_value_corruption_are_damaged_not_unavailable() {
         Err(RecordError::Damaged(_))
     ));
 
-    // Transient busy errors still map to Unavailable.
+    // Transient contention remains distinct from identity and operational failures.
     let busy = rusqlite::Error::SqliteFailure(
         rusqlite::ffi::Error {
             code: rusqlite::ErrorCode::DatabaseBusy,
@@ -382,10 +382,7 @@ fn schema_and_value_corruption_are_damaged_not_unavailable() {
         },
         None,
     );
-    assert!(matches!(
-        RecordError::from(busy),
-        RecordError::Unavailable(_)
-    ));
+    assert!(matches!(RecordError::from(busy), RecordError::Busy));
     assert_eq!(
         RecordError::Damaged("detail".to_owned()).to_string(),
         DAMAGED

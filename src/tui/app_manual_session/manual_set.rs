@@ -97,7 +97,6 @@ impl App {
                                     },
                                 );
                             }
-                            failures.push(format!("{}: shutdown still pending", current.title));
                             continue;
                         }
                         if let Some(deferred) = self
@@ -113,14 +112,12 @@ impl App {
                             }
                             continue;
                         }
+                        self.brain.cancel_pending_target(&launch_target);
                         let _ = self.brain.admissions_mut().mark_closing(handle);
                         if let Some(controller) = self.brain.active_controller_mut(handle.tab) {
-                            let shutdown_err = controller.shutdown().err();
+                            let shutdown_err = controller.shutdown_interactive().err();
                             if shutdown_err.is_some() || controller.has_pending_cleanup() {
-                                let detail = shutdown_err.map_or_else(
-                                    || "session controller still has pending cleanup".to_owned(),
-                                    |error| error.to_string(),
-                                );
+                                let detail = shutdown_err.map(|error| error.to_string());
                                 if let Some(failed_controller) =
                                     self.brain.take_manual_controller_only(tab_id)
                                 {
@@ -139,7 +136,9 @@ impl App {
                                         },
                                     );
                                 }
-                                failures.push(format!("{}: {detail}", current.title));
+                                if let Some(detail) = detail {
+                                    failures.push(format!("{}: {detail}", current.title));
+                                }
                                 continue;
                             }
                         }

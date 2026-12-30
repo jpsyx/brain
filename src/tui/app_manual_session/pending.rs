@@ -229,6 +229,10 @@ impl App {
     pub(in crate::tui) fn drain_retained_failed_controllers(
         &mut self,
     ) -> Vec<crate::agent::AgentError> {
+        self.drain_retained_controllers(true)
+    }
+
+    fn drain_retained_controllers(&mut self, interactive: bool) -> Vec<crate::agent::AgentError> {
         let mut errors = Vec::new();
         if !self.brain.has_retained_cleanups() {
             return errors;
@@ -238,18 +242,23 @@ impl App {
         let mut additional_attempted = std::collections::BTreeSet::new();
         for mut item in retained {
             let ownership_nonce = item.controller.watched_launch().map(|launch| launch.nonce);
-            let shutdown_err = item.controller.shutdown().err();
+            let shutdown_err = if interactive {
+                item.controller.shutdown_interactive().err()
+            } else {
+                item.controller.shutdown().err()
+            };
             if shutdown_err.is_some() || item.controller.has_pending_cleanup() {
-                let err = shutdown_err.unwrap_or_else(|| {
-                    crate::agent::AgentError::Transport(
+                if let Some(err) = shutdown_err {
+                    crate::logging::log(format!(
+                        "retained failed-launch controller shutdown still failing target={:?} error={err}",
+                        item.target
+                    ));
+                    errors.push(err);
+                } else if !interactive {
+                    errors.push(crate::agent::AgentError::Transport(
                         "retained controller still has pending cleanup".to_owned(),
-                    )
-                });
-                crate::logging::log(format!(
-                    "retained failed-launch controller shutdown still failing target={:?} error={err}",
-                    item.target
-                ));
-                errors.push(err);
+                    ));
+                }
                 self.brain.retain_failed_controller(item);
                 continue;
             }
@@ -400,7 +409,7 @@ impl App {
         for token in self.brain.drain_pending_skill_tokens() {
             crate::skill_session::signal::clear(self.context.workspace(), &token);
         }
-        self.drain_retained_failed_controllers()
+        self.drain_retained_controllers(false)
     }
 
     #[cfg(test)]
