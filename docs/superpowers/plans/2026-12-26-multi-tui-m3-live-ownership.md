@@ -12899,6 +12899,8 @@ release Clippy passed. All ten saved live cases passed the new validator
 against their original revisions and binary hashes. The three O01 cases
 also passed fresh runs without retries. O02 and O03 execution did not change.
 
+**Accepted at `bc02ed75` (0.128.8).** Independent spec and quality reviews approved after strengthening window and receiver identity checks, both status output streams, log privacy checks, and report validation. Under a short temporary root, O01/O02/O03 passed 3/1/6 on the three frontend binaries with simulated providers. Corrected live rows were rerun when their assertions changed. All 25 offline M3 tests, M1 and M2 harness suites, and strict Clippy passed. Existing generic startup log entries with fixture paths are exempted by exact pre-status occurrence; all logs remain checked for seeded private content.
+
 Real `brain`, real agents, a real terminal. Each case has its own home, a simulated provider and a simulated model, inside the M1 sandbox that denies all network except loopback.
 
 **Files:**
@@ -14958,11 +14960,37 @@ A failed phase is a fault in the product until shown otherwise. Change an expect
 
 help-me-pick: implement L3 (hours=2 cause=known material=familiar stakes=high verified=yes)
 
+**Implementation checkpoint (2026-12-30, 0.128.10).** Extracted the two
+case files with `plan_file`. Added exact workspace, TUI, role, frontend,
+native claim and guard checks. O10 starts all three terminals at a barrier.
+O11 verifies the surviving agent and server generation and waits for both
+server processes to exit. The initial case and binding tests failed on the
+missing modules before passing. The directory-choice and midnight tests also
+failed before their fixture changes. All 29 offline M3 tests, both harness
+suites and strict release Clippy passed. The scoped process check found no
+remaining children and both temporary roots were removed.
+
+**Live results.** O04, O05, O06, O10 and O11 passed 3/3/3/1/1. All eleven
+cases passed independent validation against their original revisions and
+binary hashes. The first O04 run at `bc02ed75` passed on pi and failed on
+Claude and Codex. Claude's live-session check hid an existing Brain claim.
+The separate correction at `771bb006` preserved the saved conversation and
+passed O04:claude. O05, O06, O10 and O11 passed on that corrected build too.
+
+O04:codex reached the exact owner after retry but stalled on Codex's native
+directory choice. The original fixture could accept the previous directory
+and change project trust. The corrected fixture keeps one unmodified rollout
+across dates and selects **Use current directory** once, without answering
+trust prompts. O04:codex passed at `771bb006` and again with the final fixture
+and version bump to 0.128.10. The first turn reached the next request and
+persistent trust stayed unchanged. These are focused runs. The Coordinator
+owns the full release gate.
+
 **Files:**
-- Create: `tests/fixtures/m1/m3_conversations.py`, `tests/fixtures/m1/m3_windows.py`
+- Create: `tests/fixtures/m1/m3_conversations.py`, `tests/fixtures/m1/m3_windows.py`, `tests/fixtures/m1/m3_live_state.py`, `tests/fixtures/m1/test_m3_live_state.py`
 - Modify: `tests/fixtures/m1/m3_matrix.py`, `tests/fixtures/m1/test_m3_cases.py`, `docs/testing.md`, `docs/integrations.md`
 
-- [ ] **Step 1: Write the failing test.** In `test_m3_cases.py` add `from m3_windows import is_server_start` and, after the last test:
+- [x] **Step 1: Write the failing test.** In `test_m3_cases.py` add `from m3_windows import is_server_start` and, after the last test:
 
 ```python
     def test_a_server_start_is_told_from_other_lines(self) -> None:
@@ -14970,9 +14998,9 @@ help-me-pick: implement L3 (hours=2 cause=known material=familiar stakes=high ve
         self.assertFalse(is_server_start("server generation 1b stopped reason=idle"))
 ```
 
-- [ ] **Step 2: See it fail.** `python3 -B -m unittest discover -s tests/fixtures/m1 -p 'test_m3_cases.py'`. Expected: no module named `m3_windows`.
+- [x] **Step 2: See it fail.** `python3 -B -m unittest discover -s tests/fixtures/m1 -p 'test_m3_cases.py'`. Expected: no module named `m3_windows`.
 
-- [ ] **Step 3: Write the cases.** `plan_file` both files, and in `m3_matrix.py`:
+- [x] **Step 3: Write the cases.** `plan_file` both files, and in `m3_matrix.py`:
 
 ```python
 CASE_MODULES = ("m3_looking", "m3_conversations", "m3_windows")
@@ -15248,13 +15276,13 @@ HANDLERS = {
 
 Two facts about Codex 0.180.0 shape O05. It refuses by itself to open a conversation that another process is writing, and it sends its start event only with the next prompt. So the Codex case first sees Codex's own refusal, where nothing changes hands. Then it closes the other tab's agent, switches, and lets Brain refuse the claim that the first tab still reserves.
 
-- [ ] **Step 4: See it pass.** The Step 2 command: 7 tests, `OK`.
+- [x] **Step 4: See it pass.** The Step 2 command: 7 tests, `OK`.
 
-- [ ] **Step 5: Run O04, O05, O06, O10 and O11** with `o_cases`, one row each. Expected: 3, 3, 3, 1 and 1 cases pass.
+- [x] **Step 5: Run O04, O05, O06, O10 and O11** with `o_cases`, one row each. Expected: 3, 3, 3, 1 and 1 cases pass.
 
-- [ ] **Step 6: Document.** Integrations: the two Codex facts, and that Claude 2.1.358 only warns and pi 1.12.0 says nothing when a conversation is already open. Those are the versions they were seen with.
+- [x] **Step 6: Document.** Integrations: the two Codex facts, and that Claude 2.1.358 only warns and pi 1.12.0 says nothing when a conversation is already open. Those are the versions they were seen with.
 
-- [ ] **Step 7: Commit** with gate G. Version 0.128.3. Subject: `test(ownership): refuse a second writer in real agents (v0.128.3)`.
+- [x] **Step 7: Commit** with gate G. Version 0.128.10. Subject: `test(ownership): refuse a second writer in real agents (v0.128.10)`.
 
 ### Task 20: Crashes and updates, live
 

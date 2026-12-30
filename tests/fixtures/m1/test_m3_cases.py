@@ -1,20 +1,25 @@
 """The parts of the live-ownership runner that need no Brain."""
 from __future__ import annotations
 
+import contextlib
 import os
 import pathlib
 import socket
+import sqlite3
 import subprocess
 import tempfile
 import threading
 import unittest
+from types import SimpleNamespace
 
+import m3_conversations
 from isolated import verify_outbound_denied_once, wrap_loopback_only
 from m3_cases import expected_m3_keys
 from m3_computer import Gate, Left, boot_id, left_behind, started_at
 from m3_looking import conversation_file
 from m3_matrix import select_keys
 from m3_window import wait_for
+from m3_windows import is_server_start
 
 SOON = 5.0
 
@@ -89,6 +94,50 @@ class CaseTests(unittest.TestCase):
 
     def test_the_boot_has_a_name(self) -> None:
         self.assertRegex(boot_id(), r"^[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}$")
+
+    def test_a_server_start_is_told_from_other_lines(self) -> None:
+        self.assertTrue(is_server_start("server generation 1b started on port 8787 background=false"))
+        self.assertFalse(is_server_start("server generation 1b stopped reason=idle"))
+
+    def test_codex_resume_only_recognizes_a_single_one_time_directory_choice(self) -> None:
+        header = "Working directory · resume\n"
+        original = "  › 1. Use session directory (/fixture/brain)"
+        current = "  › 2. Use current directory (/fixture/family)"
+        choice = m3_conversations.codex_resume_choice
+        self.assertEqual(choice(header + original), "session")
+        self.assertEqual(choice(header + current), "current")
+        for panel in (
+            current, header, header + "› 4. Always use current directory",
+            header + original + "\n" + current, header + current + "\nTrust this folder?",
+        ):
+            with self.subTest(panel=panel):
+                self.assertIsNone(choice(panel))
+
+    def test_codex_adoption_across_midnight_keeps_one_unmodified_rollout(self) -> None:
+        with tempfile.TemporaryDirectory() as folder:
+            home = pathlib.Path(folder)
+            sessions = home / ".codex/sessions/2026/12"
+            original = sessions / "29/rollout-shared.jsonl"
+            other = sessions / "30/rollout-own.jsonl"
+            for path in (original, other):
+                path.parent.mkdir(parents=True)
+            original.write_text('{"cwd":"/brain"}\n', encoding="utf-8")
+            other.write_text('{"cwd":"/family"}\n', encoding="utf-8")
+            family = SimpleNamespace(root="/family", state_db=home / "state.db")
+            workspaces = {"brain": SimpleNamespace(root="/brain"), "family": family}
+            computer = SimpleNamespace(home=home, workspaces=workspaces)
+            scene = SimpleNamespace(frontend="codex", computer=computer)
+            tables = ("brain_sessions", "manual_sessions")
+            with contextlib.closing(sqlite3.connect(family.state_db)) as db:
+                with db:
+                    for table in tables:
+                        db.execute(f"CREATE TABLE {table} (agent_session_id TEXT)")
+                        db.execute(f"INSERT INTO {table} VALUES ('own')")
+                m3_conversations.adopt(scene, "own", "shared")
+                for table in tables:
+                    self.assertEqual(db.execute(f"SELECT * FROM {table}").fetchall(), [("shared",)])
+            self.assertEqual(list(sessions.rglob("rollout-shared.jsonl")), [original])
+            self.assertEqual(original.read_text(encoding="utf-8"), '{"cwd":"/brain"}\n')
 
 
 if __name__ == "__main__":

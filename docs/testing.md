@@ -2635,8 +2635,9 @@ loopback; a macOS sandbox denies other outbound connections. Verify that denial
 before starting a live run. These cases never use real provider accounts or
 existing conversations.
 
-The first three rows are implemented. The remaining rows are the acceptance
-contract for the subsequent harness tasks:
+The status, conversation and window rows (O01 through O06, O10 and O11)
+are implemented. The crash and update rows remain the acceptance contract for
+the next harness task:
 
 | Case | Frontends | Requirement |
 | --- | --- | --- |
@@ -2666,9 +2667,11 @@ TMPDIR="$case_root" python3 -B scripts/check_m3_ownership.py --brain target/fast
   --row O01 --results <evidence-dir>/o01.jsonl
 ```
 
-Repeat with `--row O02` and `--row O03`, each with a new report path. These
-rows contain 3, 1, and 6 cases. `--cases O03:pi:email` selects a failed case;
-the shared scheduler records any bounded flake reruns. Reports retain measured
+Repeat with `--row O02`, `--row O03`, `--row O04`, `--row O05`,
+`--row O06`, `--row O10` and `--row O11`, each with a new report path. These
+rows contain 3, 1, 6, 3, 3, 3, 1 and 1 cases including O01. Use
+`--cases O03:pi:email` to select just that case for a retry. The shared
+scheduler records any bounded flake reruns. Reports retain measured
 phase, executable, frame, readiness, trust, network, delivery, and cleanup
 evidence. Cleanup may stop only held children, processes naming that case's
 random directory, a guard's verified group, or the server naming its exact
@@ -2709,8 +2712,35 @@ the terminal, so both must be positive. O02, O03 and O09 must report checked
 deliveries matching the expected answer count. Delivery and notice counts
 must be nonnegative integers.
 
-The 25 offline tests in `test_m3_cases.py`, `test_m3_window.py`,
-`test_m3_looking.py` and `test_m3_evidence.py` check selection, synchronization,
-private cleanup attribution, PTY driving, incorrect status reports and invalid
-evidence, including non-integer ownership counts. They run through the existing
-`m1_harness` suite. `m2_harness` also checks the shared helpers.
+The 29 offline tests in `test_m3_cases.py`, `test_m3_window.py`,
+`test_m3_looking.py`, `test_m3_live_state.py` and `test_m3_evidence.py` check
+selection, synchronization, private cleanup attribution, PTY driving, incorrect
+status reports and invalid evidence, including non-integer ownership counts.
+They run through the existing `m1_harness` suite. `m2_harness` also checks
+the shared helpers.
+
+O04 through O06 compare the saved tab mappings with the ownership record's
+workspace UUID, TUI PID and ID, role, frontend, native ID and exact claim.
+A running agent must also have its recorded process start, the expected guard
+command and a held guard lock.
+
+O04 gives two workspaces the same native conversation. After the first
+workspace quits, retry in the second must resume that exact ID and carry the
+first turn into its next request. Codex uses one rollout across workspaces,
+even when the two seed conversations start on different dates. On its native
+resume screen the test checks that **Use current directory** is highlighted
+before pressing Enter. It never selects an **Always** option or answers a
+trust prompt. The trust check uses the original fixture baseline.
+
+O05 checks that a refused switch preserves both saved tabs and stops only
+the refused agent. The first agent retains its history. O06 checks that a new
+conversation preserves Main's process and complete saved mapping while
+releasing Additional's previous claim. Restart checks both exact saved tabs.
+
+O10 starts three real terminals at a barrier and checks their individual
+workspace, TUI and native-session associations against one logged, running
+server generation. O11 checks the surviving TUI, agent, saved conversation,
+and server generation after its neighbor quits. It observes registration
+while the departing guard still lives, requires the final server process to
+exit, and checks that a browser-only habits lease keeps that same generation
+serving HTTP until `habits kill`.

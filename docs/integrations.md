@@ -3142,3 +3142,18 @@ The start and stop bridges publish `binding-refused.json` under the launch's pri
 The TUI checks the machine record on a worker before requesting a stop. It checks both the refusal publication and binding receipt again after slow checks, then fences application by the exact watched launch and admission handle. A stale or malformed report cannot stop another launch. Normal maintenance without a refused switch leaves agents running through record loss or damage. A valid refused switch whose ownership check returns an error stops with an explanation. A judgment worker that disconnects without a result supplies no ownership decision; Brain retries the record check on a later tick, never stopping from the file alone. Polling a judgment does not suppress the launch: suppression begins only after the UI accepts the current publication and exact admission/controller into shutdown custody. Replacing or removing the report, or changing the admission, between poll and application leaves the current refusal eligible for a new record check.
 
 Controller shutdown also runs on a worker. The complete tab slot and controller remain in retained custody until shutdown confirms exit and cleanup; receiver claim renewal continues while its controller is stopping. Late shutdown results restore only their exact Closing admission into an empty controller slot; unmatched slots retain cleanup custody without overwriting a replacement. Orderly receiver shutdown first cancels absent-cleanup, answer-delivery, and start-notice workers, then waits for the suspended slot before cleaning launch files. This cancellation still happens when unfinished shutdown defers ordinary cleanup. If shutdown remains unfinished, the slot, durable run, and files stay retained for cleanup retry or restart. Manual tabs keep their previous workspace mapping, skills clear their completion slot after stopping, and receivers return to the existing child-exit path. Claude, Codex, and pi use the same refusal decision and shutdown boundary.
+
+In the live switch tests, Claude 2.1.358 warns before switching into a
+conversation another agent has open. pi 1.12.0 switches without a warning.
+Brain stops the second agent and keeps its tab's previous mapping. Codex
+0.180.0 refuses the switch itself while the other process is writing. It
+reports a successful switch only with the next prompt. The Codex case closes
+Main's agent while Brain reserves its conversation, then switches the
+Additional agent and submits a prompt to exercise Brain's refusal and reopen
+the previous conversation.
+
+Codex 0.180.0 also asks which directory to use when a saved conversation
+last ran in a different workspace. Its default is the session directory.
+Choosing **Use current directory** for this resume keeps the agent in the
+workspace whose hooks Brain verified. The live test selects that one-time
+option and verifies that persistent trust settings stay unchanged.
