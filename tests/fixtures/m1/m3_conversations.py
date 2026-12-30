@@ -160,9 +160,15 @@ def switching(scene: Scene) -> None:
     window.wait("the refused agent to end", lambda: not started_at(before["additional"]["agent_pid"]))
     if codex:
         reserved = bindings(scene, "brain")
-        assert len(reserved) == 1 and reserved[0]["role"] == "main"
-        assert reserved[0]["native_id"] == first and reserved[0]["claim_id"] == first
-        assert reserved[0]["state"] == "reserved" and reserved[0]["tui_id"] == before["main"]["tui_id"]
+        assert len(reserved) == 1 and reserved[0]["role"] == "main", (
+            "previous_reopened: expected only Main after the refused switch"
+        )
+        assert reserved[0]["native_id"] == first and reserved[0]["claim_id"] == first, (
+            "previous_reopened: Main lost its original conversation or claim"
+        )
+        assert reserved[0]["state"] == "reserved" and reserved[0]["tui_id"] == before["main"]["tui_id"], (
+            "previous_reopened: Main is no longer reserved by the original TUI"
+        )
     else:
         assert running_tabs(scene, window, "brain", {"main": first})["main"] == before["main"]
     assert computer.saved("brain") == saved

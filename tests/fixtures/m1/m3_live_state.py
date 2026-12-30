@@ -83,6 +83,8 @@ def running_tabs(
             own = [row for row in rows if row["role"] == role]
             if not exact_binding(own, wanted) or not live_guard(scene, own[0]):
                 return {}
+            # Quit can erase both launch and guard before the cleanup scan.
+            scene.computer.agents.add(own[0]["agent_pid"])
             found[role] = own[0]
         return found
 

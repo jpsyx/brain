@@ -14986,6 +14986,16 @@ and version bump to 0.128.10. The first turn reached the next request and
 persistent trust stayed unchanged. These are focused runs. The Coordinator
 owns the full release gate.
 
+**Review correction (2026-12-30, 0.128.11).** Each verified live guard now
+contributes its group to the cleanup scan before a quit can erase its launch.
+The regression test first missed a surviving child, then counted it without
+authorizing a signal. Server identity and Codex reservation failures now
+identify the failed check without exposing IDs. All 30 offline M3 tests, both
+harness suites and strict release Clippy passed. O10 and O11 passed fresh
+independent validation on the 0.128.11 candidate based on `528b9e1c`. O04
+through O06 retain their original candidate evidence. Their additional group
+observations will run in the full milestone gate.
+
 **Files:**
 - Create: `tests/fixtures/m1/m3_conversations.py`, `tests/fixtures/m1/m3_windows.py`, `tests/fixtures/m1/m3_live_state.py`, `tests/fixtures/m1/test_m3_live_state.py`
 - Modify: `tests/fixtures/m1/m3_matrix.py`, `tests/fixtures/m1/test_m3_cases.py`, `docs/testing.md`, `docs/integrations.md`

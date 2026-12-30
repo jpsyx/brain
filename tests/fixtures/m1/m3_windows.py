@@ -61,10 +61,13 @@ def server_identity(scene: Scene) -> tuple[int, str, str, int]:
     computer = scene.computer
     record = json.loads((computer.home / ".cache/brain/server/process.json").read_text(encoding="utf-8"))
     pid = computer.server()
-    assert pid == record["pid"] and pid is not None
+    assert pid == record["pid"] and pid is not None, "server identity: no matching live PID"
     started = started_at(pid)
-    assert started and computer.port() == record["port"]
-    assert computer.status()["server"] == {"state": "running", "pid": pid}
+    assert started, "server identity: unavailable process start time"
+    assert computer.port() == record["port"], "server identity: port differs from process record"
+    assert computer.status()["server"] == {"state": "running", "pid": pid}, (
+        "server identity: status does not confirm the running process"
+    )
     return pid, record["generation"], started, record["port"]
 
 

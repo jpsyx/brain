@@ -2,11 +2,35 @@
 from __future__ import annotations
 
 import unittest
+from types import SimpleNamespace
+from unittest.mock import patch
 
-from m3_live_state import exact_binding
+from m3_computer import Left, left_behind
+from m3_live_state import exact_binding, running_tabs
 
 
 class BindingTests(unittest.TestCase):
+    def test_guardless_descendant_is_counted_but_never_targeted_after_quit(self) -> None:
+        computer = SimpleNamespace(agents=set(), workspaces={"family": SimpleNamespace(id="family-id")})
+        scene = SimpleNamespace(computer=computer, frontend="claude")
+        window = SimpleNamespace(pid=321, wait=lambda _what, ready: ready())
+        row = {
+            "workspace_id": "family-id", "tui_pid": 321, "tui_id": "tui-a",
+            "frontend": "claude", "role": "main", "native_id": "native-a",
+            "claim_frontend": "claude", "claim_id": "native-a", "state": "running",
+            "launch": "launch-a", "agent_pid": 456, "agent_started": "start-a",
+        }
+        with (
+            patch("m3_live_state.bindings", return_value=[row]),
+            patch("m3_live_state.live_guard", return_value=True),
+        ):
+            running_tabs(scene, window, "family", {"main": "native-a"})
+
+        # The launch row and guard are gone. Only the child's group connects
+        # it to the case, which is enough to fail cleanup but never to signal.
+        listing = "  457   456 child\n  601   600 unrelated\n"
+        self.assertEqual(left_behind(listing, "case-a", computer.agents), Left([457], []))
+
     def test_every_binding_field_belongs_to_the_opened_window_and_saved_tab(self) -> None:
         expected = {
             "workspace_id": "workspace-a", "tui_pid": 321, "tui_id": "tui-a",

@@ -2712,7 +2712,7 @@ the terminal, so both must be positive. O02, O03 and O09 must report checked
 deliveries matching the expected answer count. Delivery and notice counts
 must be nonnegative integers.
 
-The 29 offline tests in `test_m3_cases.py`, `test_m3_window.py`,
+The 30 offline tests in `test_m3_cases.py`, `test_m3_window.py`,
 `test_m3_looking.py`, `test_m3_live_state.py` and `test_m3_evidence.py` check
 selection, synchronization, private cleanup attribution, PTY driving, incorrect
 status reports and invalid evidence, including non-integer ownership counts.
@@ -2722,7 +2722,10 @@ the shared helpers.
 O04 through O06 compare the saved tab mappings with the ownership record's
 workspace UUID, TUI PID and ID, role, frontend, native ID and exact claim.
 A running agent must also have its recorded process start, the expected guard
-command and a held guard lock.
+command and a held guard lock. In these cases and O10 and O11 the harness
+remembers each verified guard's process group before quitting. If the guard
+and ownership row disappear, any remaining group member still fails cleanup.
+A remembered group alone never authorizes a signal.
 
 O04 gives two workspaces the same native conversation. After the first
 workspace quits, retry in the second must resume that exact ID and carry the
