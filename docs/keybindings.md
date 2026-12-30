@@ -82,8 +82,8 @@ conversation.
 There is **one** command palette, shared by every main view. It offers
 **Message brain** `[^M]`, **Start new brain session**, **Rename session**,
 **Close a brain session** `[^X]`, **Close all manual sessions (keep saved)** /
-**Restore manual sessions**, **Retry failed session**, **Start a new
-conversation in this session** `[^N]`, contextual **Focus Main** / **Reopen
+**Restore manual sessions**, **Retry failed session**, **Clear a stuck
+session** (no shortcut), **Start a new conversation in this session** `[^N]`, contextual **Focus Main** / **Reopen
 Main** (carrying `⌥1` when Main is admitted), configured skill starts, and
 stable **Show \<title\> session** rows for every open tab including receivers
 (carrying dimmed `⌥1`..`⌥9` slot hints for occupied slots 1–9). Start
@@ -349,7 +349,10 @@ start`, `brain receiver stop`, and startup `--with-receiver`. It never starts or
 stops the shared process; live TUI leases own that lifetime. The CLI-only
 receiver and server status probes are read-only and therefore have no palette
 mutation counterpart. Their control inspection is also immutable: status never
-expires a lease or advances shared-process state.
+expires a lease or advances shared-process state. `brain server release` does
+change state, and its counterpart is **Clear a stuck session**. Its picker takes
+the palette's own keys: type to filter, `↑`/`↓` move, `Enter` clears, `Esc`
+closes.
 
 - **Confirm** — Yes/No (triage adds Skip). `y`/`n`/`Esc`, `←`/`→`/`Tab` move, `Enter` resolves.
 - **Brain-input** (`Ctrl+Shift+M`) — compose a seeded message. `Alt+Enter` newline, `Enter` send.

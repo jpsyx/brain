@@ -1,5 +1,6 @@
 //! Keeps this TUI's launches and the machine's ownership record in agreement.
 
+mod clear;
 mod refusal;
 mod stop;
 #[cfg(test)]
@@ -7,6 +8,7 @@ pub(in crate::tui) mod test_support;
 mod worker;
 pub(in crate::tui) use worker::in_background;
 
+pub(crate) use clear::ClearStep;
 pub(crate) use worker::OwnershipWork;
 
 use crate::tui::App;
@@ -48,6 +50,9 @@ impl App {
             self.stop_refused_launch(&stop);
         }
         self.finish_refused_stops();
+        if let Some(step) = self.services.ownership_work().poll_clearing() {
+            self.show_clear_step(step);
+        }
     }
 
     /// Whether the receiver may start another job. A job that could not claim its

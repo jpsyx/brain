@@ -96,6 +96,11 @@ fn runtime_palettes_receive_identical_user_tabs_and_exclude_receiver_rows() {
                 GlobalAction::RetryFailedSession,
                 Some("↵ stopped tab"),
             ),
+            (
+                "Clear a stuck session",
+                GlobalAction::ClearStuckSession,
+                None,
+            ),
             ("Focus Main", GlobalAction::ShowMainBrainSession, Some("⌥1")),
             (
                 "Show Atlas session",

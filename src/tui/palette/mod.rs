@@ -12,6 +12,7 @@
 //!   - `model`    — the generic filterable palette widget state
 //!   - `sessions` — the per-session data rows the catalog splices in
 //!   - `state`    — the global palette and the task actions modal
+//!   - `stuck`    — the "which stuck session?" picker
 //!   - `target`   — the "which task?" / "which entry?" pickers
 
 mod command;
@@ -19,6 +20,7 @@ mod context;
 mod model;
 mod sessions;
 mod state;
+mod stuck;
 mod target;
 
 #[cfg(test)]
@@ -28,6 +30,7 @@ pub(crate) use command::{Command, EntryCommand, TaskCommand};
 pub(crate) use context::{EntryContext, PaletteContext, TaskContext};
 pub(crate) use model::PaletteStep;
 pub(crate) use state::CommandPaletteState;
+pub(crate) use stuck::StuckSessionPicker;
 pub(crate) use target::{EntryPickerStep, EntryTargetPicker, TaskChoice, TaskTargetPicker};
 
 #[cfg(test)]

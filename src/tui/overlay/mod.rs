@@ -6,7 +6,9 @@ use crate::tui::modal_state::{
     LinkPickerState, LogPathModalState, LogSearchState, ManualSessionRenameState,
     SessionClosePickerState, SessionRenamePickerState, SyncLogState,
 };
-use crate::tui::palette::{CommandPaletteState, EntryTargetPicker, TaskTargetPicker};
+use crate::tui::palette::{
+    CommandPaletteState, EntryTargetPicker, StuckSessionPicker, TaskTargetPicker,
+};
 
 /// The only modal state the shell can represent. Each variant owns exactly the
 /// data its input and draw routes need.
@@ -26,6 +28,8 @@ pub(crate) enum Overlay {
     ManualSessionRename(ManualSessionRenameState),
     SessionClosePicker(SessionClosePickerState),
     SessionRenamePicker(SessionRenamePickerState),
+    /// Which conversation of an ended TUI to clear.
+    StuckSessionPicker(StuckSessionPicker),
     TaskConfirmation(ConfirmState),
     SearchConfirmation(Confirm),
     LinkPicker(LinkPickerState),
@@ -69,6 +73,7 @@ pub(crate) enum ModalInput {
     ManualSessionRename,
     SessionClosePicker,
     SessionRenamePicker,
+    StuckSessionPicker,
     TaskConfirmation,
     SearchConfirmation,
     LinkPicker,
@@ -93,6 +98,7 @@ pub(crate) const fn modal_input_target(active: Option<&Overlay>) -> ModalInput {
         Some(Overlay::ManualSessionRename(_)) => ModalInput::ManualSessionRename,
         Some(Overlay::SessionClosePicker(_)) => ModalInput::SessionClosePicker,
         Some(Overlay::SessionRenamePicker(_)) => ModalInput::SessionRenamePicker,
+        Some(Overlay::StuckSessionPicker(_)) => ModalInput::StuckSessionPicker,
         Some(Overlay::TaskConfirmation(_)) => ModalInput::TaskConfirmation,
         Some(Overlay::SearchConfirmation(_)) => ModalInput::SearchConfirmation,
         Some(Overlay::LinkPicker(_)) => ModalInput::LinkPicker,
@@ -140,8 +146,8 @@ mod tests {
         ModalInput, Overlay, close_overlay, modal_input_target, open_overlay, replace_overlay,
     };
     use crate::tui::palette::{
-        CommandPaletteState, EntryCommand, EntryTargetPicker, PaletteContext, TaskCommand,
-        TaskTargetPicker,
+        CommandPaletteState, EntryCommand, EntryTargetPicker, PaletteContext, StuckSessionPicker,
+        TaskCommand, TaskTargetPicker,
     };
 
     fn command_palette() -> Overlay {
@@ -245,6 +251,10 @@ mod tests {
             (
                 Overlay::SessionRenamePicker(SessionRenamePickerState::new(Vec::new())),
                 ModalInput::SessionRenamePicker,
+            ),
+            (
+                Overlay::StuckSessionPicker(StuckSessionPicker::new(Vec::new())),
+                ModalInput::StuckSessionPicker,
             ),
             (
                 Overlay::TaskConfirmation(ConfirmState::generate_agenda()),

@@ -28,6 +28,7 @@ const COMMANDS: &[Command] = &[
     Global(GlobalAction::CloseSession),
     Global(GlobalAction::ToggleManualSessions),
     Global(GlobalAction::RetryFailedSession),
+    Global(GlobalAction::ClearStuckSession),
     Global(GlobalAction::NewConversation),
     Global(GlobalAction::ShowMainBrainSession),
     // --- tasks ---

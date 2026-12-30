@@ -205,7 +205,7 @@ pub fn invocation_for(cli: &crate::cli::Cli) -> Invocation {
         Some(Cmd::Server(args)) => match args.action {
             ServerAction::Run { .. } => Invocation::InternalServer,
             ServerAction::Status => Invocation::ServerStatus,
-            ServerAction::Logs => Invocation::Server,
+            ServerAction::Logs | ServerAction::Release { .. } => Invocation::Server,
         },
         Some(Cmd::Receiver(args)) => match &args.action {
             // These are informational: they read persisted intent, the public

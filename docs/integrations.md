@@ -946,8 +946,20 @@ so the same value can retry after repair. Losing TUI contenders use bounded
 polling for the published winner.
 
 The process is not an independently managed daemon. Public `brain server`
-actions are read-only `status` and `logs`; `brain killall` is the explicit
-machine-wide emergency cleanup surface for shared servers and TUI processes.
+actions are the read-only `status` and `logs`, and `release`, which works on the
+ownership record and never on the server; `brain killall` is the explicit
+machine-wide emergency cleanup surface for shared servers, TUI processes, and
+then the agents that ended TUIs left behind. It asks each agent's guard to stop
+it and signals no agent itself.
+
+`brain server release` addresses a conversation with two words: the frontend
+(`claude`, `codex` or `pi`) and its session ID, or `launch:` and at least the
+first 8 characters of the launch nonce while the session ID is not known. Its
+exit code is 0 when the session is cleared, was not there, or the person said
+no; 1 when Brain refuses or the agent did not stop; and 2 when someone has to
+decide: it printed the exact command to run, and changed nothing. The run log
+holds at most the first 8 characters of the ID.
+
 Only live TUI startup and heartbeat recovery may call the electing
 client. Habits and triage callers attach without electing. The final orderly
 lease removal returns `ShutdownNow` immediately; an injected-clock watchdog

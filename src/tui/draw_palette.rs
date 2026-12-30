@@ -1,5 +1,6 @@
-//! Drawing the command palette, the task actions modal, and the two target
-//! pickers — all four are the same filterable list, so they share one renderer.
+//! Drawing the command palette, the task actions modal, the two target pickers,
+//! and the stuck-session picker. All five are filterable lists, and all but the
+//! entry picker share one renderer.
 
 use ratatui::{
     Frame,
@@ -10,7 +11,9 @@ use ratatui::{
 };
 
 use crate::tui::draw::layout::centered_rect;
-use crate::tui::palette::{CommandPaletteState, EntryTargetPicker, TaskTargetPicker};
+use crate::tui::palette::{
+    CommandPaletteState, EntryTargetPicker, StuckSessionPicker, TaskTargetPicker,
+};
 
 const ACCENT: Color = Color::Rgb(187, 154, 247);
 const TEXT: Color = Color::Rgb(192, 202, 245);
@@ -141,6 +144,21 @@ pub(crate) fn draw_task_target_picker(f: &mut Frame, state: &TaskTargetPicker, a
         &PaletteView {
             title: state.title(),
             subtitle: Some("choose the task this command runs on"),
+            query: state.query(),
+            entries: &entries,
+            selected: state.selected(),
+        },
+        area,
+    );
+}
+
+pub(crate) fn draw_stuck_session_picker(f: &mut Frame, state: &StuckSessionPicker, area: Rect) {
+    let entries = state.numbered_entries();
+    draw_palette_view(
+        f,
+        &PaletteView {
+            title: state.title(),
+            subtitle: Some("an ended TUI still holds these conversations"),
             query: state.query(),
             entries: &entries,
             selected: state.selected(),

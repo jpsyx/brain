@@ -10181,9 +10181,15 @@ help-me-pick: implement L3 (hours=2 cause=known material=familiar stakes=high ve
 - Modify: `src/cli/server.rs`, `src/command/server/{mod,lifecycle,killall}.rs`, `src/workspace/bootstrap_policy.rs`, `src/tui/app_ownership/{mod,worker}.rs`, `src/tui/action/global.rs`, `src/tui/palette/mod.rs`, `src/tui/palette/command/{catalog,naming}.rs`, `src/tui/app_actions/{mod,global}.rs`, `src/tui/overlay/mod.rs`, `src/tui/event_loop/modal_route.rs`, `src/tui/handlers/{mod,overlay}.rs`, `src/tui/draw_palette.rs`, `src/tui/draw/mod.rs`, `src/tui/app_brain/tests/manual_session.rs`, `src/tui/app_brain/tests/manual_session/palette.rs`, `docs/{features,keybindings,integrations,decisions,glossary}.md`
 - Test: `src/command/server/release_tests.rs`, and the files above that hold their own tests
 
+**Implementation status (2026-12-29):** Implemented at 0.126.0 from accepted 0.125.20. Differences from the text below:
+
+- The picker hands over the whole `StuckSession`, not its `Target`, and `Clearing::clear` agrees to stop an agent only when the chosen row said so (`Reason::AgentRunning`). With `|_| true`, an agent listed as "may still be running" could be stopped without anybody agreeing. When it turns out to run, the list opens again.
+- A refusal or a failure goes to the error banner, not to the one-line flash. The flash does not wrap and cut off "Restart this computer". The log gets no tab title.
+- `redact_argv` shortens the session ID of `brain server release`, because `main.rs` logs every argument and the spec allows 8 characters of an ID in a log. That adds `src/logging/{error_fmt,tests}.rs` to the files.
+
 **Provides:** `command::server::release::{run, computer}`, `ServerAction::Release`, `GlobalAction::ClearStuckSession`, `ClearStep`, `StuckSessionPicker`.
 
-- [ ] **Step 1: Write the failing tests of the command.** `plan_file` this file, and create `src/command/server/release.rs` with only `#[cfg(test)] #[path = "release_tests.rs"] mod tests;`. Add `mod release;` to `src/command/server/mod.rs`.
+- [x] **Step 1: Write the failing tests of the command.** `plan_file` this file, and create `src/command/server/release.rs` with only `#[cfg(test)] #[path = "release_tests.rs"] mod tests;`. Add `mod release;` to `src/command/server/mod.rs`.
 
 **File `src/command/server/release_tests.rs`**
 
@@ -10338,9 +10344,9 @@ In the tests of `src/cli/server.rs`:
     }
 ```
 
-- [ ] **Step 2: See them fail.** Run `runtest --lib command::server::release` and `runtest --lib cli::server`. Expected: `Command` and `Home` are not in scope, and `release` is not a subcommand.
+- [x] **Step 2: See them fail.** Run `runtest --lib command::server::release` and `runtest --lib cli::server`. Expected: `Command` and `Home` are not in scope, and `release` is not a subcommand.
 
-- [ ] **Step 3: Write the command.** `plan_file` this file:
+- [x] **Step 3: Write the command.** `plan_file` this file:
 
 **File `src/command/server/release.rs`**
 
@@ -10539,9 +10545,9 @@ In `src/workspace/bootstrap_policy.rs`, `ServerAction::Release { .. } => Invocat
 
 `main.rs` already turns `RenderedExit` into that exit code without printing anything.
 
-- [ ] **Step 4: See them pass.** Run the Step 2 commands. Expected: 4 tests in `release`, and all of `cli::server`.
+- [x] **Step 4: See them pass.** Run the Step 2 commands. Expected: 4 tests in `release`, and all of `cli::server`.
 
-- [ ] **Step 5: `brain killall` stops the agents too.** In `killall.rs`, replace the early `return Ok(())` with `return clear_conversations(theme);`, end the function with `clear_conversations(theme)` instead of `Ok(())`, and add:
+- [x] **Step 5: `brain killall` stops the agents too.** In `killall.rs`, replace the early `return Ok(())` with `return clear_conversations(theme);`, end the function with `clear_conversations(theme)` instead of `Ok(())`, and add:
 
 ```rust
 /// Stop the agents that ended TUIs left behind, and name what cannot be proven
@@ -10571,7 +10577,7 @@ fn clear_conversations(theme: Theme) -> Result<()> {
 
 `clear_all` is covered by `clearing_everything_stops_what_is_identified_and_leaves_live_tuis_alone` (Task 5). Read this function against it. Do not run it.
 
-- [ ] **Step 6: Write the failing tests of the palette row.** `plan_file` the worker. Its test is inside it, so write that first:
+- [x] **Step 6: Write the failing tests of the palette row.** `plan_file` the worker. Its test is inside it, so write that first:
 
 **File `src/tui/app_ownership/clear.rs`**
 
@@ -10761,9 +10767,9 @@ fn the_chosen_session_is_stopped_and_cleared() {
 
 In `manual_session/palette.rs`, add `("Clear a stuck session", GlobalAction::ClearStuckSession, None)` to the expected rows.
 
-- [ ] **Step 7: See them fail.** Run `runtest --lib tui::app_ownership::clear` and `runtest --lib tui::app_brain::tests::manual_session`. Expected: no `ClearStuckSession`, no picker.
+- [x] **Step 7: See them fail.** Run `runtest --lib tui::app_ownership::clear` and `runtest --lib tui::app_brain::tests::manual_session`. Expected: no `ClearStuckSession`, no picker.
 
-- [ ] **Step 8: Write the picker.** `src/tui/palette/stuck.rs`:
+- [x] **Step 8: Write the picker.** `src/tui/palette/stuck.rs`:
 
 ```rust
 //! The picker of **Clear a stuck session**.
@@ -10845,7 +10851,7 @@ fn label(session: &StuckSession) -> String {
 }
 ```
 
-- [ ] **Step 9: Connect it.** `OwnershipWork` gets `clearing: Clearing` (`Clearing::default()` in every constructor) and:
+- [x] **Step 9: Connect it.** `OwnershipWork` gets `clearing: Clearing` (`Clearing::default()` in every constructor) and:
 
 ```rust
     pub(crate) fn find_stuck(&mut self) {
@@ -10966,9 +10972,9 @@ pub(crate) fn draw_stuck_session_picker(f: &mut Frame, state: &StuckSessionPicke
 }
 ```
 
-- [ ] **Step 10: See them pass.** Run the Step 7 commands, `runtest --lib tui::overlay`, `runtest --lib tui::palette`, `runtest --lib tasks::shortcuts` and `runtest --test tui_overlay_architecture --test tui_state_aggregates_architecture --test module_structure`.
+- [x] **Step 10: See them pass.** Run the Step 7 commands, `runtest --lib tui::overlay`, `runtest --lib tui::palette`, `runtest --lib tasks::shortcuts` and `runtest --test tui_overlay_architecture --test tui_state_aggregates_architecture --test module_structure`.
 
-- [ ] **Step 11: Try it by hand in an isolated home.**
+- [x] **Step 11: Try it by hand in an isolated home.**
 
 ```sh
 cargo build --profile fast-test --locked --bin brain
@@ -10979,9 +10985,9 @@ rm -rf "$isolated"
 
 Expected: `Nothing to clear.` and `exit 0`. It needs no workspace.
 
-- [ ] **Step 12: Document.** Features: the command with its table of results, the palette row, and that `brain killall` also stops the agents of ended TUIs. Keybindings: the palette row without a shortcut. Integrations: the two words that address a conversation, and exit codes 0, 1 and 2. Glossary: *stuck session*. Decisions: there is no force option (H1), and nobody to ask means nothing is stopped.
+- [x] **Step 12: Document.** Features: the command with its table of results, the palette row, and that `brain killall` also stops the agents of ended TUIs. Keybindings: the palette row without a shortcut. Integrations: the two words that address a conversation, and exit codes 0, 1 and 2. Glossary: *stuck session*. Decisions: there is no force option (H1), and nobody to ask means nothing is stopped.
 
-- [ ] **Step 13: Commit** with gate G. Version 0.126.0. Subject: `feat(server): clear a stuck conversation from the CLI and the palette (v0.126.0)`.
+- [x] **Step 13: Commit** with gate G. Version 0.126.0. Subject: `feat(server): clear a stuck conversation from the CLI and the palette (v0.126.0)`.
 
 ### Task 15: `brain server status` shows who owns what
 

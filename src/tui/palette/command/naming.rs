@@ -112,6 +112,7 @@ fn static_global_label(action: GlobalAction) -> &'static str {
         GlobalAction::RenameSession => "Rename session",
         GlobalAction::CloseSession => "Close a brain session",
         GlobalAction::RetryFailedSession => "Retry failed session",
+        GlobalAction::ClearStuckSession => "Clear a stuck session",
         GlobalAction::NewConversation => "Start a new conversation in this session",
         GlobalAction::ShowMainBrainSession => "Reopen Main",
         GlobalAction::ShowSessionTab(_) => "Show session",

@@ -105,6 +105,22 @@ pub(crate) fn handle_session_rename_picker_key(app: &mut App, key: &crossterm::e
     }
 }
 
+pub(crate) fn handle_stuck_session_picker_key(app: &mut App, k: &crossterm::event::KeyEvent) {
+    let Some(Overlay::StuckSessionPicker(picker)) = app.overlay.as_mut() else {
+        return;
+    };
+    match picker.handle_key(*k) {
+        PaletteStep::Continue => {}
+        PaletteStep::Cancel => {
+            close_overlay(&mut app.overlay);
+        }
+        PaletteStep::Confirm(session) => {
+            close_overlay(&mut app.overlay);
+            app.clear_stuck_session(session);
+        }
+    }
+}
+
 pub(crate) fn handle_manual_session_rename_key(app: &mut App, key: &crossterm::event::KeyEvent) {
     let Some(Overlay::ManualSessionRename(state)) = app.overlay.as_mut() else {
         return;

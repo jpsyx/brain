@@ -55,7 +55,7 @@ pub fn killall() -> Result<()> {
     targets.extend(tui_pids.iter().copied());
     if targets.is_empty() {
         println!("{}", theme.muted("No running Brain servers or TUIs found."));
-        return Ok(());
+        return clear_conversations(theme);
     }
 
     println!("{}", theme.info("Stopping Brain servers and TUIs..."));
@@ -86,6 +86,43 @@ pub fn killall() -> Result<()> {
             plural(tui_pids.len())
         ))
     );
+    clear_conversations(theme)
+}
+
+/// Stop the agents that ended TUIs left behind, and name what cannot be proven
+/// stopped. Runs even when no Brain process was found. This signals nobody: each
+/// agent's guard is asked to stop it. A lost record is an error with its message.
+fn clear_conversations(theme: Theme) -> Result<()> {
+    let computer = super::release::computer()?;
+    if computer.stuck()?.is_empty() {
+        // Drops what is already proven stopped, without a word.
+        computer.clear_all()?;
+        return Ok(());
+    }
+    println!("{}", theme.info("Stopping the agents they left..."));
+    let left = computer.clear_all()?;
+    if left.is_empty() {
+        println!(
+            "{}",
+            theme.success("Their conversations can be opened again.")
+        );
+        return Ok(());
+    }
+    println!(
+        "{}",
+        theme.warning("These conversations are still protected:")
+    );
+    for session in &left {
+        println!(
+            "  {}  {}",
+            theme.value(&session.workspace),
+            session.reason.text()
+        );
+        println!(
+            "    {}",
+            theme.accent(&format!("brain server release {}", session.address))
+        );
+    }
     Ok(())
 }
 

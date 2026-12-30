@@ -23,7 +23,9 @@ use crate::tui::draw_modals::{
     draw_log_search, draw_manual_session_rename, draw_session_close_picker,
     draw_session_rename_picker,
 };
-use crate::tui::draw_palette::{draw_entry_target_picker, draw_palette, draw_task_target_picker};
+use crate::tui::draw_palette::{
+    draw_entry_target_picker, draw_palette, draw_stuck_session_picker, draw_task_target_picker,
+};
 use crate::tui::draw_sync_log::{draw_sync_log, sync_log_body};
 use crate::tui::logs_view::draw_logs;
 use crate::tui::model::{Panel, SessionCloseKind};
@@ -152,6 +154,7 @@ pub(crate) fn draw(f: &mut Frame, app: &mut App) {
         Some(Overlay::ManualSessionRename(state)) => draw_manual_session_rename(f, state, area),
         Some(Overlay::SessionClosePicker(state)) => draw_session_close_picker(f, state, area),
         Some(Overlay::SessionRenamePicker(state)) => draw_session_rename_picker(f, state, area),
+        Some(Overlay::StuckSessionPicker(state)) => draw_stuck_session_picker(f, state, area),
         Some(Overlay::TaskConfirmation(state)) => draw_confirm(f, state, area),
         Some(Overlay::SearchConfirmation(state)) => {
             crate::confirm::draw_modal(f, state, main_area);

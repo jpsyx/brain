@@ -18,6 +18,8 @@ pub(crate) enum GlobalAction {
     CloseSession,
     ToggleManualSessions,
     RetryFailedSession,
+    /// List the conversations that ended TUIs still hold, and clear one.
+    ClearStuckSession,
     /// Run the selected adapter's semantic "new conversation" sequence in the
     /// live session tab (`Ctrl+N`).
     NewConversation,
@@ -115,6 +117,7 @@ impl GlobalAction {
             Self::StartManualSession
             | Self::RenameSession
             | Self::ToggleManualSessions
+            | Self::ClearStuckSession
             | Self::ToggleReceiver
             | Self::ToggleLayout
             | Self::ShowReceiverServerStatus

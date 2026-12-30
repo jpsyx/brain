@@ -33,8 +33,10 @@ fn single_line(text: &str) -> String {
 #[must_use]
 pub fn redact_argv(argv: &[String]) -> Vec<String> {
     let mut redact_next = false;
+    let released = released_session(argv).unwrap_or(argv.len());
     argv.iter()
-        .map(|argument| {
+        .enumerate()
+        .map(|(index, argument)| {
             if redact_next {
                 redact_next = false;
                 return "[REDACTED]".to_owned();
@@ -56,9 +58,31 @@ pub fn redact_argv(argv: &[String]) -> Vec<String> {
             {
                 return format!("{name}=[REDACTED]");
             }
+            if index >= released && !argument.starts_with('-') {
+                return short_session_id(argument);
+            }
             argument.clone()
         })
         .collect()
+}
+
+/// Where the arguments of `brain server release` begin. They name a session by
+/// its full ID, and a log holds only the first 8 characters of one.
+fn released_session(argv: &[String]) -> Option<usize> {
+    let server = argv.iter().position(|argument| argument == "server")?;
+    let release = argv[server..]
+        .iter()
+        .position(|argument| argument == "release")?;
+    Some(server + release + 1)
+}
+
+fn short_session_id(argument: &str) -> String {
+    const LAUNCH: &str = "launch:";
+    let (prefix, id) = argument
+        .strip_prefix(LAUNCH)
+        .map_or(("", argument), |id| (LAUNCH, id));
+    let id = id.chars().take(8).collect::<String>();
+    format!("{prefix}{id}")
 }
 
 fn is_private_setup_flag(value: &str) -> bool {

@@ -8112,6 +8112,14 @@ without an override:
   and `AgentLife::Stopped` proof (or a live guard lock confirmed by the user) as
   `claim_decision`. An override flag that clears a claim after a warning would
   break the one-owner guarantee whenever a background agent is still writing.
+- **Nobody to ask means nothing is stopped.** Without a terminal and without
+  `--yes`, `brain server release` prints the command that would stop the agent
+  and exits 2, so a script cannot stop somebody's agent by accident. `--yes`
+  answers the question and never overrides a refusal.
+- **Choosing a row agrees only to what the row says.** The palette's picker asks
+  no second question. Only the row of a running agent says that choosing it
+  stops the agent. If the agent of another row turns out to run, Brain stops
+  nothing and shows the list again.
 - **Unrecorded launches and a lost record wait for a restart of the computer.**
   If a TUI crashes after advancing a launch to `spawning` and before recording a
   process ID (`Unproven::NoProcessRecorded`), no later process check can prove

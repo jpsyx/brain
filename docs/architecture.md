@@ -209,6 +209,7 @@ rule applies across the large runtime families:
 | --- | --- | --- |
 | Agent compatibility | `agent/{claude,codex,pi}/probe.rs` | `agent/command_probe.rs` owns shared bounded subprocess execution; each frontend probe owns policy, caching, and characterization |
 | Ordinary task commands | `command/tasks.rs` | `tasks/set.rs` owns field mutation; `tasks/browse.rs` owns query resolution and browser launch |
+| Clearing a stuck session | `command/server/release.rs`, `tui/app_ownership/clear.rs`, `tui/palette/stuck.rs` | Terminal questions and exit codes; the worker that lists and clears off the event loop; the picker. All call `ownership::release` on `Home` |
 | Receiver installation | `command/server/receiver/{hooks,setup}.rs` | `hooks/{artifact,json}.rs` own confined artifacts and atomic JSON; `setup/validation.rs` owns pure input validation |
 | Workspace startup | `workspace/{bootstrap,initialize}.rs` | `bootstrap/selection.rs` owns selector precedence; `initialize/seed.rs` owns empty-workspace detection and seeding |
 | Shared HTTP server | `server/mod.rs` | `server/request.rs` owns request dispatch; `workspace_route/loader.rs` owns verified context loading; `lifecycle/table/mutation.rs` owns lease mutations; `receiver/http/email/fetch.rs` owns Resend retrieval and parsing |
@@ -932,7 +933,8 @@ actions, task CSV loads and writes, sync/rclone work, server lifecycle
 probes, doctor checks, and skill installation. `main.rs` passes argv through
 the pure central redactor (`logging::error_fmt::redact_argv`) before either
 file logging or verbose mirroring, so receiver provider credentials and
-portable phone/email values never cross the log boundary. Env assignment
+portable phone/email values never cross the log boundary, and the session ID of
+`brain server release` is cut to 8 characters. Env assignment
 redaction delegates to the authoritative env sensitivity classifier,
 including whole `agent_capabilities` values and nested MCP credential
 fields, after the same case-and-dash canonicalization as the env command.
@@ -1766,7 +1768,9 @@ The one command palette, and the only place a command is declared.
 - `target.rs` is the other half of the invariant: `TaskTargetPicker` (a
   filterable list of every task, matched on ID or name) and `EntryTargetPicker`
   (the brain-directory fuzzy picker, boxed as a modal) ask for the target a
-  generic row lacked, then run the command they were opened for.
+  generic row lacked, then run the command they were opened for. `stuck.rs` is
+  the picker of **Clear a stuck session**, whose rows come from the machine's
+  ownership record instead of this TUI.
 - `model.rs` is the generic filterable widget state (rows, filter, selection,
   key handling) with one `PaletteControls::COMMANDS` set — the union of what
   the two pre-merge palettes each accepted. `sessions.rs` supplies the
@@ -4040,3 +4044,5 @@ pi and delegated receiver bridges accept the same grant version.
 - **Change log (2026-12-29, 0.125.18):** `server/control/server/rejection.rs` words every log line about a refused control request. A refusal by the lease table has a fixed reason per `LeaseError`, and its message no longer holds a lease or ingress ID, so neither the server's log nor the TUI's does. Refused `brain habits` registrations and registrations that the lease table refuses are logged too.
 
 - **Change log (2026-12-29, 0.125.19):** Corrects 0.125.17: a job that was being prepared when the server disappeared is no longer kept, because its claim and launch deadline ended during the outage. `tui/app_brain/receiver/hold.rs` and `state/receiver/store/claim/hold.rs` give it back without a counted attempt, or renew its deadlines while the ownership record is lost. A `StopIngress` that the server did not confirm is repeated by the heartbeat worker. `ControlRequest::op` names every refused control request in the server's log.
+
+- **Change log (2026-12-29, 0.126.0):** `brain server release`, the palette's **Clear a stuck session** and `brain killall` call `Home::{stuck,release,clear_all}`. The palette does it on a worker (`tui/app_ownership/clear.rs`), and `App::show_clear_step` shows each result. `logging::redact_argv` shortens the session ID of `brain server release` to 8 characters.

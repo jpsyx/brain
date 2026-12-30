@@ -224,6 +224,28 @@ fn argv_redaction_covers_separate_and_assignment_style_private_values() {
 }
 
 #[test]
+fn a_released_session_id_is_logged_by_its_first_eight_characters() {
+    let logged = |line: &str| {
+        let argv: Vec<String> = line.split(' ').map(str::to_owned).collect();
+        redact_argv(&argv).join(" ")
+    };
+    assert_eq!(
+        logged("brain server release codex 0199b3f0-7e11-7d02 --yes"),
+        "brain server release codex 0199b3f0 --yes"
+    );
+    assert_eq!(
+        logged("brain server release --yes pi launch:0123456789ab"),
+        "brain server release --yes pi launch:01234567"
+    );
+    assert_eq!(
+        logged("brain server release codex abc"),
+        "brain server release codex abc"
+    );
+    let other = "brain tasks add release the long-named-thing";
+    assert_eq!(logged(other), other);
+}
+
+#[test]
 fn argv_redaction_covers_both_forms_of_the_b2_credential_flags() {
     let argv = [
         "brain",

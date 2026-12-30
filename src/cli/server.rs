@@ -125,6 +125,20 @@ pub enum ServerAction {
     Status,
     /// Show recent shared-server lifecycle logs.
     Logs,
+    /// Clear a conversation that an ended TUI still holds.
+    ///
+    /// Clears it only when its agent is proven stopped. Without arguments it
+    /// lists what needs attention.
+    Release {
+        /// claude, codex or pi.
+        #[arg(value_parser = parse_frontend, requires = "session_id")]
+        frontend: Option<crate::agent::AgentKind>,
+        /// The session ID, or launch:<8 characters>, as `brain server status` shows it.
+        session_id: Option<String>,
+        /// Stop the agent without asking.
+        #[arg(long)]
+        yes: bool,
+    },
     /// (internal) Run the elected blocking server loop.
     #[command(hide = true)]
     Run {
@@ -135,6 +149,13 @@ pub enum ServerAction {
         #[arg(long, hide = true)]
         background: bool,
     },
+}
+
+fn parse_frontend(value: &str) -> Result<crate::agent::AgentKind, String> {
+    crate::agent::AgentKind::parse_exact(value).ok_or_else(|| {
+        let known = crate::agent::AgentKind::ALL.map(crate::agent::AgentKind::as_str);
+        format!("choose one of {}", known.join(", "))
+    })
 }
 
 #[cfg(test)]
@@ -256,6 +277,37 @@ mod tests {
             vec!["brain", "server", "restart"],
         ] {
             assert!(Cli::try_parse_from(args).is_err());
+        }
+    }
+
+    #[test]
+    fn server_release_takes_both_words_or_none() {
+        for arguments in [
+            vec!["brain", "server", "release"],
+            vec!["brain", "server", "release", "--yes"],
+            vec!["brain", "server", "release", "codex", "0199b3f0"],
+            vec![
+                "brain",
+                "server",
+                "release",
+                "pi",
+                "launch:01234567",
+                "--yes",
+            ],
+        ] {
+            let cli = Cli::try_parse_from(&arguments)
+                .unwrap_or_else(|error| panic!("{arguments:?}: {error}"));
+            assert!(
+                !crate::workspace::is_read_only_status(&cli),
+                "{arguments:?}"
+            );
+        }
+        for arguments in [
+            vec!["brain", "server", "release", "codex"],
+            vec!["brain", "server", "release", "gemini", "0199b3f0"],
+            vec!["brain", "server", "release", "codex", "0199b3f0", "--force"],
+        ] {
+            assert!(Cli::try_parse_from(&arguments).is_err(), "{arguments:?}");
         }
     }
 

@@ -23,6 +23,7 @@ impl App {
             GlobalAction::CloseSession => self.open_session_close_picker(),
             GlobalAction::ToggleManualSessions => self.toggle_manual_sessions(),
             GlobalAction::RetryFailedSession => self.retry_failed_session_command(),
+            GlobalAction::ClearStuckSession => self.find_stuck_sessions(),
             GlobalAction::NewConversation => self.start_new_conversation(),
             GlobalAction::ShowSessionTab(id) => {
                 self.select_brain_tab(BrainTab::Session(id));

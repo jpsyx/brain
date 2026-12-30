@@ -21,6 +21,17 @@ pub fn run_server_with_guard(
             crate::logging::log("server logs");
             crate::server::lifecycle::logs()
         }
+        ServerAction::Release {
+            frontend,
+            session_id,
+            yes,
+        } => {
+            crate::logging::log("server release");
+            match super::release::run(*frontend, session_id.as_deref(), *yes)? {
+                0 => Ok(()),
+                code => Err(crate::command::tasks::RenderedExit(i32::from(code)).into()),
+            }
+        }
         ServerAction::Run {
             generation,
             port,

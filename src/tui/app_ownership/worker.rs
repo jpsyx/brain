@@ -17,6 +17,7 @@ const MAINTENANCE: Duration = Duration::from_secs(30);
 pub(crate) struct OwnershipWork {
     ownership: Option<Ownership>,
     refusals: super::refusal::Refusals,
+    clearing: super::clear::Clearing,
     recovery: Option<Receiver<()>>,
     maintenance: Option<Receiver<Result<(), RecordError>>>,
     reaping: Option<Receiver<()>>,
@@ -39,6 +40,7 @@ impl OwnershipWork {
         Self {
             ownership,
             refusals: super::refusal::Refusals::default(),
+            clearing: super::clear::Clearing::default(),
             recovery,
             maintenance: None,
             reaping: None,
@@ -57,6 +59,18 @@ impl OwnershipWork {
 
     pub(super) fn accept_refused_stop(&mut self, checked: &super::refusal::CheckedStop) {
         self.refusals.accepted(&checked.launch);
+    }
+
+    pub(crate) fn find_stuck(&mut self) {
+        self.clearing.find(self.ownership.as_ref());
+    }
+
+    pub(crate) fn clear_stuck(&mut self, session: crate::ownership::release::StuckSession) {
+        self.clearing.clear(self.ownership.as_ref(), session);
+    }
+
+    pub(crate) fn poll_clearing(&mut self) -> Option<super::clear::ClearStep> {
+        self.clearing.poll()
     }
 
     /// Whether this TUI can still claim. One look at the file system, which sees a
@@ -206,6 +220,7 @@ impl OwnershipWork {
         Self {
             ownership,
             refusals: super::refusal::Refusals::default(),
+            clearing: super::clear::Clearing::default(),
             recovery: None,
             maintenance: None,
             reaping: None,

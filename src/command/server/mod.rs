@@ -4,6 +4,7 @@ mod habits;
 mod killall;
 mod lifecycle;
 mod receiver;
+mod release;
 
 pub use habits::run_habits;
 pub use killall::killall;

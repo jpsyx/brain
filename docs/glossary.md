@@ -91,6 +91,7 @@ These are deliberately distinct and use different modifiers:
 | **brain-input modal** | The multi-line compose box that seeds a message into the brain panel. | `BrainInputState` |
 | **session rename picker** | The captive all-session list opened by Rename session. Only Additional manual rows advance; Main, Skill, and Receiver rows are marked not renameable. | `SessionRenamePickerState`; `Overlay::SessionRenamePicker` |
 | **session rename modal** | The captive single-line title input opened from a renameable picker row. It starts prefilled and keeps validation errors inline until Enter succeeds or Esc/Ctrl+C cancels. | `ManualSessionRenameState`; `Overlay::ManualSessionRename` |
+| **stuck session picker** | The filterable list opened by Clear a stuck session. Enter clears the chosen session. | `palette::stuck::StuckSessionPicker`; `Overlay::StuckSessionPicker` |
 | **error banner** | Persistent failure feedback below both panels in every main view. Typing and navigation preserve it; Esc dismisses it after any active modal has closed. | `StatusState::error`; `tui::draw::error` |
 | **session palette entry** | A snapshot of any open non-Main admitted tab (Additional Manual, Skill, or Receiver) carrying `{ id: SessionTabId, title, slot: Option<usize> }` for `GlobalAction::ShowSessionTab(id)`, spliced into the palette after the session block alongside the static contextual `GlobalAction::ShowMainBrainSession` row (`Focus Main` / `Reopen Main`) for Main. | `SessionPaletteEntry`; `BrainPanelState::all_open_session_rows` |
 | **link picker** | The numbered list of a task's openable links (`Ctrl+O`). | `LinkPickerState` |
@@ -159,6 +160,7 @@ ownership to clear. It is held by `BrainPanelState` and has no running tab yet.
 | **ownership record** | The machine-local SQLite file that lists TUIs, launches, and claims. | `src/ownership/` |
 | **claim** | The row that says one launch owns one native conversation. | `ownership::decision::ClaimDecision` |
 | **leftover agent** | An agent whose TUI is proven gone. | `ownership::decision::TuiLife::Gone` |
+| **stuck session** | A conversation that an ended TUI still holds, because its agent runs or is not proven stopped. **Clear a stuck session** and `brain server release` list and clear them. | `ownership::release::StuckSession` |
 | **protected** | A claim that cannot be cleared yet, because nothing proves its agent stopped. | `ownership::decision::Unproven` |
 | **guard** | A small Brain process that leads an agent's process group. It is how Brain recognizes an agent and stops it. | `src/ownership/` |
 | **lost record** | This boot had an ownership record, and the file at its path is not that one. | `src/ownership/` |

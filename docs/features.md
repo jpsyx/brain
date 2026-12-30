@@ -404,7 +404,8 @@ The "ask which one" step is a picker of its own:
   *Start new brain session* immediately opens a workspace-named Additional
   manual tab; contextual *Focus Main* / *Reopen Main* (`ShowMainBrainSession`);
   *Close all manual sessions (keep saved)* / *Restore manual sessions*;
-  *Retry failed session*; *Rename session* and *Close a brain session* `[^X]`
+  *Retry failed session*; *Clear a stuck session*; *Rename session* and
+  *Close a brain session* `[^X]`
   open the all-session pickers (every admitted tab and waiting skill is
   closeable in Close); *Start a new conversation in this session* `[^N]`; each
   configured skill-session **Run** row; and a **Show** row per open non-Main tab
@@ -559,7 +560,8 @@ skills into every registered workspace, even when legacy global skill copies
 still exist. Old global files are retained; TUI startup syncs the selected root
 before opening the brain panel.
 | `brain server {status\|logs}` | Inspect the shared process without starting, stopping, or repairing it (see below). |
-| `brain killall` | Stop every running Brain shared server and TUI process on this machine, including receiver-serving server processes. |
+| `brain server release [<frontend> <session-id>] [--yes]` | Clear a conversation that an ended TUI still holds, once its agent is proven stopped. See [Clearing a stuck session](#clearing-a-stuck-session). |
+| `brain killall` | Stop every running Brain shared server and TUI process on this machine, including receiver-serving server processes. Then stop the agents that ended TUIs left behind, clear their conversations, and name each one that is still protected. It does the second part even when no Brain process is running. |
 | `brain habits` | Open today's habits page. Always available: it reuses whatever is already serving (an open TUI's shared server, or an earlier background one) and elects a background server only when nothing is running. A workspace with no route yet registers a background lease of its own, so `brain habits -w family` works while a `brain` TUI is open. |
 | `brain habits kill` | Stop a background habits server. It is rejected while any brain TUI is open. |
 | `brain --with-receiver` | Persistently enable receiver ingress for the selected workspace before its TUI lease registers, then open the TUI. |
@@ -2564,7 +2566,8 @@ list.
   **Run \<label\>** row per skill session the workspace offers (see "Skill
   sessions" above), **Start new brain session**, contextual **Focus Main** /
   **Reopen Main**, **Close all manual sessions (keep saved)** / **Restore manual
-  sessions**, **Retry failed session**, **Rename session**, **Close a brain
+  sessions**, **Retry failed session**, **Clear a stuck session**, **Rename
+  session**, **Close a brain
   session**, and one **Show \<title\> session** row per open non-Main tab
   (Additional Manual, Skill, or Receiver) with its 1-based slot hint. **Rename**
   lists actionable Additional Manual sessions first and disabled sessions last;
@@ -3454,3 +3457,32 @@ When a running tab switches into a conversation that another TUI owns, Brain che
 | Receiver | Its normal child-exit and bounded recovery policy runs | No stopped-tab reopen action |
 
 If reopening a stopped manual tab fails during launch setup, Brain removes the tab and keeps its saved conversation available through **Retry failed session**. The stopped tab names the workspace and tab that own the conversation. If a leftover owner was proven stopped and cleared, it says to reopen the previous conversation and switch again. If ownership could not be checked, it says, “Brain could not protect this conversation, so it was stopped.” A shutdown that cannot yet confirm exit keeps the tab Closing and retains its controller and claims for retry. Shutdown waits do not block navigation. Text typed immediately after the refused switch can be lost; ordinary typing in the stopped tab is ignored.
+
+### Clearing a stuck session
+
+A session is stuck when its TUI ended and Brain cannot prove that its agent stopped. Its conversation cannot be opened until it is cleared.
+
+```sh
+brain server release                          # list them, and choose one in a terminal
+brain server release codex <session-id>       # clear one
+brain server release codex <session-id> --yes # also stop its agent without asking
+```
+
+An agent whose session ID is not known yet is named `launch:<8 characters>`, as the list shows it. The command works for the whole machine and needs no workspace.
+
+| Situation | Result | Exit code |
+| --- | --- | --- |
+| No arguments, in a terminal | Lists what needs attention and asks which one to clear | That of the choice; 0 if none |
+| No arguments, without a terminal | Prints the list and the exact command for each | 2 if there is any, else 0 |
+| Nothing to clear, or no such session | Says so | 0 |
+| Its TUI is open, or not proven gone | Refuses, and names the workspace and tab | 1 |
+| Agent proven stopped | Clears it | 0 |
+| Agent running below its guard | Asks, then stops the agent and clears the session. `--yes` skips the question. | 0, or 1 if the agent did not stop |
+| Agent running, no `--yes`, and nobody to ask | Stops nothing, and prints the command with `--yes` | 2 |
+| Only some of the agent's processes remain, or an unproven process has its ID | Refuses, and lists the processes it saw as unverified | 1 |
+| Its TUI ended while starting the agent | Refuses: only a restart of the computer clears it | 1 |
+| The ownership record is lost or damaged | Refuses with the record's message | 1 |
+
+There is no option that clears a session without proof.
+
+**Clear a stuck session** in the command palette does the same. It lists the stuck sessions of the whole machine in a picker, or says "No stuck sessions." Choosing a row that says "still running, choosing it stops it" stops that agent. If another row's agent turns out to run, nothing is stopped and the list opens again with the new state. A refusal stays in the error banner until `Esc`.
