@@ -3529,6 +3529,9 @@ the ownership record is busy, Brain remembers that request and opens Main
 once cleanup succeeds. You can move elsewhere without losing focus when
 Main opens. Closing Main, closing all manual sessions or quitting cancels
 the request. A tab already marked **Closing** accepts no further requests.
+A cleanup error also cancels the request, including a workspace failure that
+occurs while the ownership record is busy. Cleanup still retries, but fixing
+the failure does not automatically open a replacement conversation.
 
 Active Email/SMS cancellation, committed-answer cleanup, child-exit cleanup, and
 already-retained launch failure or recovery cleanup also continue on later ticks

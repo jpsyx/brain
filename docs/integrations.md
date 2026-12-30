@@ -3065,6 +3065,10 @@ nonce even after transport exit and bundle removal. The TUI checks it against
 the launch captured before shutdown. After that stop and workspace retirement
 succeed, the normal Main launch receives any prompt once as initial launch
 data. Claude, Codex and pi use the same path. No input goes to the old child.
+If workspace grant revocation fails before a busy machine-record transition,
+the controller returns that error with cleanup still pending. Both the initial
+open and a later retained-controller drain cancel their Main reopen request;
+the original controller, bundle and lease remain available for cleanup retry.
 
 Ordinary Email and SMS launches use `AgentController::issue_spawn` for
 Claude, Codex and pi. The worker gets the already prepared launch with its

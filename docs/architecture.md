@@ -2738,7 +2738,10 @@ generation. Only confirmed shutdown and successful workspace retirement let
 `app_brain/launch/session.rs` start the requested Main through the ordinary
 manual launch path. The original navigation revision determines whether to
 select it. An intervening Close, quit, or cleanup error cancels the request
-while cleanup continues.
+while cleanup continues. A workspace grant-revocation error remains an error
+even when the machine record is busy on that same stop attempt. The controller
+marks cleanup pending and retains its bundle and lease, but only contention
+without an earlier grant error can return `Ok(false)` and defer an open.
 
 From successful server registration through final runtime assembly, one partial-
 startup owner retains the heartbeat lease. Assignment
@@ -4244,3 +4247,5 @@ pi and delegated receiver bridges accept the same grant version.
 - **Change log (2026-12-30, 0.128.31, partial F49 repair)** Active ordinary receivers now use checked interactive shutdown on lost ownership or polling identity. Pending stops retain their controllers and attachments, and a late cleanup fence can take over even when the first stop succeeds.
 
 - **Change log (2026-12-30, 0.128.32, F49)** An explicit Main open survives ownership contention during retirement of its exited child. Documented the admission, lease and navigation checks and corrected the Main close description in the integration guide.
+
+- **Change log (2026-12-30, 0.128.33, F49)** Corrected the pending-stop contract: simultaneous workspace grant-revocation failure and machine contention retains cleanup custody while returning the genuine error. Initial and already-deferred Main opens both end without a replacement launch; pure contention keeps its existing continuation.

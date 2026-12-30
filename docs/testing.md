@@ -2622,6 +2622,13 @@ fixture takes the writer during transport shutdown. Controls cover unchanged
 focus intent, navigation away, superseded admissions, nonce mismatch, Close,
 bulk close, quit, actual transport and workspace failures, and rejection of
 later requests while Closing.
+Its `grant_failure` cases combine a real workspace grant-boundary error with
+both machine-writer and maintenance-mutex contention, on the initial open and
+on a later drain after pure contention was accepted. An RAII guard overrides
+only the fixture's database path and verifies the original database and
+sidecar bytes after restoration. Every frontend must expose the error, retain
+the exact cleanup identity, complete cleanup after restoration, and start no
+replacement.
 
 ### M3 Task 8 hook recovery
 

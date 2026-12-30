@@ -2342,6 +2342,9 @@ Its optional `MainReopen` holds the navigation revision and an optional
 prompt. A request with no prompt still means open Main. Canceling the
 request leaves the retiring handle available for cleanup checks. These
 fields live only in memory and never enter the old generation's prompt queue.
+A workspace grant-revocation error cancels that request even when machine
+ownership is also busy. The retained controller, bundle, lease and retiring
+handle still own cleanup until it succeeds.
 
 The table keeps issued manual spawns separate from discardable preparations.
 Each carries its pending key, launch generation, exact admitted handle, controller

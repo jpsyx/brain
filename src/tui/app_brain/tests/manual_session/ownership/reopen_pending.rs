@@ -6,6 +6,7 @@ use super::*;
 const PROMPT: &str = "preserve this explicit Main request exactly once";
 
 mod cancellation;
+mod grant_failure;
 
 #[test]
 fn exited_main_prompt_survives_busy_ownership_writer() {

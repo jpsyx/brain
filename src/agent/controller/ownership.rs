@@ -222,7 +222,7 @@ impl AgentController {
                     if let Some(bundle) = self.active_bundle.as_mut() {
                         bundle.mark_cleanup_pending();
                     }
-                    return Ok(false);
+                    return revoke_err.map_or(Ok(false), Err);
                 }
                 crate::logging::log(format!("ownership record missed a stop: {error:?}"));
             }

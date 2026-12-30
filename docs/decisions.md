@@ -8790,3 +8790,9 @@ transport and its private bundle have stopped. A different nonce or admission
 cannot authorize a launch. A real shutdown or workspace error ends the
 request so cleanup retries cannot replay it. Comparing the navigation
 revision from the original request keeps later user navigation in effect.
+
+Grant revocation precedes the machine-record stop transition. If revocation
+fails and that transition is busy, returning only pending contention would
+hide the earlier failure and authorize a later reopen. The controller keeps
+the grant error after marking cleanup pending, preserving the same bundle and
+lease for retry. Only a stop with no genuine error may defer the request.
