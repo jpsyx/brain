@@ -150,7 +150,7 @@ fn server_command_exposes_only_status_logs_and_the_token_guarded_hidden_run() {
         Ok(Cli {
             command: Some(Cmd::Server(args)),
             ..
-        }) if matches!(args.action, ServerAction::Status)
+        }) if matches!(args.action, ServerAction::Status { .. })
     ));
     assert!(matches!(
         Cli::try_parse_from(["brain", "server", "logs"]),

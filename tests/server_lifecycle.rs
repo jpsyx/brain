@@ -4,6 +4,8 @@ mod election;
 mod process;
 #[path = "server_lifecycle/recovery.rs"]
 mod recovery;
+#[path = "server_lifecycle/status.rs"]
+mod status;
 #[path = "server_lifecycle/support.rs"]
 mod support;
 

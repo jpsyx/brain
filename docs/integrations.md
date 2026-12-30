@@ -1140,6 +1140,9 @@ admissions before acknowledgement. Replay and heartbeat preserve draining.
 `LiveTuis` exposes only TUI/workspace identity, workspace name, PID and receiver
 and accepting flags. Background leases are absent. Listings exceeding the
 16 KiB control frame return an empty list with `omitted: true`.
+`brain server status` is the client of this list. It asks only a server whose
+process record names a live PID, takes a `Snapshot` first so that another
+protocol reads as `different-version`, and never elects or starts one.
 The runtime tick drains health events before skill-session, receiver, sync, and
 triage work. The same stage copies `HeartbeatWorker::registered` to the
 receiver: it is false from a failed heartbeat until a heartbeat or a

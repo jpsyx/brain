@@ -3109,7 +3109,10 @@ consumer, or agent launcher.
   performs a bounded connect/elect/register handshake for startup and recovery.
   `client/lease.rs` owns lease mutations. `status.rs` owns non-electing
   process, exact-workspace and registered-TUI inspection. Control protocol 4
-  adds a typed `tui_id`, `StopIngress` and `LiveTuis`. The latter lists only TUI
+  adds a typed `tui_id`, `StopIngress` and `LiveTuis`. `brain server status`
+  (`command/server/status.rs`, `ownership/report.rs`) joins two sources: the
+  ownership record says who owns a conversation, and the server says who is
+  registered. `LiveTuis` lists only TUI
   identity, workspace identity/name, PID, receiver intent and accepting state;
   an oversized list is omitted as a whole at the 16 KiB frame boundary. Receiver
   status reads the process record once, then obtains live lease count and exact
@@ -4048,3 +4051,5 @@ pi and delegated receiver bridges accept the same grant version.
 - **Change log (2026-12-29, 0.126.0):** `brain server release`, the palette's **Clear a stuck session** and `brain killall` call `Home::{stuck,release,clear_all}`. The palette does it on a worker (`tui/app_ownership/clear.rs`), and `App::show_clear_step` shows each result. `logging::redact_argv` shortens the session ID of `brain server release` to 8 characters.
 
 - **Change log (2026-12-29, 0.126.1):** `Clearing` also remembers whether a key came after the command, which keeps the stuck-session picker closed, and which error banner the command left, which its next success removes. `killall::clear_conversations` takes its `Home` and output, so it is tested without `brain killall`.
+
+- **Change log (2026-12-29, 0.127.0):** `brain server status` reads the ownership record through `Home::report` and renders it with `ownership/report.rs`, with `--json`. `command/server/status.rs` replaces `server::lifecycle::status`, which showed only the lease count.

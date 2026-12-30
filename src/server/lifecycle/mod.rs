@@ -26,7 +26,7 @@ pub(crate) use process::append_event_log;
 pub(crate) use process::connect_or_elect_until_with_publication_hook;
 pub use process::{
     choose_port, connect_or_elect, connect_or_elect_background, logs, run_process,
-    run_process_with_guard, status,
+    run_process_with_guard,
 };
 pub(crate) use state::read_record;
 pub use state::{ProcessRecord, ServerGeneration, ServerGenerationError};

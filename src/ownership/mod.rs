@@ -9,6 +9,7 @@ pub mod model;
 pub mod process;
 pub mod recovery;
 pub mod release;
+pub mod report;
 pub mod schema;
 pub mod service;
 pub mod store;
@@ -28,6 +29,8 @@ mod process_tests;
 mod race_tests;
 #[cfg(test)]
 mod release_tests;
+#[cfg(test)]
+mod report_tests;
 #[cfg(test)]
 mod rotation_tests;
 #[cfg(test)]

@@ -3414,6 +3414,32 @@ its recovery evidence. Clean workspaces require no transport. Failed preparation
 retains the installed executable, machine version stamp, and remaining receive
 state; the installer performs its read-only target preflight afterward.
 
+## Server status report (`ownership/report.rs`)
+
+`brain server status --json` prints one object, `schema_version` 1. It is built
+from this boot's ownership record and the server's registration list, and is
+never stored.
+
+| Field | Values |
+| --- | --- |
+| `server.state` | `running`, `not-running`, `different-version` |
+| `server.pid` | a number, or `null` when not running |
+| `record` | `readable`, `damaged`, `lost`, `busy`. Unless `readable`, both lists are empty |
+| `tuis[]` | `workspace`, `workspace_id`, `tui_id`, `pid`, `brain_version`, `registered`, `receiver`, `sessions[]` |
+| `tuis[].registered` | `true`, `false`, or `null` when the server's list was too long to send and does not name this TUI |
+| `tuis[].receiver` | `off`, `idle`, `answering-email`, `answering-sms`, `waiting-for-server` |
+| `sessions[].role` | `main`, `additional`, `skill`, `email`, `sms` |
+| `sessions[].title` | the tab title |
+| `sessions[].frontend` | `claude`, `codex`, `pi` |
+| `sessions[].session_id` | the native session ID, or `null` when not known yet |
+| `sessions[].state` | `starting`, `running`, `stopping`, `reserved` |
+| `needs_attention[]` | `workspace`, `workspace_id`, `frontend`, `session_id` (or `null`), `reason`, `release_command` |
+| `needs_attention[].reason` | `agent-running`, `processes-remain`, `unidentified`, `restart-needed`, `unknown` |
+
+`Home::receiver_owner` answers the narrower question of which live TUI serves
+one workspace's receiver, and what it is doing, from the record and the live
+locks alone.
+
 ## Live ownership types (`ownership/model.rs`)
 
 Plain data structures shared by the ownership record, pure ownership decisions,

@@ -18,7 +18,7 @@ pub fn is_pre_guard_escape_hatch(cli: &Cli) -> bool {
         Some(
             Cmd::Killall
                 | Cmd::Server(crate::cli::ServerArgs {
-                    action: crate::cli::ServerAction::Status,
+                    action: crate::cli::ServerAction::Status { .. },
                 })
         )
     )

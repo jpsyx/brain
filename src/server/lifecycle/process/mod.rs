@@ -25,31 +25,6 @@ const PREFERRED_PORT: u16 = 8787;
 const STARTUP_TIMEOUT: Duration = Duration::from_secs(2);
 const INITIAL_REGISTRATION_TIMEOUT: Duration = Duration::from_secs(2);
 const POLL_INTERVAL: Duration = Duration::from_millis(25);
-/// Report current process reachability without starting or cleaning anything.
-pub fn status() -> Result<()> {
-    let theme = Theme::active();
-    let mut output = std::io::stdout().lock();
-    match ServerClient::default().snapshot() {
-        Ok((record, snapshot)) => {
-            writeln!(output, "{}", theme.success("Brain server  running"))?;
-            writeln!(
-                output,
-                "{}  {}",
-                theme.muted("Process"),
-                theme.value(&record.pid.to_string())
-            )?;
-            writeln!(
-                output,
-                "{}       {}",
-                theme.muted("Live TUIs"),
-                theme.value(&snapshot.live_leases.to_string())
-            )?;
-        }
-        Err(_) => writeln!(output, "{}", theme.muted("brain server is not running"))?,
-    }
-    Ok(())
-}
-
 /// Print the machine-wide shared-process lifecycle log without starting it.
 pub fn logs() -> Result<()> {
     let theme = Theme::active();

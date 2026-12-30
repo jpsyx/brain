@@ -121,8 +121,12 @@ pub struct ReceiverSetupArgs {
 
 #[derive(Subcommand, Debug)]
 pub enum ServerAction {
-    /// Show whether the shared process is running and its live TUI count.
-    Status,
+    /// Show TUIs, their sessions and receivers, and stuck conversations.
+    Status {
+        /// Print one JSON object.
+        #[arg(long)]
+        json: bool,
+    },
     /// Show recent shared-server lifecycle logs.
     Logs,
     /// Clear a conversation that an ended TUI still holds.

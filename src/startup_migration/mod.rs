@@ -259,7 +259,7 @@ pub(super) fn machine_config_dir_for(home: &Path) -> std::path::PathBuf {
 }
 
 /// Resolve the single active workspace registry store for `home`.
-pub(super) fn active_registry_store(home: &Path) -> crate::workspace::RegistryStore {
+pub(crate) fn active_registry_store(home: &Path) -> crate::workspace::RegistryStore {
     crate::workspace::RegistryStore::from_path(machine_config_dir_for(home).join("env.json"))
 }
 

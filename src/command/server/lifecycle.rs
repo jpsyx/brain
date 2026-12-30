@@ -13,9 +13,9 @@ pub fn run_server_with_guard(
 ) -> Result<()> {
     use crate::cli::ServerAction;
     match &args.action {
-        ServerAction::Status => {
+        ServerAction::Status { json } => {
             crate::logging::log("server status");
-            crate::server::lifecycle::status()
+            super::status::run(*json)
         }
         ServerAction::Logs => {
             crate::logging::log("server logs");

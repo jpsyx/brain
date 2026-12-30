@@ -2247,9 +2247,24 @@ the accepted message is retained in the target workspace DB before success. A
 crashed final TUI leaves only its renewable lease; expiry after TTL stops the
 process, but already committed jobs survive for the later durable consumer.
 
-- `brain server status` reports process reachability and the live TUI lease
-  count only, or says that no process is running. It neither elects a starter
-  nor exposes workspace message data and needs no selected workspace.
+- `brain server status [--json]` shows the whole computer: whether the shared
+  process runs (`running`, `not running` or `running a different version`) and
+  its process ID; every live TUI by workspace, with its process ID, Brain
+  version, receiver (`off`, or `on` and `idle`, `answering an email`,
+  `answering an SMS` or `waiting for the server`) and open sessions (role,
+  frontend, session ID or `not known yet`, and `starting`, `running`,
+  `stopping` or `closed, kept for this TUI`); and, under `Needs attention`, the
+  conversations that an ended TUI still holds, each with why and the
+  `brain server release` command that checks it. A TUI that the server does not
+  list shows `reconnecting to the server`. A lost, damaged or busy ownership
+  record is named in place of the TUI count, and no TUI is shown then; for a
+  damaged or lost one the line says to restart this computer. A different
+  server version also says to close every TUI. `--json` prints the same facts
+  as one object ([data model](data-model.md#server-status-report-ownershipreportrs)).
+  Neither form shows a lease, ingress ID, path, address or message text. The
+  command reads only: it elects no starter, creates no record and needs no
+  selected workspace. A process that is alive but does not answer reads as not
+  running, and the reason goes to the log.
 - `brain server logs` prints the machine-wide infrastructure log, including
   post-commit receiver lifecycle records, or says that no log exists. Receiver
   records use only finite event names, phases, ordinals, counts, delivery state,
