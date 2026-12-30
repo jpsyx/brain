@@ -16,7 +16,7 @@ impl App {
         // RequeuePreAcceptance would release a possible child's registration.
         // Continue processing established fences until the issued spawn settles.
         let effect = if self.receiver.has_issued_receiver() {
-            self.services.pending_receiver_cleanup()
+            self.services.pending_receiver_cleanup(None)
         } else {
             self.services.reconcile_next_receiver_job(now)
         };
@@ -193,7 +193,7 @@ impl App {
         );
     }
 
-    fn effect_matches_active(
+    pub(super) fn effect_matches_active(
         &self,
         effect: &ReceiverReconciliationEffect,
         active: &ActiveReceiverRun,

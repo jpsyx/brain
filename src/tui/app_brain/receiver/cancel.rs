@@ -263,14 +263,7 @@ impl App {
             active.attribution.instance(),
             active.attribution.scope(),
         ) else {
-            let _ = self.brain.admissions_mut().mark_live(handle);
-            let restored = if was_exited {
-                DurableReceiverRun::Exited(active)
-            } else {
-                DurableReceiverRun::Active(active)
-            };
-            self.receiver.store_durable_run(restored);
-            return ReceiverCloseOutcome::DeferredError;
+            return self.defer_active_receiver_close(active, handle, was_exited);
         };
         let request = CancelRequest {
             workspace_id: self.context.workspace().id(),
@@ -328,16 +321,24 @@ impl App {
             Ok(
                 CancelOutcome::AlreadyTerminal | CancelOutcome::Stale | CancelOutcome::Reobserve,
             )
-            | Err(_) => {
-                let _ = self.brain.admissions_mut().mark_live(handle);
-                let restored = if was_exited {
-                    DurableReceiverRun::Exited(active)
-                } else {
-                    DurableReceiverRun::Active(active)
-                };
-                self.receiver.store_durable_run(restored);
-                ReceiverCloseOutcome::DeferredError
-            }
+            | Err(_) => self.defer_active_receiver_close(active, handle, was_exited),
         }
+    }
+
+    fn defer_active_receiver_close(
+        &mut self,
+        active: ActiveReceiverRun,
+        handle: SessionHandle,
+        was_exited: bool,
+    ) -> ReceiverCloseOutcome {
+        if !active.local_stop_pending {
+            let _ = self.brain.admissions_mut().mark_live(handle);
+        }
+        self.receiver.store_durable_run(if was_exited {
+            DurableReceiverRun::Exited(active)
+        } else {
+            DurableReceiverRun::Active(active)
+        });
+        ReceiverCloseOutcome::DeferredError
     }
 }

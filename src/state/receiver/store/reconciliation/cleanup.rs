@@ -289,11 +289,13 @@ impl Db {
 pub(super) fn pending_cleanup_effect(
     transaction: &rusqlite::Transaction<'_>,
     workspace_id: &str,
+    job: Option<ReceiverJobId>,
 ) -> Result<Option<ReceiverReconciliationEffect>> {
     let job_id = transaction
         .query_row(
             "SELECT job_id FROM receiver_jobs
              WHERE workspace_id = ?1
+               AND (?2 IS NULL OR job_id = ?2)
                AND state IN ('retrying', 'failed')
                AND (state = 'failed' OR attempt_kind = 'recovery')
                AND claim_owner IS NULL AND claim_expires_at_unix_ms IS NULL
@@ -301,7 +303,7 @@ pub(super) fn pending_cleanup_effect(
                AND recovery_cleanup_session_id IS NOT NULL
              ORDER BY received_at_unix_ms, job_id
              LIMIT 1",
-            [workspace_id],
+            rusqlite::params![workspace_id, job.map(|id| id.to_string())],
             |row| row.get::<_, String>(0),
         )
         .optional()?;

@@ -2,7 +2,7 @@
 
 use crate::agent::{AgentObservationPhase, AgentSession, CompletionStatus, SessionStore};
 use crate::tui::App;
-use crate::tui::receiver::{ActiveReceiverRun, CleanupPendingReceiverRun};
+use crate::tui::receiver::{ActiveReceiverRun, CleanupPendingReceiverRun, DurableReceiverRun};
 
 use super::super::artifact::{CompletionExpectation, ReceiverCompletion, read_exact_completion};
 
@@ -112,6 +112,7 @@ impl App {
                             claim: active.claim.clone(),
                             attribution: active.attribution.clone(),
                             tab_id: active.tab_id,
+                            local_stop_pending: active.local_stop_pending,
                             _attachments: crate::tui::receiver::attachments::PreparedReceiverAttachments::empty(),
                         },
                         effect,
@@ -185,6 +186,7 @@ impl App {
                     claim: active.claim.clone(),
                     attribution: active.attribution.clone(),
                     tab_id: active.tab_id,
+                    local_stop_pending: active.local_stop_pending,
                     _attachments:
                         crate::tui::receiver::attachments::PreparedReceiverAttachments::empty(),
                 },
@@ -233,19 +235,55 @@ impl App {
             }
             return;
         }
-        self.remove_exact_receiver_tab(&active);
-        self.cleanup_receiver_instance_files(active.attribution.instance());
+        self.stop_ordinary_receiver_locally(active);
     }
 
-    fn remove_exact_receiver_tab(&mut self, active: &ActiveReceiverRun) {
-        let old_handles = self.brain.projected_handles();
-        let removed = self.brain.remove_receiver_run(active.tab_id);
-        self.reconcile_brain_after_change(&old_handles);
-        if removed.as_ref().is_some_and(|removed| {
-            removed.job_id != active.claim.job().id()
-                || removed.instance != active.attribution.instance()
-        }) {
-            self.log_receiver_observation(active, None, "tab-cleanup-identity-mismatch");
+    pub(super) fn stop_ordinary_receiver_locally(&mut self, mut active: ActiveReceiverRun) {
+        let job = active.claim.job().id();
+        let instance = active.attribution.instance();
+        active.local_stop_pending = true;
+        self.brain
+            .mark_receiver_closing(active.tab_id, job, instance);
+        if self
+            .brain
+            .try_shutdown_receiver_run(active.tab_id, job, instance)
+            != Ok(true)
+        {
+            self.receiver
+                .store_durable_run(DurableReceiverRun::Active(active));
+            return;
         }
+        // Another TUI can establish a fence after this tick's scan. Once
+        // detached, this live PID could no longer prove the local stop.
+        match self.services.pending_receiver_cleanup(Some(job)) {
+            Ok(Some(effect)) if self.effect_matches_active(&effect, &active) => {
+                self.continue_receiver_cleanup(CleanupPendingReceiverRun {
+                    active,
+                    effect,
+                    shutdown_complete: true,
+                    artifacts_removed: false,
+                    defer_once: false,
+                });
+                return;
+            }
+            Ok(None) => {}
+            Ok(Some(_)) | Err(_) => {
+                self.receiver
+                    .store_durable_run(DurableReceiverRun::Active(active));
+                return;
+            }
+        }
+        let old_handles = self.brain.projected_handles();
+        if self
+            .brain
+            .remove_shutdown_receiver_run(active.tab_id, job, instance)
+            .is_none()
+        {
+            self.receiver
+                .store_durable_run(DurableReceiverRun::Active(active));
+            return;
+        }
+        self.reconcile_brain_after_change(&old_handles);
+        self.cleanup_receiver_instance_files(instance);
     }
 }

@@ -3639,6 +3639,13 @@ handoff moves the same claim, attribution and attachments to `Active`.
 handoff. The existing cleanup fence gates delivery until shutdown, artifact
 cleanup and exact acknowledgement. No new durable field is needed.
 
+`ActiveReceiverRun.local_stop_pending` records a terminal stop of an
+already active ordinary run in memory. The same claim, attribution, tab ID
+and staged attachments remain together across retries. The controller stays
+on the exact tab. A matching reconciliation effect takes the whole run into
+`CleanupPending` and records whether shutdown already succeeded. A failed
+Close preserves Closing while this stop is pending.
+
 `IssuedRecoveryRun` holds the same worker and Starting authority with the
 recovery claim, its registered PID and the persisted frontend and native
 session attribution. It carries no original attachments. `SpawnedRecoveryRun`

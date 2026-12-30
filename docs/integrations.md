@@ -2118,6 +2118,17 @@ store failure keeps the controller and lock together. Neither local tab
 absence nor a live PID is restart proof, and no direct session release is
 allowed. After exact shutdown and acknowledgement, the next FIFO job is
 immediately independent of notice-provider outcome.
+
+For an already active ordinary run, claim loss or a missing or mismatched
+polling identity starts a checked interactive stop. Claude, Codex and pi
+share the same controller path. A busy ownership record or failed stop
+keeps the controller attached and the staged files available for retry.
+After shutdown, Brain reads any established cleanup fence for that job.
+It checks the token, instance and registered or currently locked native
+session before continuing cleanup. An unreadable or mismatched fence
+leaves the stopped run available for another check. Only the exact cleanup
+acknowledgement releases a fenced registration.
+
 Uncertain post-spawn ordinary launches follow an equivalent fail-closed
 contract through `DurableReceiverRun::LaunchCleanupPending`
 (`src/tui/receiver/run.rs`, `src/tui/app_brain/receiver/{dispatch,launch_effects,shutdown}.rs`):

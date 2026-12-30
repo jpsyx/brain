@@ -8758,3 +8758,20 @@ A superseded admission cannot authorize adoption or removal of its replacement.
 Shutdown failures keep the controller and registration available for retry.
 The exact cleanup transaction and acknowledgement still protect the native
 lock and any pending notice.
+
+## Keep an active ordinary receiver through a pending local stop (F49)
+
+The controller can revoke its grant before an ownership write succeeds.
+The observation cursor can also become readable again while a stop is
+pending. Returning to ordinary polling would allow that run to accept
+new observations after shutdown began. Brain keeps the original active run
+and retries only the stop. The exact tab stays Closing through a failed
+Close so keyboard input cannot reach that controller.
+
+Another reconciler can establish a cleanup fence after this tick's scan.
+Detaching the tab immediately on a successful stop would lose the local
+proof needed to acknowledge that fence while the TUI is alive. Brain checks
+the stopped job directly because an older failed job may also await cleanup.
+An exact effect continues through the existing shutdown, artifact removal
+and acknowledgement sequence. Launch failure fencing would be inappropriate
+here because an active job may already have been accepted or answered.

@@ -25,6 +25,7 @@ impl SpawnedRecoveryRun {
             claim: self.claimed.claim,
             attribution: self.attribution,
             tab_id,
+            local_stop_pending: false,
             _attachments: PreparedReceiverAttachments::empty(),
         }
     }

@@ -68,6 +68,7 @@ mod manual_session;
 mod overlay_draw;
 mod panel_geometry;
 mod receiver;
+mod receiver_active_cleanup;
 mod receiver_attachment_worker_support;
 mod receiver_cleanup_worker;
 mod receiver_durable_admission;

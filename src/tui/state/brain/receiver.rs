@@ -178,6 +178,25 @@ impl BrainPanelState {
             .shutdown_receiver_run(id, job_id, instance)
     }
 
+    pub(crate) fn mark_receiver_closing(
+        &mut self,
+        id: SessionTabId,
+        job_id: ReceiverJobId,
+        instance: &str,
+    ) {
+        let Some(entry) = self.admissions.find_by_tab(BrainTab::Session(id)) else {
+            return;
+        };
+        if entry.kind == AdmissionKind::Receiver(job_id)
+            && self
+                .session_tabs
+                .receiver_controller_for_shutdown(id, job_id, instance)
+                .is_some()
+        {
+            let _ = self.admissions.mark_closing(entry.handle);
+        }
+    }
+
     pub(crate) fn try_shutdown_receiver_run(
         &mut self,
         id: SessionTabId,

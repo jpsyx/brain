@@ -225,6 +225,7 @@ impl App {
             attribution,
             tab_id,
             _attachments: attachments,
+            ..
         } = active;
         self.services.shutdown_receiver_attachments();
         let old_handles = self.brain.projected_handles();

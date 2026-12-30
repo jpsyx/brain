@@ -29,11 +29,14 @@ use terminal::{
 const PRE_ACCEPTANCE_RETRY_DELAY_MS: u64 = lease_ms(5_000, 1_000);
 
 impl Db {
-    /// Observe an existing cleanup fence without expiring a launch whose
-    /// transport is in flight in this workspace.
-    pub(crate) fn pending_receiver_cleanup(&self) -> Result<Option<ReceiverReconciliationEffect>> {
+    /// Read an established fence without expiring a launch. A stopped local
+    /// run needs its own fence even if an older failed job also awaits cleanup.
+    pub(crate) fn pending_receiver_cleanup(
+        &self,
+        job: Option<ReceiverJobId>,
+    ) -> Result<Option<ReceiverReconciliationEffect>> {
         let transaction = self.conn.unchecked_transaction()?;
-        cleanup::pending_cleanup_effect(&transaction, &self.workspace_id)
+        cleanup::pending_cleanup_effect(&transaction, &self.workspace_id, job)
     }
 
     /// Reconcile at most one oldest blocking receiver job in one immediate transaction.
@@ -52,7 +55,7 @@ impl Db {
             rusqlite::TransactionBehavior::Immediate,
         )?;
         let Some(candidate) = oldest_blocking_candidate(&transaction, &self.workspace_id)? else {
-            return cleanup::pending_cleanup_effect(&transaction, &self.workspace_id);
+            return cleanup::pending_cleanup_effect(&transaction, &self.workspace_id, None);
         };
         let Some(job) = load_receiver_job(&transaction, &self.workspace_id, candidate.job_id)?
         else {
@@ -61,7 +64,7 @@ impl Db {
         };
         match decide_receiver_recovery(job.recovery_snapshot(now_unix_ms)) {
             ReceiverRecoveryDecision::Wait => {
-                cleanup::pending_cleanup_effect(&transaction, &self.workspace_id)
+                cleanup::pending_cleanup_effect(&transaction, &self.workspace_id, None)
             }
             ReceiverRecoveryDecision::RequeuePreAcceptance => {
                 let retry_at = to_i64(

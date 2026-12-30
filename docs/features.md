@@ -3529,6 +3529,12 @@ when the ownership record is busy. Navigation remains available. A canceled
 notice stays gated until exact cleanup completes, while an already-committed
 answer keeps its independent delivery. Final quit waits for ordered cleanup.
 
+If an active Email or SMS run loses its claim or Brain can no longer verify
+the run, Brain stops the matching agent. While a stop is pending, the tab
+stays visible in Closing and ignores typed input. You can keep navigating.
+Brain retries automatically, even if you try to close the tab and that
+request fails.
+
 Rejecting an ordinary Email/SMS launch during probing or registration also keeps
 navigation responsive when another canceled launch is waiting for ownership
 cleanup. The rejected launch starts no agent and keeps its existing retry policy.

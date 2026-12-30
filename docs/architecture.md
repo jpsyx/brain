@@ -400,6 +400,16 @@ An observed ordinary child exit retains a stopped tab and exact local run in
 `DurableReceiverRun::Exited` until reconciliation authorizes retry or terminal
 cleanup. This local proof allows cleanup acknowledgement while the owning TUI
 is still alive; an absent run still requires the existing dead-PID proof.
+An ordinary run that loses its claim or polling identity takes a different
+path. `active/terminal.rs` marks only the matching admission Closing and
+tries interactive shutdown against the tab ID, job and instance. A pending
+or failed stop leaves the whole run in `Active` for shutdown retries only.
+After confirmed shutdown, the coordinator checks for a cleanup fence that
+another reconciler may have written since the tick began. An exact fence
+moves the stopped run into `CleanupPending` for artifact removal and
+acknowledgement. Without a fence, Brain removes the exact stopped tab,
+reconciles the panel and cleans up its instance files.
+
 An uncertain ordinary launch that crossed spawn (for example, post-spawn launch
 commit uncertainty or a failed shutdown / cleanup blocker) transfers into
 `DurableReceiverRun::LaunchCleanupPending` (`tui/receiver/run.rs`,
@@ -4219,3 +4229,5 @@ pi and delegated receiver bridges accept the same grant version.
 - **Change log (2026-12-30, 0.128.29, F49 guard repair)** Restored typed call-graph edges through ordinary issuance and its worker. The guard checks the exact preparing-to-spawn path and audits forbidden operations inside both bodies. Launch behavior and the remaining F49 scope are unchanged.
 
 - **Change log (2026-12-30, 0.128.30, partial F49 repair)** Recovery Email and SMS launches now issue the controller worker. Documented the Starting and Live admission checks, cancellation, deferred activation and shutdown custody. The dispatch guard traces both receiver paths through final spawn.
+
+- **Change log (2026-12-30, 0.128.31, partial F49 repair)** Active ordinary receivers now use checked interactive shutdown on lost ownership or polling identity. Pending stops retain their controllers and attachments, and a late cleanup fence can take over even when the first stop succeeds.

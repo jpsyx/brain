@@ -15,6 +15,10 @@ mod terminal;
 
 impl App {
     pub(super) fn tick_active_receiver_run(&mut self, active: ActiveReceiverRun) {
+        if active.local_stop_pending {
+            self.stop_ordinary_receiver_locally(active);
+            return;
+        }
         let now = self.receiver_now_unix_ms();
         match self.services.renew_receiver_claim(
             active.claim.job().id(),

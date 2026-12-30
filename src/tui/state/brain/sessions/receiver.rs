@@ -124,7 +124,7 @@ impl SessionTabs {
         controller.shutdown_interactive()
     }
 
-    fn receiver_controller_for_shutdown(
+    pub(in crate::tui::state::brain) fn receiver_controller_for_shutdown(
         &mut self,
         id: SessionTabId,
         job_id: ReceiverJobId,

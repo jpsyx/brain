@@ -74,8 +74,9 @@ impl AppServices {
 
     pub(crate) fn pending_receiver_cleanup(
         &self,
+        job: Option<crate::state::ReceiverJobId>,
     ) -> Result<Option<crate::state::ReceiverReconciliationEffect>> {
-        self.db.pending_receiver_cleanup()
+        self.db.pending_receiver_cleanup(job)
     }
 
     pub(crate) fn cancel_receiver_run(

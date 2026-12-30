@@ -190,6 +190,7 @@ impl ReadyReceiverSpawn<'_> {
                 claim: pending.claimed.claim,
                 attribution: pending.attribution,
                 tab_id,
+                local_stop_pending: false,
                 _attachments: pending.attachments,
             }));
     }

@@ -131,6 +131,8 @@ pub(crate) struct ActiveReceiverRun {
     pub(crate) claim: ReceiverRunClaim,
     pub(crate) attribution: ReceiverSessionAttribution,
     pub(crate) tab_id: SessionTabId,
+    /// A revoked launch cannot resume observation if its cursor recovers.
+    pub(crate) local_stop_pending: bool,
     pub(crate) _attachments: super::attachments::PreparedReceiverAttachments,
 }
 

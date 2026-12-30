@@ -2604,6 +2604,16 @@ PID, committed-answer precedence, failed stops and acknowledgement retries.
 Worker panic, interrupted authorization, ordered quit and pre-runtime teardown
 all require the same controller and registration to remain accounted for.
 
+`receiver_active_cleanup` advances the clock after the restart scan and
+requires the next key while a writer or the maintenance mutex holds the
+ownership record. For Claude, Codex and pi on Email and SMS, it also covers
+uncontended shutdown, a failed stop and Close, cursor repair, blocked input
+and a tab with a different job or instance. A second database connection
+reconciles accepted work after the scan or after observation validation.
+The tests check successful and failed first stops, staged attachments,
+artifact and acknowledgement retries, and exclusion of competing native
+claims until the exact acknowledgement.
+
 ### M3 Task 8 hook recovery
 
 `tests/ownership_hooks.rs` runs the real Python hooks against temporary SQLite
