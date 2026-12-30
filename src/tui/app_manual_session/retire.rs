@@ -20,12 +20,22 @@ pub(in crate::tui) enum MainRetireReason {
     RetryFresh,
 }
 
+#[derive(Debug, Clone)]
+pub(in crate::tui) struct MainRetirement {
+    pub(in crate::tui) reason: MainRetireReason,
+    pub(in crate::tui) ownership_nonce: Option<String>,
+}
+
 impl App {
     pub(in crate::tui) fn release_reserved_main_claim(&self) {
-        if let Some(ownership) = self.context.ownership()
-            && let Err(error) = ownership.release_reserved_main()
-        {
-            crate::logging::log(format!("reserved Main stays claimed: {error:?}"));
+        if let MainHistoryState::Reserved(reservation) = self.brain.main_history() {
+            self.defer_main_claim_release(reservation.ownership_nonce.as_deref());
+        }
+    }
+
+    fn defer_main_claim_release(&self, nonce: Option<&str>) {
+        if let (Some(ownership), Some(nonce)) = (self.context.ownership(), nonce) {
+            ownership.defer_reserved_main_release(nonce);
         }
     }
 
@@ -42,6 +52,14 @@ impl App {
     pub(in crate::tui) fn retire_main_session(&mut self, reason: MainRetireReason) -> bool {
         let old_handles = self.brain.projected_handles();
         let main_handle = self.brain.admissions().handle_for_tab(BrainTab::Main);
+        let retirement = MainRetirement {
+            reason,
+            ownership_nonce: self
+                .brain
+                .main_controller()
+                .and_then(crate::agent::AgentController::watched_launch)
+                .map(|launch| launch.nonce),
+        };
 
         // Always cancel any in-flight pending preparation for Main first so a
         // late worker outcome is fenced out, and discard any unsent queued requests.
@@ -113,7 +131,7 @@ impl App {
             if shutdown_err.is_some() || controller.has_pending_cleanup() {
                 if let Some(failed_controller) = self.brain.take_main_controller_only() {
                     self.brain.disarm_resume_arrival();
-                    self.brain.set_deferred_main_retire(reason);
+                    self.brain.set_deferred_main_retire(retirement);
                     self.brain
                         .retain_failed_controller(RetainedFailedController {
                             target: PendingLaunchTarget::Main,
@@ -136,14 +154,15 @@ impl App {
         let _ = self.brain.take_main_controller_only();
         self.brain.disarm_resume_arrival();
 
-        self.finalize_main_retirement(reason, &old_handles)
+        self.finalize_main_retirement(retirement, &old_handles)
     }
 
     pub(in crate::tui) fn finalize_main_retirement(
         &mut self,
-        reason: MainRetireReason,
+        retirement: MainRetirement,
         old_handles: &[crate::tui::model::SessionHandle],
     ) -> bool {
+        let reason = retirement.reason;
         let scope = self.manual_session_scope();
         let pid = i32::try_from(std::process::id()).unwrap_or(0);
         let main_handle = self.brain.admissions().handle_for_tab(BrainTab::Main);
@@ -160,7 +179,7 @@ impl App {
                 crate::logging::log(format!(
                     "main retirement locked_session_for_instance lookup failed (keeping Closing for retry): {error:#}"
                 ));
-                self.brain.set_deferred_main_retire(reason);
+                self.brain.set_deferred_main_retire(retirement);
                 return false;
             }
         };
@@ -189,9 +208,13 @@ impl App {
                             record.agent_session = session;
                         }
                         // Retain `locked_pid` and mapping in DB until TUI quit!
-                        self.brain.set_main_history(MainHistoryState::Reserved(
-                            MainReservation::new(record, scope, pid, retired_generation),
-                        ));
+                        let mut reservation =
+                            MainReservation::new(record, scope, pid, retired_generation);
+                        reservation
+                            .ownership_nonce
+                            .clone_from(&retirement.ownership_nonce);
+                        self.brain
+                            .set_main_history(MainHistoryState::Reserved(reservation));
                     }
                     Ok(_) => {
                         if matches!(self.brain.main_history(), MainHistoryState::FirstAdoption) {
@@ -204,7 +227,7 @@ impl App {
                         crate::logging::log(format!(
                             "main retirement manual_sessions lookup failed (keeping Closing for retry): {error:#}"
                         ));
-                        self.brain.set_deferred_main_retire(reason);
+                        self.brain.set_deferred_main_retire(retirement);
                         return false;
                     }
                 }
@@ -217,7 +240,7 @@ impl App {
                     crate::logging::log(format!(
                         "main session release failed (keeping Closing for retry): {error:#}"
                     ));
-                    self.brain.set_deferred_main_retire(reason);
+                    self.brain.set_deferred_main_retire(retirement);
                     return false;
                 }
                 if matches!(self.brain.main_history(), MainHistoryState::Reserved(_)) {
@@ -244,7 +267,7 @@ impl App {
         self.reconcile_brain_after_change(old_handles);
         self.reload_after_brain();
         if !matches!(self.brain.main_history(), MainHistoryState::Reserved(_)) {
-            self.release_reserved_main_claim();
+            self.defer_main_claim_release(retirement.ownership_nonce.as_deref());
         }
         true
     }

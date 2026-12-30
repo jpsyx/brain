@@ -632,9 +632,9 @@ impl BrainPanelState {
         self.resume_refusals.observe(observation, now)
     }
 
-    pub(in crate::tui) const fn set_deferred_main_retire(
+    pub(in crate::tui) fn set_deferred_main_retire(
         &mut self,
-        reason: crate::tui::app_manual_session::MainRetireReason,
+        reason: crate::tui::app_manual_session::MainRetirement,
     ) {
         self.pending_launches.set_deferred_main_retire(reason);
     }
@@ -646,7 +646,7 @@ impl BrainPanelState {
 
     pub(in crate::tui) const fn take_deferred_main_retire(
         &mut self,
-    ) -> Option<crate::tui::app_manual_session::MainRetireReason> {
+    ) -> Option<crate::tui::app_manual_session::MainRetirement> {
         self.pending_launches.take_deferred_main_retire()
     }
 

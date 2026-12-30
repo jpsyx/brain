@@ -88,6 +88,7 @@ pub(super) struct Inner {
     file: RecordFile,
     record: Mutex<Record>,
     pub(super) abandoned: Mutex<Vec<LaunchRow>>,
+    pub(super) updates: super::updates::Updates,
 }
 
 /// Cheap to clone. Every controller of this TUI shares it.
@@ -105,6 +106,7 @@ impl Ownership {
             file: record.file.clone(),
             record: Mutex::new(record),
             abandoned: Mutex::default(),
+            updates: super::updates::Updates::default(),
         })))
     }
 

@@ -3463,6 +3463,11 @@ stays protected until background cleanup or final quit confirms that the exact
 never-started launch can be removed. Cleanup starts on the next available tick;
 if the record remains unavailable, retries wait one second after each attempt.
 
+Renaming an open manual tab saves its title and updates the tab immediately, then
+updates that same launch's ownership display on a worker. A busy ownership record
+does not hold up navigation. Replacing a reserved Main conversation similarly
+queues release of its original launch only; other reservations stay protected.
+
 **Show receiver server status** displays `Reading receiver status...` while reading
 on a worker, so keys and navigation remain available. A later key, command, or
 receiver-intent refresh cancels that pending display. Repeated status requests keep

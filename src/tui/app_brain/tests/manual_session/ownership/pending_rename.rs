@@ -134,6 +134,7 @@ fn accepted_resumed_launch_publishes_the_latest_pending_title_for_every_frontend
             "{kind:?}: {:?}; {logs:?}",
             app.status.error()
         );
+        mine.maintain(|_| None).unwrap();
         let rows = owned_launches(&temporary);
         assert_eq!(rows.len(), 1);
         assert_eq!(rows[0].native_id.as_deref(), Some(native.as_str()));

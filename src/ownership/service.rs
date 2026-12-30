@@ -72,7 +72,7 @@ impl Ownership {
         })
     }
 
-    /// Periodically, after abandonment, and after a server reconnect. Read each own launch's
+    /// Periodically and after queued updates or a reconnect. Read each own launch's
     /// receipt after taking its snapshot, with no transaction or mutex held.
     /// Missing, unreadable, or unversioned receipts must return `None`.
     pub fn maintain(
@@ -80,6 +80,7 @@ impl Ownership {
         mut read_bound: impl FnMut(&str) -> Option<BindingReceipt>,
     ) -> Result<(), RecordError> {
         self.retry_abandoned()?;
+        self.retry_updates()?;
         let owners = self.with_record(|record| record.contents())?.owners;
         let tui = self.tui_id();
         for owner in owners.iter().filter(|owner| owner.launch.tui_id == tui) {
@@ -172,6 +173,7 @@ impl Ownership {
     /// The last step of a quit. Returns the launches whose agents would not stop.
     pub fn leave(&self) -> Result<Vec<Owner>, RecordError> {
         self.retry_abandoned()?;
+        self.retry_updates()?;
         self.release_reserved_main()?;
         let tui = self.tui_id();
         self.with_record(|record| {

@@ -529,7 +529,9 @@ impl App {
                 ))
             }
             ManualLaunchTarget::Additional { tab_id, .. } => {
-                self.sync_manual_session_title(&record);
+                if let Some(launch) = controller.watched_launch() {
+                    self.sync_manual_session_title(&launch.nonce, &record);
+                }
                 let manual_id = record.id.clone();
                 match self.attach_additional_manual_controller(
                     tab_id,

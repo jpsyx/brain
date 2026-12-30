@@ -96,7 +96,7 @@ pub(crate) struct PendingLaunchTable {
     main_readiness: MainReadiness,
     retired_workers: RetiredWorkers,
     retained_failed: Vec<RetainedFailedController>,
-    deferred_main_retire: Option<crate::tui::app_manual_session::MainRetireReason>,
+    deferred_main_retire: Option<crate::tui::app_manual_session::MainRetirement>,
     deferred_additional_retires: BTreeMap<String, DeferredAdditionalRetire>,
     pending_skill_tokens: BTreeMap<SkillSessionKey, String>,
     #[cfg(test)]
@@ -124,9 +124,9 @@ impl PendingLaunchTable {
             .into_values()
             .collect()
     }
-    pub(in crate::tui) const fn set_deferred_main_retire(
+    pub(in crate::tui) fn set_deferred_main_retire(
         &mut self,
-        reason: crate::tui::app_manual_session::MainRetireReason,
+        reason: crate::tui::app_manual_session::MainRetirement,
     ) {
         self.deferred_main_retire = Some(reason);
     }
@@ -138,7 +138,7 @@ impl PendingLaunchTable {
 
     pub(in crate::tui) const fn take_deferred_main_retire(
         &mut self,
-    ) -> Option<crate::tui::app_manual_session::MainRetireReason> {
+    ) -> Option<crate::tui::app_manual_session::MainRetirement> {
         self.deferred_main_retire.take()
     }
 

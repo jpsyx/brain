@@ -3007,6 +3007,13 @@ an unsuccessful attempt, instead of waiting for the ordinary 30-second period.
 The queue mutex is released before record I/O, and queued authority remains held
 until the checked cleanup finishes. Other launches and changed rows remain intact.
 
+For every frontend, title mirroring captures the accepted controller's nonce and
+never edits a pending preparation. Main retirement carries that nonce through
+failed shutdown/store retries and refused-stop completion into its transient
+reservation. Interactive replacement releases only the captured reserved launch
+on a worker, with full-row/revision and role/state checks. No transport, grant,
+hook, database schema, or protocol contract changes in this partial F49 unit.
+
 The same storage validation applies to status, server re-registration, receiver
 maintenance, protection checks, recovery, and all ownership mutations. Each read
 or write transaction checks claim keys, values, and orphan references once. Final

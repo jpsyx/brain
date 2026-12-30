@@ -15,7 +15,7 @@ use crate::ownership::schema::RecordError;
 use crate::ownership::service::Scope;
 
 const MAINTENANCE: Duration = Duration::from_secs(30);
-const ABANDONED_RETRY: Duration = Duration::from_secs(1);
+const DEFERRED_RETRY: Duration = Duration::from_secs(1);
 
 /// Nothing starts in this TUI until `recovery` is `None`.
 pub(crate) struct OwnershipWork {
@@ -27,7 +27,7 @@ pub(crate) struct OwnershipWork {
     maintenance: Option<Receiver<Result<(), RecordError>>>,
     reaping: Option<Receiver<()>>,
     due: Option<Instant>,
-    abandoned_retry: Option<Instant>,
+    deferred_retry: Option<Instant>,
     /// The last maintenance could not use the record, and trying again is no help.
     broken: bool,
     /// The person was told that the record cannot be used.
@@ -54,7 +54,7 @@ impl OwnershipWork {
             maintenance: None,
             reaping: None,
             due: None,
-            abandoned_retry: None,
+            deferred_retry: None,
             broken: false,
             told: false,
             #[cfg(test)]
@@ -170,7 +170,7 @@ impl OwnershipWork {
     }
 
     /// Finish rotations and clear what is proven stopped every 30 seconds.
-    /// New abandonment wakes this worker early; unsuccessful drains back off.
+    /// Queued ownership changes wake this worker early; unsuccessful drains back off.
     /// Returns what to tell the person, once, if the record cannot be used until
     /// the computer restarts.
     pub(crate) fn poll_maintenance(
@@ -184,17 +184,17 @@ impl OwnershipWork {
                 Err(TryRecvError::Disconnected) => {
                     crate::logging::log("ownership maintenance ended without a result");
                     self.maintenance = None;
-                    self.abandoned_retry = Some(now + ABANDONED_RETRY);
+                    self.deferred_retry = Some(now + DEFERRED_RETRY);
                     return None;
                 }
                 Ok(result) => result,
             };
             self.maintenance = None;
-            self.abandoned_retry = self
+            self.deferred_retry = self
                 .ownership
                 .as_ref()
-                .filter(|ownership| ownership.has_abandoned())
-                .map(|_| now + ABANDONED_RETRY);
+                .filter(|ownership| ownership.has_deferred_updates())
+                .map(|_| now + DEFERRED_RETRY);
             return self.tell(result);
         }
         let ownership = self.ownership.as_ref()?;
@@ -202,7 +202,7 @@ impl OwnershipWork {
             return None;
         }
         let cleanup_due =
-            self.abandoned_retry.is_none_or(|due| now >= due) && ownership.has_abandoned();
+            self.deferred_retry.is_none_or(|due| now >= due) && ownership.has_deferred_updates();
         if self.due.is_some_and(|due| now < due) && !cleanup_due {
             return None;
         }
@@ -276,7 +276,7 @@ impl OwnershipWork {
             maintenance: None,
             reaping: None,
             due: None,
-            abandoned_retry: None,
+            deferred_retry: None,
             broken: false,
             told: false,
             receiver_status_read: None,

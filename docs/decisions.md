@@ -8561,3 +8561,33 @@ newer reservation. `sync_manual_session_title` targets an instance, which could
 likewise change a newer preparation's exact snapshot. Their continuation must
 carry exact targets and cancellation/version ordering through the spawn/cleanup
 handoff; this unit introduces no second authority registry to approximate that.
+
+
+## Keep deferred title and reservation work on the originating launch (F49, second unit)
+
+A title belongs to the controller that was active when the rename was accepted.
+The UI therefore captures its existing bundle nonce and queues intent in
+`ownership/updates.rs`. The accepted-launch path supplies that same identity
+before attaching an Additional controller. Pending preparations keep their exact
+claim snapshots intact and receive the latest saved title after accepted spawn.
+
+Main's workspace reservation previously retained only its native binding and
+retired admission generation. Its original machine launch identity would be lost
+when a stopped controller was discarded. `MainRetirement` now carries that nonce
+through deferred finalization; the existing refused-stop result carries it too.
+`MainReservation` keeps it transiently. An interactive release captures this
+nonce from the triggering reservation instead of selecting all Reserved rows at
+worker execution time. Final ordered quit retains its existing whole-TUI release.
+
+The shared update queue retains at most one intent per launch. Supersession
+cancels an old attempt, including while SQLite is busy. The worker compares a full
+row and revision after acquiring the writer, checks cancellation, and only then
+writes. A stale snapshot retries the same nonce with fresh role/state checks;
+missing, foreign, or inapplicable targets are discarded. An unavailable original
+record retains intent. The queue uses the existing next-tick maintenance wake and
+one-second retry backoff, and never holds its mutex over record I/O.
+
+This second corrective unit leaves interactive spawn and close ownership waits
+pending. It changes their metadata handoff only, preserving final grant checks,
+transport behavior, cancellation generations, uncertain cleanup custody, and
+ordered final quit. No schema, dependency, or wire changes are required.

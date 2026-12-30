@@ -101,7 +101,8 @@ a stale handle reports `That session has already closed.` without falling
 through to a newer occupant. The rename input is prefilled and accepts
 printable single-line text, Backspace, and `Ctrl+U` (clear). Enter validates
 and saves the trimmed title; invalid input remains visible with an inline
-error. Esc and `Ctrl+C` cancel these modals. Panel accelerators are captive
+error. The saved title and tab update immediately; the ownership display updates
+on a worker for that same launch, without waiting on the machine record. Esc and `Ctrl+C` cancel these modals. Panel accelerators are captive
 while a picker or rename input is open; `Ctrl+Q` retains app-level quit with
 the same pending-task save guard.
 Manual launch, persistence, and close errors remain in the shared banner until

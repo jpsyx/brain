@@ -3,6 +3,8 @@ use crate::ownership::model::{LaunchState, SessionRole};
 
 mod claim_storage;
 mod pending_rename;
+mod reservation_responsiveness;
+mod title_responsiveness;
 
 #[test]
 fn a_live_owner_prevents_fresh_replacement_when_the_frontend_declines_resume() {
@@ -84,7 +86,7 @@ fn main_records_every_frontend_and_reserves_until_runtime_shutdown() {
 #[test]
 fn fresh_main_releases_the_closed_conversation() {
     let temporary = tempfile::tempdir_in("/tmp").unwrap();
-    let (mut app, _mine) = test_app_with_ownership(&temporary, AgentKind::Claude);
+    let (mut app, mine) = test_app_with_ownership(&temporary, AgentKind::Claude);
     app.brain
         .replace_brain_transport(TransportRecording::default().transport());
     assert!(app.open_or_focus_brain(None));
@@ -93,6 +95,12 @@ fn fresh_main_releases_the_closed_conversation() {
     app.brain
         .replace_brain_transport(TransportRecording::default().transport());
     assert!(app.open_or_focus_brain(None));
+    assert!(
+        owned_launches(&temporary)
+            .iter()
+            .any(|row| { row.native_id == first && row.state == LaunchState::Reserved })
+    );
+    mine.maintain(|_| None).unwrap();
     let rows = owned_launches(&temporary);
     assert_eq!(rows.len(), 1);
     assert_ne!(rows[0].native_id, first);
@@ -102,7 +110,7 @@ fn fresh_main_releases_the_closed_conversation() {
 fn additional_rename_and_close_update_the_machine_record_for_every_frontend() {
     for kind in AgentKind::ALL {
         let temporary = tempfile::tempdir_in("/tmp").unwrap();
-        let (mut app, _mine) = test_app_with_ownership(&temporary, kind);
+        let (mut app, mine) = test_app_with_ownership(&temporary, kind);
         // Config refresh must preserve the ownership context.
         app.context = app.context.replacing_config(app.context.config().clone());
         app.brain
@@ -117,6 +125,8 @@ fn additional_rename_and_close_update_the_machine_record_for_every_frontend() {
         );
         assert_eq!(rows[0].native_id.is_some(), kind != AgentKind::Codex);
         app.rename_manual_session(tab, &name("Accounts")).unwrap();
+        assert_eq!(app.active_brain_tab_title(), Some("Accounts"));
+        mine.maintain(|_| None).unwrap();
         assert_eq!(owned_launches(&temporary)[0].tab_title, "Accounts");
         app.close_manual_session(tab);
         assert!(owned_launches(&temporary).is_empty());

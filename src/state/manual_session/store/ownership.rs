@@ -71,6 +71,7 @@ pub(crate) struct MainReservation {
     pub(crate) scope: SessionScope,
     pub(crate) pid: i32,
     pub(crate) retired_generation: u64,
+    pub(crate) ownership_nonce: Option<String>,
 }
 
 impl MainReservation {
@@ -86,6 +87,7 @@ impl MainReservation {
             scope,
             pid,
             retired_generation,
+            ownership_nonce: None,
         }
     }
 }

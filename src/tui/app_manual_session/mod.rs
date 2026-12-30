@@ -14,4 +14,4 @@ pub(in crate::tui) use history::MainHistoryState;
 pub(in crate::tui) use launch::ManualLaunchTarget;
 #[cfg(test)]
 pub(in crate::tui) use manual_set::ManualSetIntent;
-pub(in crate::tui) use retire::MainRetireReason;
+pub(in crate::tui) use retire::{MainRetireReason, MainRetirement};

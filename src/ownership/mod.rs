@@ -15,6 +15,9 @@ pub mod report;
 pub mod schema;
 pub mod service;
 pub mod store;
+mod updates;
+#[cfg(test)]
+mod updates_tests;
 mod witness;
 
 #[cfg(test)]

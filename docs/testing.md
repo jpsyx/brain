@@ -2501,6 +2501,14 @@ one worker. Maintenance controls prove next-tick cancellation cleanup permits
 another TUI to reuse the conversation before the periodic deadline, and a held
 writer produces a one-second retry backoff. Title/reservation and interactive spawn/close waits remain outside
 this first corrective unit.
+The second F49 unit holds both a machine writer and a maintenance-owned record
+mutex during a real rename followed by a search key, for all three frontends.
+The reservation-release callback receives the same writer/key check, with a
+separate newer reservation required to survive. Retry controls carry the original
+nonce through failed transport shutdown and failed workspace finalization. Store
+controls cover superseded intent after a writer wait, complete row/revision
+comparison, newer preparations of the same instance, original-record restoration,
+and ordered leave. Interactive spawn/close responsiveness remains pending.
 The only excluded broad TUI case remains the accepted-base
 `localized_attachment_prompts_are_bounded_after_final_paths_for_every_frontend_and_history`
 command-size failure documented in the Task 7 plan.

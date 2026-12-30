@@ -27,6 +27,7 @@ impl Suspended {
 
 pub(super) struct RefusedStop {
     record: AdmissionRecord,
+    ownership_nonce: Option<String>,
     controller: Arc<Mutex<Option<Suspended>>>,
     worker: Receiver<bool>,
     shutdown_complete: bool,
@@ -102,14 +103,19 @@ impl BrainPanelState {
             BrainTab::Main => self.main.take().map(Suspended::Main),
             BrainTab::Session(id) => self.session_tabs.suspend(id).map(Suspended::Session),
         };
-        let Some(suspended) = suspended else {
+        let Some(mut suspended) = suspended else {
             return false;
         };
+        let ownership_nonce = suspended
+            .controller_mut()
+            .watched_launch()
+            .map(|launch| launch.nonce);
         let _ = self.admissions.mark_closing(record.handle);
         let controller = Arc::new(Mutex::new(Some(suspended)));
         let worker = RefusedStop::start(&controller);
         self.refused_stops.push(RefusedStop {
             record,
+            ownership_nonce,
             controller,
             worker,
             shutdown_complete: false,
@@ -142,7 +148,7 @@ impl BrainPanelState {
             })
     }
 
-    pub(in crate::tui) fn poll_refused_stops(&mut self) -> Vec<AdmissionRecord> {
+    pub(in crate::tui) fn poll_refused_stops(&mut self) -> Vec<(AdmissionRecord, Option<String>)> {
         let mut completed = Vec::new();
         for mut stop in std::mem::take(&mut self.refused_stops) {
             if !stop.shutdown_complete {
@@ -160,7 +166,7 @@ impl BrainPanelState {
                 }
             }
             if self.restore_refused_stop(&stop) {
-                completed.push(stop.record);
+                completed.push((stop.record, stop.ownership_nonce));
             } else {
                 // Keep the entire old slot for orderly cleanup, never in a new admission.
                 self.refused_stops.push(stop);

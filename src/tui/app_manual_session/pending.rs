@@ -237,6 +237,7 @@ impl App {
         let mut main_finalize_attempted = false;
         let mut additional_attempted = std::collections::BTreeSet::new();
         for mut item in retained {
+            let ownership_nonce = item.controller.watched_launch().map(|launch| launch.nonce);
             let shutdown_err = item.controller.shutdown().err();
             if shutdown_err.is_some() || item.controller.has_pending_cleanup() {
                 let err = shutdown_err.unwrap_or_else(|| {
@@ -257,10 +258,12 @@ impl App {
                     PendingLaunchTarget::Main => {
                         main_finalize_attempted = true;
                         let old_handles = self.brain.projected_handles();
-                        let reason = self
-                            .brain
-                            .take_deferred_main_retire()
-                            .unwrap_or(super::retire::MainRetireReason::StartupFailed);
+                        let reason = self.brain.take_deferred_main_retire().unwrap_or(
+                            super::MainRetirement {
+                                reason: super::retire::MainRetireReason::StartupFailed,
+                                ownership_nonce,
+                            },
+                        );
                         if !self.finalize_main_retirement(reason, &old_handles) {
                             errors.push(crate::agent::AgentError::Frontend(
                                 "deferred main session retirement still pending after store error"

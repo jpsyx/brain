@@ -1,7 +1,7 @@
 //! Stopping a launch that may not have its conversation, and going back.
 
 use crate::tui::App;
-use crate::tui::app_manual_session::{MainRetireReason, ManualLaunchTarget};
+use crate::tui::app_manual_session::{MainRetireReason, MainRetirement, ManualLaunchTarget};
 use crate::tui::model::BrainTab;
 use crate::tui::state::{AdditionalRetireKind, AdmissionKind, AdmissionPhase, StoppedNote};
 
@@ -62,7 +62,7 @@ impl App {
     }
 
     pub(super) fn finish_refused_stops(&mut self) {
-        for record in self.brain.poll_refused_stops() {
+        for (record, ownership_nonce) in self.brain.poll_refused_stops() {
             if self.brain.admissions().handle_for_tab(record.handle.tab) != Some(record.handle) {
                 continue;
             }
@@ -71,7 +71,13 @@ impl App {
                     let _ = self.brain.take_main_controller_only();
                     self.brain.disarm_resume_arrival();
                     let handles = self.brain.projected_handles();
-                    self.finalize_main_retirement(MainRetireReason::Refused, &handles);
+                    self.finalize_main_retirement(
+                        MainRetirement {
+                            reason: MainRetireReason::Refused,
+                            ownership_nonce,
+                        },
+                        &handles,
+                    );
                 }
                 (AdmissionKind::Manual(id), BrainTab::Session(tab)) => {
                     let kind = self

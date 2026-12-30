@@ -4,6 +4,7 @@ mod claims;
 mod launches;
 mod read;
 mod tuis;
+mod updates;
 
 pub use claims::{ClaimOutcome, Expected};
 pub use read::Contents;

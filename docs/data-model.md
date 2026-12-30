@@ -3602,6 +3602,22 @@ ordered final leave retry this custody, including when another drain is active.
 The TUI wakes its existing maintenance worker on the next tick when custody is
 queued; an unsuccessful drain backs off for one second before retrying.
 
+Title updates and interactive reserved-Main releases use a separate coalesced
+queue in `ownership/updates.rs`, keyed by the originating launch nonce, never by
+an instance lookup performed later. Main retirement captures this nonce before
+discarding its controller; deferred retirement and refused-stop completion carry
+it into the transient `MainReservation.ownership_nonce`. This adds no persisted
+column or protocol field.
+
+Each worker attempt reads that same launch and requires this TUI plus the
+appropriate role/state: Additional in Spawning/Running for title changes, Main
+in Reserved for release. The write transaction compares the complete captured
+row and revision, then checks cancellation after acquiring SQLite's writer. A
+changed snapshot makes that attempt a no-op; a later attempt still targets only
+the original nonce and rechecks its role/state. Replacing queued intent cancels
+the older attempt. Missing or damaged original records retain intent for retry.
+Maintenance wakes promptly for this queue too, and ordered final leave drains it.
+
 
 ### TUI ownership context and launch names (Task 7)
 

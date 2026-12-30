@@ -36,9 +36,9 @@ impl App {
         let spawned = self
             .brain
             .active_controller_mut(BrainTab::Session(tab_id))
-            .is_some_and(|controller| controller.active_lifecycle_dir().is_some());
-        if spawned {
-            self.sync_manual_session_title(&record);
+            .and_then(|controller| controller.watched_launch());
+        if let Some(launch) = spawned {
+            self.sync_manual_session_title(&launch.nonce, &record);
         }
         self.brain
             .rename_manual_session(tab_id, &record)
@@ -50,11 +50,9 @@ impl App {
             })
     }
 
-    pub(super) fn sync_manual_session_title(&self, record: &ManualSessionRecord) {
-        if let Some(ownership) = self.context.ownership()
-            && let Err(error) = ownership.rename(record.id.as_str(), record.name.as_str())
-        {
-            crate::logging::log(format!("ownership tab rename failed: {error:?}"));
+    pub(super) fn sync_manual_session_title(&self, nonce: &str, record: &ManualSessionRecord) {
+        if let Some(ownership) = self.context.ownership() {
+            ownership.defer_title(nonce, record.name.as_str());
         }
     }
 
