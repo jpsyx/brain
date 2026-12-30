@@ -33,15 +33,15 @@ pub(crate) use pending::{
     SettledPendingLaunch, SettledSkillLaunch,
 };
 
-#[cfg(test)]
-pub(crate) use sessions::RemovedManualSession;
 use sessions::SessionTabs;
 pub(crate) use sessions::{
     CloseTarget, ManualSessionObservation, ManualSessionTabIdExhausted, RECEIVER_CLOSE_WARNING,
     ReceiverRunObservation, ReceiverRunPoll, ReceiverRunPollError, ReceiverRunReservation,
     ReceiverRunTabError, RemovedReceiverRun, RemovedSkillSession, SessionCloseEntry,
-    SessionPaletteEntry, SessionRenameEntry, SkillSessionObservation, SkillSessionTabIdExhausted,
+    SessionPaletteEntry, SessionRenameEntry, SkillSessionObservation,
 };
+#[cfg(test)]
+pub(crate) use sessions::{RemovedManualSession, SkillSessionTabIdExhausted};
 
 pub(crate) struct BrainPanelStateInit {
     pub(crate) instance: String,
@@ -337,8 +337,8 @@ impl BrainPanelState {
         self.pending_launches.cancel_target(target);
     }
 
-    pub(crate) fn cancel_all_pending_launches(&mut self) {
-        self.pending_launches.cancel_all();
+    pub(crate) fn cancel_all_pending_launches(&mut self) -> Vec<String> {
+        self.pending_launches.cancel_all()
     }
 
     #[cfg(test)]
@@ -527,10 +527,6 @@ impl BrainPanelState {
 
     pub(crate) fn take_pending_skill_token(&mut self, key: SkillSessionKey) -> Option<String> {
         self.pending_launches.take_pending_skill_token(key)
-    }
-
-    pub(crate) fn drain_pending_skill_tokens(&mut self) -> Vec<String> {
-        self.pending_launches.drain_pending_skill_tokens()
     }
 
     /// Manual session IDs currently owned by this TUI process (live or closing
@@ -908,6 +904,7 @@ impl BrainPanelState {
                             target: pending::PendingLaunchTarget::Additional(target_key),
                             controller,
                             manual_cleanup: None,
+                            skill_cleanup: None,
                         });
                 }
                 return Err(ManualSessionTabIdExhausted);
@@ -1155,11 +1152,14 @@ impl BrainPanelState {
         self.session_tabs.skill_session_observations()
     }
 
+    /// A running or starting Skill can be focused again. A Closing admission
+    /// without an attached controller is projected only for cleanup.
     #[must_use]
     pub(crate) fn skill_session_id(&self, key: SkillSessionKey) -> Option<SessionTabId> {
         self.session_tabs.skill_session_id(key).or_else(|| {
             self.admissions
                 .find_by_kind(&admission::AdmissionKind::Skill(key))
+                .filter(|entry| entry.phase != admission::AdmissionPhase::Closing)
                 .and_then(|entry| match entry.handle.tab {
                     BrainTab::Session(id) => Some(id),
                     BrainTab::Main => None,
@@ -1187,6 +1187,7 @@ impl BrainPanelState {
         self.skill_session_id(key).is_some()
     }
 
+    #[cfg(test)]
     pub(crate) fn add_skill_session_at(
         &mut self,
         key: SkillSessionKey,
@@ -1207,6 +1208,7 @@ impl BrainPanelState {
                             target: pending::PendingLaunchTarget::Skill(key),
                             controller,
                             manual_cleanup: None,
+                            skill_cleanup: None,
                         });
                 }
                 return Err(SkillSessionTabIdExhausted);
@@ -1345,6 +1347,7 @@ impl BrainPanelState {
                 target: pending::PendingLaunchTarget::Main,
                 controller,
                 manual_cleanup: None,
+                skill_cleanup: None,
             });
         }
         let (tab_errors, failed_tabs) = self.session_tabs.shutdown_controllers();

@@ -3541,6 +3541,16 @@ identity metadata. One checked counter therefore spans all three variants and
 never reuses an ID. The rendered strip, `Alt+<digit>` slots, and the `Alt+[` /
 `Alt+]` cycle all consume that same insertion order.
 
+**Why final Skill spawn retains its admission and signal.** Preparation alone
+does not remove the final ownership waits from the event loop. The shared
+controller worker performs those waits, while a role-owned handoff guards the
+possible child and its exact cleanup identity. A result may be adopted only by
+its original authorized Starting handle and token. This prevents late results
+from allocating a replacement tab or retiring a newer run. Completion published
+before adoption remains valid. Cancellation retires only that run's slot
+before waiting for a worker. Keeping the token available for comparison until
+confirmed stop protects a replacement even when shutdown needs several tries.
+
 **Why one collection with distinct metadata.** Controller ownership,
 allocation failure cleanup, title ordering, active-controller lookup, and shell
 shutdown are shared by Additional Manual, Skill, and Receiver tabs. Duplicating those mechanics

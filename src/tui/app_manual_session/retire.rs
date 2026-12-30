@@ -173,6 +173,7 @@ impl App {
                             target: PendingLaunchTarget::Main,
                             controller: failed_controller,
                             manual_cleanup: None,
+                            skill_cleanup: None,
                         });
                 }
                 if let Some(error) = shutdown_err {

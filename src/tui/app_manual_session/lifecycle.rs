@@ -124,6 +124,7 @@ impl App {
                             target,
                             controller: failed_controller,
                             manual_cleanup: None,
+                            skill_cleanup: None,
                         });
                 }
                 if let Some(detail) = detail {
@@ -278,6 +279,7 @@ impl App {
                             target: PendingLaunchTarget::Additional(manual_id.as_str().to_owned()),
                             controller: failed_controller,
                             manual_cleanup: None,
+                            skill_cleanup: None,
                         });
                 }
                 return Err(shutdown_err.map_or_else(

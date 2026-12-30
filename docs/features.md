@@ -182,6 +182,10 @@ add / edit / delete. Each entry contributes:
 Pick that row in the palette (`Ctrl+P`) and the session starts in a new tab.
 **While it runs, its row disappears**, so the same session can't be started
 twice. Several *different* skill sessions can run at once, each in its own tab.
+Final startup runs on a worker, so ownership contention leaves navigation
+responsive. Closing a Skill during this step cancels the run and immediately
+retires its completion signal. The tab stays Closing until the worker and any
+child settle. The same definition cannot start again during that cleanup.
 
 **Switching tabs.** Cycle with **`Alt+[`** / **`Alt+]`** (previous / next) from
 either panel; the panel shows a `1 Brain` · `2 Daily triage` · `3 Email triage` …

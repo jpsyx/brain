@@ -1164,6 +1164,19 @@ ID replaces the prior workspace reservation only after exact lock validation.
 Final quit cancels and collects all issued work before releasing session locks.
 A startup unwind before runtime assembly also drains outstanding manual spawns.
 
+Skill uses the same worker through `app_skill_session/issued.rs`. The handoff
+preserves the original key, handle, generation, definition, completion token
+and focus intent. Only the same authorized Starting admission can accept the
+controller. Adoption preserves an early completion signal and never allocates
+a fallback tab. Close retires that run's signal slot immediately and keeps the
+tab Closing until the worker and child settle. An unattached Closing tab
+remains visible for cleanup but cannot be focused as a running Skill. Its
+key also blocks a duplicate prompt through the Main fallback. Failed, stale
+or interrupted handoffs pass the controller and `SkillCleanup` to the shared
+shutdown retry queue. Ordered quit and pre-runtime teardown retire the canceled slots before
+joining workers. The pending table keeps each issued token for comparison
+through checked shutdown, so a retry cannot remove a replacement admission.
+
 Owned controllers reject a second spawn while their current lease is held.
 Before a new spawn attempt, `AgentTransport::prepare_spawn` checks transport
 reuse. PTY refusal preserves the existing child, bundle, and owner lock even
@@ -4157,3 +4170,5 @@ pi and delegated receiver bridges accept the same grant version.
 - **Change log (2026-12-30, 0.128.24, partial F49 repair):** Existing receiver cancellation, answer, child-exit and retained launch/recovery cleanup states now use immediate ownership shutdown. Exact tab/job/instance comparisons are shared with ordered shutdown. Pending controller queues retain custody until checked cleanup succeeds; final receiver quit explicitly selects the waiting answer-controller drain. Raw removal and initial failure/replacement handoffs, plus final spawn transitions, remain outstanding.
 
 - **Change log (2026-12-30, 0.128.25, partial F49 repair)** Main and Additional now issue one final spawn off the UI thread. Updated the controller and manual tab flow for cancellation, exact retained cleanup, checked reservation rotation and ordered quit. Skill and receiver issuance, raw receiver removal and manual retry or replacement stops remain separate work.
+
+- **Change log (2026-12-30, 0.128.26, partial F49 repair)** Skill final spawn now uses the shared controller worker. Updated admission checks, early completion, exact signal retirement before shutdown waits, and cleanup retries. Receiver issuance, raw receiver removal and manual retry or replacement stops remain separate work.

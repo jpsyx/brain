@@ -151,15 +151,18 @@ pub(crate) struct ReceiverRunPoll {
     pub(crate) observation: AgentObservationResult,
 }
 
+#[cfg(test)]
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(crate) struct SkillSessionTabIdExhausted;
 
+#[cfg(test)]
 impl std::fmt::Display for SkillSessionTabIdExhausted {
     fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         formatter.write_str("skill-session tab identity exhausted")
     }
 }
 
+#[cfg(test)]
 impl std::error::Error for SkillSessionTabIdExhausted {}
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -265,6 +268,7 @@ impl SessionTabs {
                             ),
                             controller: tab.controller,
                             manual_cleanup: None,
+                            skill_cleanup: None,
                         });
                         continue;
                     }
@@ -273,6 +277,7 @@ impl SessionTabs {
                             target: super::pending::PendingLaunchTarget::Skill(skill.key),
                             controller: tab.controller,
                             manual_cleanup: None,
+                            skill_cleanup: None,
                         });
                         continue;
                     }

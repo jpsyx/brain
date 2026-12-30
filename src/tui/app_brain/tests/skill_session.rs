@@ -2,6 +2,8 @@ use super::*;
 
 use crate::skill_session::SkillSessionKey;
 
+mod issued;
+
 #[derive(Default)]
 struct ExhaustedLaunchObservation {
     token: Option<String>,

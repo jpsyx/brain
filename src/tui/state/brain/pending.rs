@@ -2,6 +2,7 @@
 //! owned by `BrainPanelState`.
 
 pub(crate) mod retired;
+mod skill;
 
 use std::collections::BTreeMap;
 use std::time::Instant;
@@ -40,8 +41,9 @@ pub(crate) struct SettledManualLaunch {
 }
 
 /// Prepared skill-session payload handed back from the worker thread to the
-/// owning TUI thread for fast spawn and tab attachment.
+/// owning TUI thread for spawn issuance against its original admission.
 pub(crate) struct SettledSkillLaunch {
+    pub(crate) handle: crate::tui::model::SessionHandle,
     pub(crate) spec: SkillSessionSpec,
     pub(crate) token: String,
     pub(crate) focus: bool,
@@ -93,6 +95,7 @@ pub(crate) enum MainReadiness {
 pub(crate) struct PendingLaunchTable {
     entries: BTreeMap<PendingLaunchTarget, PendingLaunch<PendingLaunchOutcome>>,
     issued: Vec<crate::tui::app_manual_session::ManualSpawn>,
+    issued_skills: Vec<crate::tui::app_skill_session::SkillSpawn>,
     shutdown_started: bool,
     authorized: BTreeMap<PendingLaunchTarget, u64>,
     readiness: BTreeMap<PendingLaunchTarget, (u64, ReadinessTracker)>,
@@ -122,11 +125,6 @@ impl PendingLaunchTable {
         self.pending_skill_tokens.remove(&key)
     }
 
-    pub(in crate::tui) fn drain_pending_skill_tokens(&mut self) -> Vec<String> {
-        std::mem::take(&mut self.pending_skill_tokens)
-            .into_values()
-            .collect()
-    }
     pub(in crate::tui) fn set_deferred_main_retire(
         &mut self,
         reason: crate::tui::app_manual_session::MainRetirement,
@@ -202,6 +200,15 @@ impl PendingLaunchTable {
                 "a launch for this session is already in progress".to_owned(),
             ));
         }
+        if self
+            .issued_skills
+            .iter()
+            .any(|entry| entry.target == *target)
+        {
+            return Err(AgentError::Frontend(
+                "a launch for this session is already in progress".to_owned(),
+            ));
+        }
         if self.has_retained_failed(target) || deferred_pending {
             return Err(AgentError::Frontend(
                 "previous child cleanup is still pending; shut down the active child before spawning again"
@@ -256,6 +263,11 @@ impl PendingLaunchTable {
                 entry.cancel();
             }
         }
+        for entry in &self.issued_skills {
+            if entry.target == *target {
+                entry.cancel();
+            }
+        }
         if let Some(mut pending) = self.entries.remove(target) {
             pending.cancel();
             if let Some(worker) = pending.take_worker() {
@@ -266,21 +278,34 @@ impl PendingLaunchTable {
         self.retired_workers.drain_finished();
     }
 
-    pub(crate) fn cancel_all(&mut self) {
+    /// Return the exact slots to retire before joining any workers. Issued
+    /// tokens stay in the table for comparison until checked shutdown succeeds.
+    pub(crate) fn cancel_all(&mut self) -> Vec<String> {
+        let mut tokens = Vec::new();
         self.shutdown_started = true;
         self.main_readiness = MainReadiness::NotRequired;
         self.authorized.clear();
         for entry in &self.issued {
             entry.cancel();
         }
-        for (_, mut pending) in std::mem::take(&mut self.entries) {
+        for entry in &self.issued_skills {
+            entry.cancel();
+            tokens.push(entry.token().to_owned());
+        }
+        for (target, mut pending) in std::mem::take(&mut self.entries) {
             pending.cancel();
+            if let PendingLaunchTarget::Skill(key) = target
+                && let Some(token) = self.pending_skill_tokens.remove(&key)
+            {
+                tokens.push(token);
+            }
             if let Some(worker) = pending.take_worker() {
                 self.retired_workers.push(worker);
             }
         }
         self.readiness.clear();
         self.retired_workers.drain_finished();
+        tokens
     }
 
     pub(crate) fn drain_retired_workers(&mut self) {
@@ -310,7 +335,7 @@ impl PendingLaunchTable {
 
     #[must_use]
     pub(crate) fn has_pending(&self) -> bool {
-        !self.entries.is_empty() || !self.issued.is_empty()
+        !self.entries.is_empty() || !self.issued.is_empty() || !self.issued_skills.is_empty()
     }
 
     #[must_use]
@@ -455,6 +480,11 @@ impl super::BrainPanelState {
             .issued
             .iter()
             .any(|entry| entry.target == *target && entry.is_finished())
+            || self
+                .pending_launches
+                .issued_skills
+                .iter()
+                .any(|entry| entry.target == *target && entry.is_finished())
     }
 
     pub(in crate::tui) fn rename_issued_manual(
@@ -519,14 +549,15 @@ impl super::BrainPanelState {
             })
     }
 
-    pub(in crate::tui) fn needs_manual_spawn_teardown(&self) -> bool {
+    pub(in crate::tui) fn needs_spawn_teardown(&self) -> bool {
         let table = &self.pending_launches;
         !table.issued.is_empty()
+            || !table.issued_skills.is_empty()
             || (!table.shutdown_started
                 && table
                     .retained_failed
                     .iter()
-                    .any(|item| item.manual_cleanup.is_some()))
+                    .any(|item| item.manual_cleanup.is_some() || item.skill_cleanup.is_some()))
     }
 }
 

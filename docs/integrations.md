@@ -810,6 +810,16 @@ delivery bypass or can broaden recipients.
 
 ### Skill-session tabs and their completion signal
 
+Skill preparation and final spawn run off the event loop through the shared
+`AgentController`. `app_skill_session/issued.rs` retains each worker with its
+original key, admitted handle, generation, token, definition and focus intent.
+The UI adopts only that same Starting admission and never allocates a fallback
+tab. An already published legitimate completion survives adoption. Cancellation
+retires the exact slot immediately. Failed, stale or interrupted results retain
+the controller and cleanup identity until checked stop. Normal polling never
+joins an unfinished spawn. Ordered quit and pre-runtime teardown retire the
+canceled slots before joining workers and checking controller shutdown.
+
 A **skill session** runs one prompt in its own ephemeral brain-panel tab
 (`BrainPanelState`, `tui/app_skill_session/`) rather than typing that prompt
 into the main session. Daily triage is the builtin definition (the nudge's **Yes**

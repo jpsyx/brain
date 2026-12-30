@@ -88,6 +88,7 @@ pub(crate) struct RetainedFailedController {
     pub(crate) target: PendingLaunchTarget,
     pub(crate) controller: AgentController,
     pub(crate) manual_cleanup: Option<DeferredManualCleanup>,
+    pub(crate) skill_cleanup: Option<crate::tui::app_skill_session::SkillCleanup>,
 }
 
 /// DB cleanup action to run once an Additional manual session's controller

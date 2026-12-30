@@ -120,38 +120,19 @@ impl App {
     /// Attach a live Skill controller onto its already-admitted `SessionHandle`.
     pub(in crate::tui) fn attach_skill_controller(
         &mut self,
+        handle: SessionHandle,
         key: SkillSessionKey,
         title: String,
         token: String,
         controller: AgentController,
         focus: bool,
-    ) -> Result<SessionHandle> {
+    ) {
         let pending_target = PendingLaunchTarget::Skill(key);
         let deferred = self.brain.take_deferred_focus(&pending_target);
         let old_handles = self.brain.projected_handles();
         let now = self.services.monotonic_now();
-        let handle = if let Some(existing) = self
-            .brain
-            .admissions()
-            .find_by_kind(&AdmissionKind::Skill(key))
-            .map(|entry| entry.handle)
-        {
-            let BrainTab::Session(_) = existing.tab else {
-                anyhow::bail!("skill session admission missing SessionTabId");
-            };
-            self.brain
-                .attach_skill_session_at(existing, key, title, token, controller, now);
-            existing
-        } else {
-            let id = self
-                .brain
-                .add_skill_session_at(key, title, token, controller, now)
-                .map_err(anyhow::Error::from)?;
-            self.brain
-                .admissions()
-                .handle_for_tab(BrainTab::Session(id))
-                .ok_or_else(|| anyhow::anyhow!("skill session handle missing after add"))?
-        };
+        self.brain
+            .attach_skill_session_at(handle, key, title, token, controller, now);
         let new_handles = self.brain.projected_handles();
         let unsuperseded = deferred.is_none_or(|saved| {
             saved.nav_revision == self.shell.navigation_revision() && self.overlay.is_none()
@@ -162,6 +143,5 @@ impl App {
             self.shell.reconcile_brain_tabs(&old_handles, &new_handles);
         }
         self.sync_panel_geometry();
-        Ok(handle)
     }
 }

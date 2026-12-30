@@ -17,7 +17,11 @@
 
 use crate::tui::App;
 
+mod issued;
 mod lifecycle;
+
+pub(crate) use issued::SkillCleanup;
+pub(in crate::tui) use issued::{ReadySkillSpawn, SkillSpawn};
 
 use crate::skill_session::{SkillSessionKey, SkillSessionSpec};
 

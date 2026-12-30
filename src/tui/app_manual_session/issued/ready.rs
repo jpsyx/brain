@@ -157,6 +157,7 @@ impl Drop for ReadyManualSpawn<'_> {
                 target: self.target.clone(),
                 controller,
                 manual_cleanup: Some(handoff.cleanup),
+                skill_cleanup: None,
             });
         if self
             .app

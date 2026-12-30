@@ -136,6 +136,7 @@ impl App {
                                             target: launch_target,
                                             controller: failed_controller,
                                             manual_cleanup: None,
+                                            skill_cleanup: None,
                                         },
                                     );
                                 }

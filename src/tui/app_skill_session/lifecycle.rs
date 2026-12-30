@@ -77,6 +77,11 @@ fn session_transport(app: &mut App) -> Box<dyn crate::agent::AgentTransport> {
 }
 
 impl App {
+    pub(in crate::tui) fn retire_skill_signal(&self, token: &str) {
+        forget_unmet_require(token);
+        crate::skill_session::signal::clear(self.context.workspace(), token);
+    }
+
     /// Start the builtin daily-triage skill session. The Yes-path of the startup
     /// nudge; equivalent to its command-palette row.
     pub(crate) fn open_triage_tab(&mut self) {
@@ -111,6 +116,18 @@ impl App {
             if focus {
                 self.select_brain_tab(BrainTab::Session(id));
             }
+            return;
+        }
+        // A Closing admission or detached controller must also block the
+        // inline fallback when the completion route is unavailable.
+        let pending_target = crate::tui::state::PendingLaunchTarget::Skill(spec.key);
+        if self.brain.has_retained_failed(&pending_target)
+            || self
+                .brain
+                .admissions()
+                .find_by_kind(&crate::tui::state::AdmissionKind::Skill(spec.key))
+                .is_some()
+        {
             return;
         }
         if self.brain.has_pending_skill_key(spec.key) {
@@ -181,7 +198,6 @@ impl App {
         let controller =
             self.controller_for_transport(self.brain.interactive_actor().clone(), transport);
         let budget = crate::agent::Budget::default_now();
-        let pending_target = crate::tui::state::PendingLaunchTarget::Skill(spec.key);
         match self.brain.preflight_pending_launch(&pending_target) {
             Ok(Some(_)) => {
                 if let Some(entry) = self
@@ -200,7 +216,7 @@ impl App {
                 return;
             }
         }
-        let (_handle, launch_generation) =
+        let (handle, launch_generation) =
             match self.admit_skill_launch_with_focus(spec.key, &spec.title, focus) {
                 Ok(admitted) => admitted,
                 Err(error) => {
@@ -242,6 +258,7 @@ impl App {
                 match controller.prepare_launch(&controlled_request) {
                     Ok(prepared) => Ok(crate::tui::state::PendingLaunchOutcome::Skill(Box::new(
                         crate::tui::state::SettledSkillLaunch {
+                            handle,
                             spec: spec_owned,
                             token,
                             focus,
@@ -265,70 +282,6 @@ impl App {
         #[cfg(test)]
         if self.brain.deterministic_pending_drain() {
             self.drain_pending_launches_for_test();
-        }
-    }
-
-    pub(in crate::tui) fn finish_prepared_skill_launch(
-        &mut self,
-        settled: crate::tui::state::SettledSkillLaunch,
-    ) {
-        let crate::tui::state::SettledSkillLaunch {
-            spec,
-            token,
-            focus,
-            mut controller,
-            prepared,
-        } = settled;
-        let _ = self.brain.take_pending_skill_token(spec.key);
-        match controller.spawn_prepared(prepared) {
-            Ok(()) => {
-                if let Err(error) = self.attach_skill_controller(
-                    spec.key,
-                    spec.title.clone(),
-                    token.clone(),
-                    controller,
-                    focus,
-                ) {
-                    crate::logging::log(format!("skill session tab allocation failed: {error}"));
-                    self.rollback_failed_launch_admission(
-                        &crate::tui::state::PendingLaunchTarget::Skill(spec.key),
-                    );
-                    crate::skill_session::signal::clear(self.context.workspace(), &token);
-                    self.status.set_flash(FlashKind::Error(format!(
-                        "{} could not open: {error}",
-                        spec.title
-                    )));
-                    return;
-                }
-                self.brain
-                    .failed_sessions_mut()
-                    .clear_target(&crate::tui::state::FailedSessionTarget::Skill(spec.key));
-                self.status.clear_alert();
-                crate::logging::log(format!(
-                    "skill session opened title={} agent={}",
-                    spec.title,
-                    self.context.agent_kind().label()
-                ));
-            }
-            Err(error) => {
-                let shutdown_failed = controller.shutdown().is_err();
-                if shutdown_failed || controller.has_pending_cleanup() {
-                    // D48 M2-F4: retain unstopped skill controller + owner.lock
-                    // bundle keyed by SkillSessionKey so duplicate launches for
-                    // the same skill are blocked until shutdown confirms exit.
-                    self.brain.retain_failed_controller(
-                        crate::tui::state::RetainedFailedController {
-                            target: crate::tui::state::PendingLaunchTarget::Skill(spec.key),
-                            controller,
-                            manual_cleanup: None,
-                        },
-                    );
-                }
-                self.rollback_failed_launch_admission(
-                    &crate::tui::state::PendingLaunchTarget::Skill(spec.key),
-                );
-                self.handle_failed_skill_launch(&spec, &token, error);
-            }
         }
     }
 
@@ -408,6 +361,10 @@ impl App {
                 && let crate::tui::state::AdmissionKind::Skill(key) = admission.kind
             {
                 let target = crate::tui::state::PendingLaunchTarget::Skill(key);
+                if let Some(token) = self.brain.close_issued_skill_spawn(admission.handle, key) {
+                    self.retire_skill_signal(&token);
+                    return false;
+                }
                 self.brain.cancel_pending_target(&target);
                 if let Some(token) = self.brain.take_pending_skill_token(key) {
                     forget_unmet_require(&token);
@@ -431,6 +388,7 @@ impl App {
                     target: crate::tui::state::PendingLaunchTarget::Skill(removed.key),
                     controller: removed.controller,
                     manual_cleanup: None,
+                    skill_cleanup: None,
                 });
         }
         forget_unmet_require(&removed.token);

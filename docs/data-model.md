@@ -2346,6 +2346,15 @@ position inside the same transaction because removing a neighbor compacts
 the order. The manual and native IDs, role, source and owner still have to match.
 These fields live only in memory.
 
+Issued Skill spawns retain their original `SkillSessionKey`, `SessionHandle`,
+launch generation, definition, completion token and focus intent. The signal slot
+stays live through successful adoption, including completion published before the
+UI collects the result. Cancellation retires that exact slot immediately.
+`SkillCleanup` keeps the original key, handle, generation and token with an
+unadopted controller until confirmed stop. Cleanup checks the current admission
+and pending token before removing the tab. The saved schema and protocol stay
+unchanged.
+
 Each receiver launch also owns a unique canonical UUID `BRAIN_INSTANCE_ID`,
 never the main TUI instance. A fresh launch registers a
 unique placeholder before spawning; a resume launch claims only its exact

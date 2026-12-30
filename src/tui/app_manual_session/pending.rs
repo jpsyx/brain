@@ -18,6 +18,7 @@ impl App {
     pub(in crate::tui) fn poll_pending_launches(&mut self) {
         self.brain.drain_retired_pending_workers();
         self.collect_manual_spawns(false);
+        self.collect_skill_spawns(false);
         self.drain_retained_failed_controllers();
         if !self.services.ownership_recovered() {
             return;
@@ -113,7 +114,7 @@ impl App {
                 }
             }
             Ok(PendingLaunchOutcome::Skill(skill)) => {
-                self.finish_prepared_skill_launch(*skill);
+                self.issue_skill_spawn(*skill, settled.generation);
             }
             Ok(PendingLaunchOutcome::SkillFailed { spec, token, error }) => {
                 let _ = self.brain.take_pending_skill_token(spec.key);
@@ -272,6 +273,10 @@ impl App {
                 self.brain.retain_failed_controller(item);
                 continue;
             }
+            if let Some(cleanup) = &item.skill_cleanup {
+                self.finish_skill_spawn_cleanup(cleanup);
+                continue;
+            }
             if item.manual_cleanup.is_none() {
                 match &item.target {
                     PendingLaunchTarget::Main => {
@@ -363,11 +368,11 @@ impl App {
 
     /// Cancel all in-flight launch preparations during orderly shutdown.
     pub(in crate::tui) fn cancel_pending_launches(&mut self) -> Vec<crate::agent::AgentError> {
-        self.brain.cancel_all_pending_launches();
-        self.collect_manual_spawns(true);
-        for token in self.brain.drain_pending_skill_tokens() {
-            crate::skill_session::signal::clear(self.context.workspace(), &token);
+        for token in self.brain.cancel_all_pending_launches() {
+            self.retire_skill_signal(&token);
         }
+        self.collect_manual_spawns(true);
+        self.collect_skill_spawns(true);
         self.drain_retained_controllers(false)
     }
 

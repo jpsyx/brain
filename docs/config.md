@@ -1190,7 +1190,8 @@ env setters do not bypass startup.
 
 Skill sessions automatically wait for active workspace sync before retrying a contended
 launch. This transient pending state introduces no configuration variable and is not
-persisted across TUI restarts.
+persisted across TUI restarts. The worker that finishes starting a Skill uses
+the accepted definition and prompt for that launch. It needs no extra setting.
 
 
 ### Live ownership

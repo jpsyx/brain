@@ -2551,6 +2551,17 @@ The only excluded broad TUI case remains the accepted-base
 `localized_attachment_prompts_are_bounded_after_final_paths_for_every_frontend_and_history`
 command-size failure documented in the Task 7 plan.
 
+The Skill issued-spawn controls hold the ownership writer and separately the
+maintenance record mutex while dispatching the actual next search key. Across
+Claude, Codex and pi, they cover cancellation before transport entry, during
+entry and with an unread result. They check Closing and duplicate prevention,
+partial failure, panic, abandoned adoption, retained bundle and lease cleanup,
+early completion, stale admissions and pre-runtime teardown. With a writer
+still held, ordered quit must reject a late completion before joining the
+worker. Retrying a failed stop must leave a replacement token and its tab
+intact. These tests use synthetic transports, private fixture homes and the
+real controller and ownership paths.
+
 ### M3 Task 8 hook recovery
 
 `tests/ownership_hooks.rs` runs the real Python hooks against temporary SQLite

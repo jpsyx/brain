@@ -261,11 +261,9 @@ impl App {
 // Startup can unwind before TuiRuntime takes responsibility for ordered quit.
 impl Drop for App {
     fn drop(&mut self) {
-        if self.brain.needs_manual_spawn_teardown() {
+        if self.brain.needs_spawn_teardown() {
             for error in self.cancel_pending_launches() {
-                crate::logging::log(format!(
-                    "manual launch cleanup during teardown failed: {error}"
-                ));
+                crate::logging::log(format!("launch cleanup during teardown failed: {error}"));
             }
         }
     }
