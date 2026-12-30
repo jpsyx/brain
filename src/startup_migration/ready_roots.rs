@@ -22,28 +22,27 @@ pub(super) fn verify_ready_roots<'roots>(
 ) -> Result<Vec<&'roots Path>> {
     let mut install = Vec::new();
     for root in roots {
-        let managed = transition::verify_workspace(root)?;
         if let Some(risk) = Risk::of(root, home)? {
-            if let Some(path) =
-                managed.map_or_else(|| other_write(root, home), |path| Ok(Some(path)))?
-            {
+            if let Some(path) = pending_write(root, home)? {
                 let name = path.strip_prefix(root).unwrap_or(&path);
                 return Err(risk.refusal(root, &format!("write {}", name.display())));
             }
             if upgrades_registry {
                 return Err(risk.refusal(root, "upgrade its workspace registry"));
             }
-        } else if managed.is_some() {
+        } else if transition::verify_workspace(root)? {
             install.push(root.as_path());
         }
     }
     Ok(install)
 }
 
-/// The first file any other step of a start would create or replace in `root`.
-/// Bundled skills are not among them: their installer resolves a link itself
-/// and verifies which workspace it leads to.
-fn other_write(root: &Path, home: &Path) -> Result<Option<PathBuf>> {
+/// The first file a migration would create or replace in `root`. Bundled skills
+/// are not among them: their refresh comes later and refuses a link itself.
+fn pending_write(root: &Path, home: &Path) -> Result<Option<PathBuf>> {
+    if let Some(path) = transition::pending_writes(root)?.into_iter().next() {
+        return Ok(Some(path));
+    }
     Ok(crate::command::server::pending_agent_hook(root, home)?
         .or_else(|| lifecycle::pending_shim(root))
         .or_else(|| capture_directory::missing(root)))

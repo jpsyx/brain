@@ -76,6 +76,9 @@ fn no_managed_file_is_written_through_a_linked_root() {
     fn remove(path: &Path) {
         fs::remove_file(path).unwrap();
     }
+    fn remove_tree(path: &Path) {
+        fs::remove_dir_all(path).unwrap();
+    }
     fn restrict(path: &Path) {
         fs::set_permissions(path, fs::Permissions::from_mode(0o600)).unwrap();
     }
@@ -97,7 +100,10 @@ fn no_managed_file_is_written_through_a_linked_root() {
         bytes.push(b'\n');
         fs::write(path, bytes).unwrap();
     }
-    let changes: [(&str, Change); 9] = [
+    let changes: [(&str, Change); 12] = [
+        (".brain", remove_tree),
+        (".claude", remove_tree),
+        (".codex", remove_tree),
         (".brain/hooks/agent_session_stop_hook.py", remove),
         (".brain/hooks/pi_brain_extension.ts", restrict),
         (".codex/hooks.json", empty),

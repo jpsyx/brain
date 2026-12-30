@@ -8429,7 +8429,9 @@ read-only counterpart that names the first file it would write. The comparison
 is exact, so a settings file that was only reformatted counts as well: Brain
 would rewrite it.
 
-Bundled skills are deliberately left out. Their installer resolves a symlinked
-root itself and verifies the workspace identity behind it before it writes.
+Bundled skills are left out because their refresh, which runs after the
+migrations, already refuses a symlinked root itself. It does so whenever skills
+are due, and every Brain upgrade makes them due. A symlinked root therefore
+works only until the next upgrade; that was already so before 0.125.0.
 Removing leftover OpenCode files is optional, so it skips such a root instead of
 stopping the command.

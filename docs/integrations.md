@@ -2972,8 +2972,11 @@ At startup Brain writes these files, the settings and their lock files, the
 older script names in `.claude/brain-hooks/` and `capture/` only below a root
 that is a real directory of this user. If a root became a symlink after its
 hooks were installed, commands keep working until one of them must be written
-there. Brain then names the file and changes no workspace. Bundled skills have
-their own installer, which resolves the root and verifies its identity.
+there. Brain then names the file and changes no workspace. The skill refresh
+that follows refuses a symlinked root on its own when skills are due, as after
+every upgrade, with `refresh_failed [prepare_package]`. An old flat `env.json`
+that lists no workspaces is the exception to this rule: until Brain converts it,
+the hooks go into the legacy brain root without this check.
 Both ordinary and installer upgrades reconcile each script's mode and
 the rendered `.claude/settings.json` and `.codex/hooks.json` independently.
 On macOS, flags and access controls that prevent a required rename or

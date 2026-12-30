@@ -13,7 +13,7 @@ const fn target_mode(executable: bool) -> u32 {
     if executable { 0o755 } else { 0o644 }
 }
 
-fn already_installed(path: &Path, bytes: &[u8], executable: bool) -> bool {
+pub(super) fn already_installed(path: &Path, bytes: &[u8], executable: bool) -> bool {
     fs::symlink_metadata(path).is_ok_and(|meta| {
         meta.is_file()
             && meta.mode() & 0o777 == target_mode(executable)
@@ -21,17 +21,16 @@ fn already_installed(path: &Path, bytes: &[u8], executable: bool) -> bool {
     })
 }
 
-/// Check that [`atomic_write`] can do its work. Returns whether it has any.
+/// Check that [`atomic_write`] can do its work, if it has any.
 pub(in crate::startup_migration) fn verify_write(
     path: &Path,
     bytes: &[u8],
     executable: bool,
-) -> Result<bool> {
+) -> Result<()> {
     if already_installed(path, bytes, executable) {
-        return Ok(false);
+        return Ok(());
     }
-    destination::verify_replacement(path)?;
-    Ok(true)
+    destination::verify_replacement(path)
 }
 
 pub(in crate::startup_migration) fn atomic_write(

@@ -7,6 +7,7 @@
 
 mod atomic;
 
+use atomic::already_installed;
 pub(in crate::startup_migration) use atomic::{atomic_write, verify_write};
 
 use std::fs::{self, OpenOptions};
@@ -18,6 +19,7 @@ use anyhow::{Context as _, Result, bail};
 use serde_json::Value;
 use sha2::{Digest as _, Sha256};
 
+use super::super::destination;
 use super::recognized_digests::{
     OPENCODE_PLUGIN_PRIOR_SHA256, PI_EXTENSION_PRIOR_SHA256, RECEIVER_BRIDGE_PRIOR_SHA256,
     START_HOOK_PRIOR_SHA256, STOP_HOOK_PRIOR_SHA256,
@@ -75,18 +77,24 @@ const OPENCODE_M2_PREDECESSOR: &[u8] = include_bytes!("../assets/m2/opencode_bra
 const OPENCODE_LAST: &[u8] = include_bytes!("../assets/v0_123_1/opencode_brain_plugin.js");
 
 /// Verify every managed path and every required replacement before the first write.
-/// Returns the first file [`apply_up`] would write, if any.
-pub(in crate::startup_migration) fn verify_workspace(root: &Path) -> Result<Option<PathBuf>> {
-    check_workspace(root, true)
+/// Returns whether [`apply_up`] has anything to write.
+pub(in crate::startup_migration) fn verify_workspace(root: &Path) -> Result<bool> {
+    let pending = pending_writes(root)?;
+    for path in &pending {
+        destination::verify_replacement(path)?;
+    }
+    Ok(!pending.is_empty())
 }
 
 /// The reverse step supplies its own frozen target bytes and checks those writes.
 pub(in crate::startup_migration) fn verify_before_restore(root: &Path) -> Result<()> {
-    check_workspace(root, false).map(drop)
+    pending_writes(root).map(drop)
 }
 
-fn check_workspace(root: &Path, installing_current: bool) -> Result<Option<PathBuf>> {
-    let mut first = None;
+/// Verify every managed path. Returns the files [`apply_up`] would write,
+/// without checking that it can.
+pub(in crate::startup_migration) fn pending_writes(root: &Path) -> Result<Vec<PathBuf>> {
+    let mut pending = Vec::new();
     if !root.is_dir() {
         bail!("workspace root is unavailable: {}", root.display());
     }
@@ -102,8 +110,8 @@ fn check_workspace(root: &Path, installing_current: bool) -> Result<Option<PathB
             asset.current,
             asset.prior_sha256,
         )?;
-        if installing_current && verify_write(&path, asset.current, asset.executable)? {
-            first.get_or_insert(path);
+        if !already_installed(&path, asset.current, asset.executable) {
+            pending.push(path);
         }
     }
     for (rel_json, style) in [
@@ -116,11 +124,11 @@ fn check_workspace(root: &Path, installing_current: bool) -> Result<Option<PathB
         // Validate the JSON shape even when restoring only the scripts.
         replace_managed_event_commands(&mut parsed, style, HookLayout::Private)
             .with_context(|| format!("validate managed hook settings {}", path.display()))?;
-        if installing_current && verify_write(&path, &render_hook_json(&parsed)?, false)? {
-            first.get_or_insert(path);
+        if !already_installed(&path, &render_hook_json(&parsed)?, false) {
+            pending.push(path);
         }
     }
-    Ok(first)
+    Ok(pending)
 }
 
 /// [`verify_before_restore`], plus the OpenCode plugin paths older releases manage.
