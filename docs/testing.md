@@ -2579,6 +2579,14 @@ lines at both sites, and continuous harness noise. They use 100 ms deadlines
 and a two-second watchdog that stops and reaps only its own shell child before
 joining the reader and asserting, so a broken reader cannot strand the test.
 
+The status/release commands and the `ps` probe share a bounded command runner.
+It spools stdout and stderr to anonymous temporary files, polls the owned child
+for exit, and reads both streams within one absolute 20-second deadline. On
+expiry it kills and reaps only that child. The subprocess regressions cover a
+silent live child, an expired output-capture budget, and preservation of both
+streams and a nonzero exit status; the silent fixture has a watchdog that can
+release its stdin before reporting a broken wait.
+
 A test ends only the helpers it holds. Agents end through their guard: with their
 TUI, or when the test clears its own temporary home. A guard outlives every
 process of its agent, and its command names that home, so no such command left
@@ -2599,11 +2607,12 @@ means that nothing was left behind.
 | Compatibility | `tests/live_updates/upgrade.rs`, `tests/startup_migration/live_ownership.rs`, and `control_protocol_v4_wire_fence_rejects_older_registers_and_allows_snapshot` |
 | Read-only commands | `looking_and_refusing_leave_the_record_byte_for_byte` |
 | Bounded synchronization | `helper::deadlines`: silent children, partial lines, and continuous noise cannot extend a wait |
+| Bounded commands | `output::tests`: silent-child cleanup, output-capture deadlines, and stdout/stderr/exit-status preservation |
 
 Run `cargo test --profile fast-test --test ownership_processes`, then repeat it
 20 times with `TMPDIR` pointing to a fresh, private directory. Retain each run's
 exit code and check that no process command still names that directory. The
-suite has thirteen tests and one ignored entry point used only by its helpers.
+suite has sixteen tests and one ignored entry point used only by its helpers.
 
 Negative controls change one production guard at a time, require the named test
 to fail, and restore the production file before proceeding:

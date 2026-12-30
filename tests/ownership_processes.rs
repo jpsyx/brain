@@ -8,6 +8,8 @@
 mod commands;
 #[path = "ownership_processes/helper.rs"]
 mod helper;
+#[path = "ownership_processes/output.rs"]
+mod output;
 
 use std::path::Path;
 use std::time::{Duration, Instant};
@@ -48,10 +50,12 @@ fn identity(nonce: &str, id: &str) -> LaunchIdentity {
 
 /// Whether a process still exists, dead children of this test aside.
 fn runs(pid: u32) -> bool {
-    let output = std::process::Command::new("ps")
-        .args(["-o", "stat=", "-p", &pid.to_string()])
-        .output()
-        .unwrap();
+    let output = output::run(
+        std::process::Command::new("ps").args(["-o", "stat=", "-p", &pid.to_string()]),
+        Instant::now() + WAIT,
+        "process-state probe",
+    )
+    .unwrap();
     let state = String::from_utf8_lossy(&output.stdout);
     !state.trim().is_empty() && !state.trim_start().starts_with('Z')
 }

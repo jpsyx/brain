@@ -3,24 +3,24 @@
 use std::collections::BTreeMap;
 use std::fs;
 use std::path::{Path, PathBuf};
-use std::process::{Command, Stdio};
+use std::process::Command;
+use std::time::Instant;
 
-use super::helper::Tui;
+use super::{WAIT, helper::Tui, output};
 use brain::ownership::schema::record_path;
 
 /// The exit code, and everything the command printed.
 fn brain(home: &Path, arguments: &[&str]) -> (i32, String) {
-    let output = Command::new(env!("CARGO_BIN_EXE_brain"))
+    let mut command = Command::new(env!("CARGO_BIN_EXE_brain"));
+    command
         .args(arguments)
         .env("HOME", home)
         .env_remove("XDG_CONFIG_HOME")
         .env_remove("BRAIN_WORKSPACE")
         .env_remove("BRAIN_WORKSPACE_ID")
         .env("NO_COLOR", "1")
-        .current_dir(home)
-        .stdin(Stdio::null())
-        .output()
-        .unwrap();
+        .current_dir(home);
+    let output = output::run(&mut command, Instant::now() + WAIT, "brain server command").unwrap();
     let mut text = String::from_utf8(output.stdout).unwrap();
     text.push_str(&String::from_utf8(output.stderr).unwrap());
     (output.status.code().unwrap(), text)
