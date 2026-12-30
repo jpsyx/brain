@@ -2,7 +2,7 @@
 
 **Pablo approved this design on December 26, 2026, with one change (H1).** The
 written spec is self-approved by its writer, which is what Pablo chose for this
-job. It is not user-approved. Implementation and acceptance are pending.
+job. It is not user-approved. Implementation is on the milestone branch. Substantive re-review and final acceptance remain pending.
 
 **Revised on December 27, 2026, before implementation.** The Coordinator's review
 of this text found two rules that could free a conversation without proof: how a

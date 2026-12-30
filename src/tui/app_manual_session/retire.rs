@@ -114,8 +114,9 @@ impl App {
     }
 
     pub(in crate::tui) fn reopen_exited_main(&mut self, prompt: Option<&str>) -> bool {
+        let navigation_revision = self.shell.navigation_revision();
         let request = MainReopen {
-            navigation_revision: self.shell.navigation_revision(),
+            navigation_revision,
             prompt: prompt.map(str::to_owned),
         };
         self.retire_or_reopen_main(MainRetireReason::StartupFailed, Some(request))

@@ -798,8 +798,9 @@ Opening the interactive panel is therefore not itself considered active work.
 Receiver work no longer consumes or replaces that panel: every SMS or email job
 gets a separate background controller and PTY. The main-panel Stop response
 still clears only its own active-turn state. A planning or registration failure,
-or a synchronous process-spawn failure, releases its exact remote registration
-and records a durable pre-spawn retry. Post-spawn failures remain fenced.
+or a synchronous process-spawn failure, retains any pending controller custody
+until cleanup is confirmed, then releases its exact remote registration and
+records a durable pre-spawn retry. Post-spawn failures remain fenced.
 
 Receiver behavior is frontend-neutral after authentication. An SMS or email
 job carries the same immutable workspace, actor, channel, response email, and
@@ -1281,9 +1282,10 @@ Which session to run is decided by **saved manual mappings and scoped locks** in
    `BRAIN_RESPONSE_DIR` / `BRAIN_RESPONSE_ID` into the child environment.
    Manual panels use their durable `ManualSessionId` as `BRAIN_INSTANCE_ID`.
    Capability resolution and response identity precede lock acquisition; exact
-   registration or claim precedes process spawn. A synchronous fresh Additional
-   spawn failure atomically rolls back its mapping and fresh native row, while
-   a failed restored launch retains its mapping and releases its exact lock.
+   registration or claim precedes process spawn. After confirmed cleanup, a
+   synchronous fresh Additional spawn failure atomically rolls back its mapping
+   and fresh native row, while a failed restored launch retains its mapping and
+   releases its exact lock. Pending cleanup retains controller custody.
    Live panels carry these as `LaunchRequest::HookMetadata`; the selected
    adapter combines them with trusted workspace identity. `session::env_for`
    remains a compatibility helper for pure callers and tests. Local work uses

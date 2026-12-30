@@ -2248,7 +2248,9 @@ journal for recovery. There is no second success-stamp file or global done marke
   removes only that mapping and releases its native row; explicit Main close or
   established Main exit transitions Main into `MainHistoryState::Reserved`,
   retaining its mapping and exact `locked_pid` until TUI quit.
-- `SessionStore::reap_dead_locks` → on startup, free exact scoped rows whose PID is no
+- `SessionStore::reap_dead_locks` → on startup and on guarded workers after
+  successful clearance or maintenance, saved manual preparation, and applicable
+  refusal judgments, free exact scoped rows whose PID is no
   longer alive (`kill -0`) and whose native conversation and instance are not
   protected by another TUI in the ownership record. An unreadable record protects
   every candidate. The post-recovery pass runs on a worker before new starts.
@@ -3470,8 +3472,10 @@ never stored.
 `Home::receiver_owner` answers the narrower question of which live TUI serves
 one workspace's receiver, and what it is doing, from the record and the live
 locks alone. An unchecked live lock returns unavailable if no live owner is
-found. Receiver registration is a workspace-level observation: it is not
-matched to that TUI ID. Server status matches its registration by TUI ID; for
+found. Receiver status matches the owner against the same-generation server
+registration list by both TUI and workspace ID. An unmatched owner in an
+incomplete list has unknown registration. Server status matches its registration
+by TUI ID; for
 an unlisted TUI, an unreadable workspace registry makes the receiver-enabled
 fallback false.
 

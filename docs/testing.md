@@ -2523,14 +2523,14 @@ worker tests use the same damage cases. Stop-boundary fixtures introduce damage
 after a valid snapshot during a process probe, require no stop request or database
 mutation, and use a zero-wait writer to verify probes run outside transactions.
 These cases use isolated short homes under `/tmp`; no provider is launched.
-The partial F49 responsiveness fixtures gate a status reader and hold an exclusive
+Historically, the partial F49 responsiveness fixtures gate a status reader and hold an exclusive
 ownership writer while dispatching the next real search key. They cover stale
 prepared-launch disposal for Claude, Codex, and pi, concurrent abandonment drains,
 and final leave. Separate status controls require canceled successes and errors to
 preserve later flashes and receiver intent, and coalesce repeated requests behind
 one worker. Maintenance controls prove next-tick cancellation cleanup permits
 another TUI to reuse the conversation before the periodic deadline, and a held
-writer produces a one-second retry backoff. Title/reservation and interactive spawn/close waits remain outside
+writer produces a one-second retry backoff. Title/reservation and interactive spawn/close waits were outside
 this first corrective unit.
 The second F49 unit holds both a machine writer and a maintenance-owned record
 mutex during a real rename followed by a search key, for all three frontends.
@@ -2539,7 +2539,7 @@ separate newer reservation required to survive. Retry controls carry the origina
 nonce through failed transport shutdown and failed workspace finalization. Store
 controls cover superseded intent after a writer wait, complete row/revision
 comparison, newer preparations of the same instance, original-record restoration,
-and ordered leave. Interactive spawn/close responsiveness remains pending.
+and ordered leave. Interactive spawn/close responsiveness was pending at that checkpoint.
 The third partial F49 unit holds an exclusive writer or a maintenance-owned mutex
 through actual Main, Additional and Skill close, bulk preserve-close, cleanup
 polling and the next search key. It requires automatic settlement after release,
@@ -2548,7 +2548,7 @@ that waits for pending cleanup. Controller controls introduce contention after
 transport exit for every role and distinguish lost/damaged records. Immediate
 record tests preserve the previous timeout through success, error and unwind,
 and retain pre/post authority and damaged-content checks. Receiver cleanup and
-spawn/launch-error handoff responsiveness remain outstanding.
+spawn/launch-error handoff responsiveness were outstanding at that checkpoint.
 The fourth partial F49 unit exercises active Email/SMS cancellation and answer
 cleanup for Claude, Codex and pi under both a held writer and maintenance-owned
 mutex. Synthetic native bindings and delivery acknowledgments preserve the
@@ -2559,7 +2559,7 @@ of a stale close against the next receiver. Further cases cover retained ordinar
 launch failure, detached and tabbed recovery cleanup, ordinary process exit, and
 pre-spawn recovery cleanup alongside an abandoned preparation. Final quit must
 wait for cancellation and answer cleanup. Initial launch failure and replacement
-handoffs, raw receiver removal, and final spawn waits remain outside this unit.
+handoffs, raw receiver removal, and final spawn waits were outside this unit.
 The ordinary unstarted-receiver controls in
 `receiver_ownership_pending/unstarted.rs` hold either the machine writer or the
 maintenance record mutex while rejecting an actual probe or registration,
@@ -2568,9 +2568,7 @@ and SMS on every frontend and requires the next search key before releasing the
 record. No controller has entered preparation or transport spawn. The checks
 preserve unrelated abandoned-claim custody, one transport stop, exact registration
 cleanup and the existing job state and retry count.
-The only excluded broad TUI case remains the accepted-base
-`localized_attachment_prompts_are_bounded_after_final_paths_for_every_frontend_and_history`
-command-size failure documented in the Task 7 plan.
+The historical attachment command-size failure was subsequently fixed and passed. Task 22 focused proof at 320f1f45 had no exclusions.
 
 The Skill issued-spawn controls hold the ownership writer and separately the
 maintenance record mutex while dispatching the actual next search key. Across
@@ -2684,13 +2682,12 @@ TUI tests hold startup recovery explicitly, exercise manual/skill and receiver
 start gates, and retain pending ordinary/recovery preparations through record loss
 and restoration. The post-recovery lock reap completes on a worker before starts.
 The task gate runs focused state, agent and TUI tests, construction/aggregate/
-dependency/module boundaries and strict all-target Clippy. The existing exact
-attachment command-size baseline exception remains the sole broad-TUI exclusion.
+dependency/module boundaries and strict all-target Clippy. The attachment command-size baseline exception was later resolved and was not excluded from Task 22 proof.
 No live-provider matrix or full-suite gate is part of this task.
 
 Task 11 refusal coverage uses temporary SQLite ownership records and simulated transports, without real providers. Split poll/application regressions atomically replace a refusal with the same payload across Main, Additional, Skill, Email, and SMS for every frontend. They require stale rejection without shutdown, a fresh judgment of the current report, and exactly one accepted shutdown. Removed-publication and changed-admission controls likewise preserve later judgment; existing gated and failed-shutdown cases retain cleanup custody. Controller tests validate the actual hook format and same-payload replacement safety. TUI cases check manual reopen, tab retention and close, skill close-only behavior, receiver exit, stale launches, record damage, and retained shutdown failures. A channel-gated transport proves shutdown waits run off the event loop while ownership and the exact admission remain held. All frontend-sensitive cases cover Claude, Codex, and pi.
 
-Task 11 continuation regressions cover late restoration after admission replacement/removal, retained custody after failed cleanup, and quit during pending receiver refusal. Email and SMS both exercise normal exit and pending quit for every frontend. A disconnected judgment check must retry to a record-verified result. Quit-cancellation regressions hold a real absent-cleanup worker behind a SQLite writer and verify its registration and files survive, while the pending refused controller retains custody; delivery-boundary assertions also require cancellation of answer and start-notice workers. Verification remains focused: refusal, controller, receiver and TUI tests, shortcut and architecture boundaries, applicable hook/controller integration, and strict release all-target Clippy; the exact documented attachment exclusion remains unchanged.
+Task 11 continuation regressions cover late restoration after admission replacement/removal, retained custody after failed cleanup, and quit during pending receiver refusal. Email and SMS both exercise normal exit and pending quit for every frontend. A disconnected judgment check must retry to a record-verified result. Quit-cancellation regressions hold a real absent-cleanup worker behind a SQLite writer and verify its registration and files survive, while the pending refused controller retains custody; delivery-boundary assertions also require cancellation of answer and start-notice workers. Verification remains focused: refusal, controller, receiver and TUI tests, shortcut and architecture boundaries, applicable hook/controller integration, and strict release all-target Clippy; the historical attachment exclusion was later resolved before Task 22.
 
 ### Live ownership tests
 
@@ -2925,3 +2922,5 @@ and server generation after its neighbor quits. It observes registration
 while the departing guard still lives, requires the final server process to
 exit, and checks that a browser-only habits lease keeps that same generation
 serving HTTP until `habits kill`.
+
+**Reconciliation (2026-12-30):** The partial F49 paragraphs above describe their individual historical checkpoints, not current outstanding scope. Later accepted units cover interactive spawn and close, receiver cleanup, and issued handoffs. F64 fixtures cover guarded reaping after clearance, maintenance, manual preparation and refusal, including protected rows and workspace error feedback. The whole milestone gate and substantive re-review remain pending.

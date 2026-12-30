@@ -9304,7 +9304,7 @@ help-me-pick: implement L3 (hours=2 cause=known material=familiar stakes=high ve
 - Modify: `src/ownership/model.rs`, `src/server/control/{mod,protocol,client,heartbeat,status,server}.rs`, `src/server/control/server/{registration,shared_request}.rs`, `src/server/lifecycle/{mod,lease}.rs`, `src/server/lifecycle/table.rs`, `src/server/lifecycle/table/{mutation,status,transition}.rs`, `src/tui/runtime/builder.rs`, `src/command/server/habits.rs`, `src/startup_migration/compat.rs`, `docs/{architecture,integrations,features,decisions}.md`
 - Test: `src/server/lifecycle/table/tests/registration.rs`, `src/server/control/server/tests.rs`, `src/server/receiver/dispatch/tests/late_revocation_{support,runner,runner_support}.rs`, `src/server/receiver/dispatch/tests/late_revocation_sections/control_revocation.rs`, `tests/server_control/{codec,registration,support}.rs`, `tests/server_lifecycle/support.rs`, `tests/receiver_workspace_support/{fixture_support.rs,dual_fixture/server.rs}`, `tests/habits_workspace_routing/{support,takeover}.rs`, `tests/startup_migration/session_grant.rs`
 
-**Implementation status (2026-12-29):** Implemented at 0.125.13 from accepted 0.125.12. Task 12 focused scopes and strict Clippy pass. Epoch 5 and the 0.125.0 ownership threshold are unchanged. The generation-bound TUI-list client also rejects a response from a replacement generation. The receiver crash-recovery control required clearing the runner's separate `XDG_CONFIG_HOME`, matching the fixture's initial process environment; its focused rerun passed without a product change. Unit reviews remain with the coordinator. **Review corrections (0.125.14):** status reports a draining lease as not accepting; local routes compare the registration's own revision, so `StopIngress` no longer fails a completion that is loading; a refused shared registration logs the record error; the replaced-generation test asserts the exact error; `StopIngress` is covered through `apply_shared_until`. The same version fixes a regression from 0.125.0 (72676657): a root that became a symlink after setup is refused only when something must be written. **Second correction (0.125.15):** that decision covers every file a start writes except bundled skills, is made per root, and names the file and the remedy; the log line for a refused registration names no file. **Third correction (0.125.16):** the refusal also covers a missing managed directory, and the docs say that the skill refresh refuses a symlinked root itself.
+**Implementation status (2026-12-29):** Implemented at 0.125.13 from accepted 0.125.12. Task 12 focused scopes and strict Clippy pass. Epoch 5 and the 0.125.0 ownership threshold are unchanged. The generation-bound TUI-list client also rejects a response from a replacement generation. The receiver crash-recovery control required clearing the runner's separate `XDG_CONFIG_HOME`, matching the fixture's initial process environment; its focused rerun passed without a product change. Unit reviews remain with the coordinator. **Review corrections (0.125.14):** status reports a draining lease as not accepting; local routes compare the registration's own revision, so `StopIngress` no longer fails a completion that is loading; a refused shared registration logs the record error; the replaced-generation test asserts the exact error; `StopIngress` is covered through `apply_shared_until`. The same version fixes a regression from 0.125.0 (72676657): a root that became a symlink after setup is refused only when something must be written. **Second correction (0.125.15):** that decision covers managed startup-migration writes except bundled skills, is made per root, and names the file and the remedy; the log line for a refused registration names no file. **Third correction (0.125.16):** the refusal also covers a missing managed directory, and the docs say that the skill refresh refuses a symlinked root itself.
 
 **Provides:** `LeaseRegistration::tui_id`, `ControlRequest::{StopIngress, LiveTuis}`, `ControlResponse::LiveTuis`, `LiveTui`, `ServerClient::{stop_ingress, live_tuis}`, `HeartbeatWorker::start_owned`, and `own_tui` for the integration tests.
 
@@ -15882,7 +15882,7 @@ HANDLERS = {"O12": lambda run, key: play_case(run, key, there_and_back, names=("
 
 ### Task 21: Documentation as built
 
-Documentation reconciled on the milestone branch. Development rows passed; the whole gate remains pending.
+Documentation was reconciled at 320f1f45 (0.128.14), with subsequent as-built corrections on the milestone branch. The whole gate remains pending.
 
 help-me-pick: implement L2 (hours=2 cause=known material=familiar stakes=published verified=yes)
 
@@ -15891,7 +15891,7 @@ Each task updated the docs it touched. This one rereads them against the code, b
 **Files:**
 - Modify: `AGENTS.md`, `docs/{glossary,architecture,features,data-model,integrations,keybindings,config,testing,decisions,adding-an-agent-frontend}.md`, `docs/superpowers/plans/2026-12-16-multi-tui-roadmap.md`
 
-- [ ] **Step 1: Reread and correct.** Tick each row only after comparing it with the code.
+- [x] **Step 1: Reread and correct.** Tick each row only after comparing it with the code.
 
 | Document | Must be true at the end |
 | --- | --- |
@@ -15915,7 +15915,7 @@ The docs-contract row, after the one for the brain HTTP server:
 
 In both places where `AGENTS.md` lists what may go to stdout, add `` `server status` and `server release` ``.
 
-- [ ] **Step 2: Search for claims that are no longer true.**
+- [x] **Step 2: Search for claims that are no longer true.**
 
 ```sh
 grep -rnE 'epoch (is )?4|protocol (is |version )?3|grant schema 1|live TUI count' docs AGENTS.md \
@@ -15925,17 +15925,19 @@ runtest --test workspace_docs
 
 Expected: each match is history and says so, or is corrected.
 
-- [ ] **Step 3: Roadmap.** Set the M3 row to "Implemented on the milestone branch. Verification pending", and link the spec and this plan. The [full gate](#the-full-gate-once-by-the-coordinator) adds the results.
+- [x] **Step 3: Roadmap.** Set the M3 row to "Implemented on the milestone branch. Verification pending", and link the spec and this plan. The [full gate](#the-full-gate-once-by-the-coordinator) adds the results.
 
-- [ ] **Step 4: Commit** with gate G, without Clippy when only Markdown changed. Version 0.128.5. Subject: `docs: reconcile live ownership with the code (v0.128.5)`.
+- [x] **Step 4: Commit** with gate G, without Clippy when only Markdown changed. Version 0.128.5. Subject: `docs: reconcile live ownership with the code (v0.128.5)`.
 
 ### Task 22: Focused proof and strict lint
+
+Historical focused proof passed at clean 320f1f45 (0.128.14): 2,089 unit and 400 integration tests passed, with one helper ignored in each group, no exclusions, and strict Clippy passed. Later corrections have their own focused proof; this historical result does not establish the final gate on the current revision.
 
 help-me-pick: implement L2 (hours=1 cause=known material=familiar stakes=high verified=yes)
 
 This is the end of the implementation work. It proves what the milestone changed, on one clean commit, and stops there. The whole suite and the live matrices belong to the [full gate](#the-full-gate-once-by-the-coordinator), which runs once, on the merged revision.
 
-- [ ] **Step 1: Run the suites that this milestone wrote or changed, and Clippy.** The subshell stops at the first failure, and its exit status is the result. Nothing is piped, so nothing can hide it.
+- [x] **Step 1: Run the suites that this milestone wrote or changed, and Clippy.** The subshell stops at the first failure, and its exit status is the result. Nothing is piped, so nothing can hide it.
 
 ```sh
 proof() (
@@ -15959,7 +15961,7 @@ Expected: `focused proof: exit 0`, no suite with 0 passed, and nothing from `lef
 
 - [ ] **Step 2: Rerun only the live rows that changed since they passed.** Each O row passed in Tasks 18 to 20. Compare the commit of that run with `HEAD`. If a later commit changed what a row exercises, run that row again with `o_cases`. Do not run a matrix.
 
-- [ ] **Step 3: Hand over.** Report the revision, the versions, the result of Step 1, which rows ran on which commit, each deviation from this plan with its reason, and what stayed unverified. Do not install, push, merge or publish.
+- [x] **Step 3: Hand over.** Report the revision, the versions, the result of Step 1, which rows ran on which commit, each deviation from this plan with its reason, and what stayed unverified. Do not install, push, merge or publish.
 
 ## Final review
 

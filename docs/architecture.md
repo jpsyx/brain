@@ -466,7 +466,9 @@ and launch through the persisted frontend;
 `resume.rs` owns resume validation and registration; `launch/mod.rs` owns capability
 checks, fresh registration, planning, and launch preparation (with `launch/probing.rs`
 and `launch/preparing.rs` owning the asynchronous probe and prepare polls);
-`launch_effects.rs` owns controller spawn and background insertion; and
+`launch_effects.rs` coordinates issued worker results, exact adoption, and
+deferred cleanup before background insertion; `agent/controller/issued.rs`
+performs final spawn on a shared worker; and
 `ownership.rs` owns the semantic fresh-clock exact-owner gates used after slow
 effects and before retry mutation. `attachment_dispatch.rs` owns nonblocking
 staging-result decisions; `active.rs` owns exact-claim renewal and polling,
@@ -1146,9 +1148,10 @@ barrier in place.
 After grant publication and any wait, the final barrier rechecks
 the original record and captured launch before calling the transport. Refusal
 revokes that launch's grant without touching an existing child. The recorded PID is the guard's process-group leader PID;
-start-time observation stays asynchronous. An unused prepared launch releases
-its claim, or transfers exact retry custody to the shared `Ownership` if the
-record is busy. The lease retains the committed snapshot before post-commit
+start-time observation stays asynchronous. An unused prepared launch enqueues
+its exact claim for checked worker cleanup; final ordered draining retries
+retained custody if the record is busy. The lease retains the committed
+snapshot before post-commit
 file checks; a lost or unreadable record refuses spawn and preserves queued
 cleanup until the exact original is usable again. Claiming, upkeep, waiting shutdown
 (including already quiescent controllers), and leaving retry this custody.
@@ -2517,9 +2520,11 @@ loop so follow-ups wait until `lifecycle/ready` arrives.
 unsent `main_requests` with a visible count flash, settles a concurrent
 concrete exit once without double-reporting, and surfaces the typed
 `AbsentEvent` remedy via `AgentError::Frontend`.
-`app_manual_session/launch.rs` owns the shared Main/Additional preparation,
-saved-mapping lookup, exact claim or fresh registration, controller launch, and
-failure cleanup transaction. `app_brain/launch.rs` retains the capability-plan
+`app_manual_session/launch.rs` owns shared Main/Additional preparation and
+saved-mapping lookup. `app_manual_session/issued.rs` coordinates exact
+registration or claim and the shared issued worker; result collection adopts
+only the matching admission and retains failed or canceled controllers for
+checked cleanup. `app_brain/launch.rs` retains the capability-plan
 and controller-construction seams used by the launch coordinator.
 `BrainPanelState` delegates its shared additional-tab collection to
 `state/brain/sessions.rs`. Manual sessions, skill sessions, and receiver runs
@@ -3593,7 +3598,9 @@ rebuild:
   (so `/new` leaves the prior conversation resumable). Its authorization and
   mutation share one `BEGIN IMMEDIATE` transaction, so concurrent rotations
   recheck target ownership after serialization. `release` clears the lock on
-  exit; dead-PID locks are reaped on the next startup.
+  exit; guarded dead-PID lock reaping also runs after recovery, successful
+  clearance or maintenance, saved manual preparation, and applicable refusal
+  judgments before retry is exposed.
 - **A committed completion always has a durable response artifact.** The Stop
   hook stages a unique synced file, acquires `BEGIN IMMEDIATE`, rechecks and
   updates the same exact locked session scope, publishes and syncs the artifact,
@@ -4270,3 +4277,5 @@ pi and delegated receiver bridges accept the same grant version.
 - **Change log (2026-12-30, 0.128.35, F64)** Limited workspace lock worker diagnostics to the operation and failure stage. The guarded reaper's own failure log is also content-free.
 
 - **Change log (2026-12-30, 0.128.36, F64)** Pending launch failure diagnostics record the tab role and generation. The exact saved target stays in admission and retry state.
+
+- **Change log (2026-12-30, 0.128.37):** Reconciled the manual and receiver issuance maps, unused-preparation cleanup, guarded workspace lock reaping, and the session-lock rule with the accepted implementation. Also corrected receiver registration identity, Skill completion under contention, cleanup-before-retry descriptions, historical test status, and the managed startup-migration write scope in companion documents.
