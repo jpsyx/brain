@@ -138,6 +138,7 @@ fn dispatch_key(app: &mut App, k: &KeyEvent) -> bool {
     // Any keystroke clears a transient flash from the previous action,
     // so the status line never lingers across user interactions.
     app.status.clear_flash();
+    app.services.ownership_work().clearing().key_pressed = true;
 
     // The vim-style count prefix only survives between consecutive
     // digit keystrokes and the `j`/`k`/↓/↑ motion that consumes them,

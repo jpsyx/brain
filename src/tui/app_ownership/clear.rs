@@ -15,9 +15,16 @@ pub(crate) enum ClearStep {
     Failed(String),
 }
 
-/// At most one search or clear at a time.
 #[derive(Default)]
-pub(crate) struct Clearing(Option<Receiver<ClearStep>>);
+pub(crate) struct Clearing {
+    /// At most one search or clear at a time.
+    worker: Option<Receiver<ClearStep>>,
+    /// Whether a key came after the person's last command or choice. It was not
+    /// meant for a picker that nobody has seen yet.
+    pub(crate) key_pressed: bool,
+    /// The error banner that this command left.
+    pub(crate) banner: Option<String>,
+}
 
 impl Clearing {
     /// Look for stuck sessions. Does nothing while another step runs.
@@ -44,11 +51,11 @@ impl Clearing {
         + Send
         + 'static,
     ) {
-        if self.0.is_some() {
+        if self.worker.is_some() {
             return;
         }
         let ownership = ownership.cloned();
-        self.0 = Some(in_background("brain-ownership-clear", move || {
+        self.worker = Some(in_background("brain-ownership-clear", move || {
             let Some(ownership) = ownership else {
                 return ClearStep::Found(Vec::new());
             };
@@ -60,14 +67,14 @@ impl Clearing {
     }
 
     pub(super) fn poll(&mut self) -> Option<ClearStep> {
-        let step = match self.0.as_ref()?.try_recv() {
+        let step = match self.worker.as_ref()?.try_recv() {
             Err(TryRecvError::Empty) => return None,
             Err(TryRecvError::Disconnected) => {
                 ClearStep::Failed("Brain could not look for stuck sessions. Try again.".to_owned())
             }
             Ok(step) => step,
         };
-        self.0 = None;
+        self.worker = None;
         Some(step)
     }
 }

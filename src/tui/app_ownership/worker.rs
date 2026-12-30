@@ -69,6 +69,10 @@ impl OwnershipWork {
         self.clearing.clear(self.ownership.as_ref(), session);
     }
 
+    pub(crate) const fn clearing(&mut self) -> &mut super::clear::Clearing {
+        &mut self.clearing
+    }
+
     pub(crate) fn poll_clearing(&mut self) -> Option<super::clear::ClearStep> {
         self.clearing.poll()
     }

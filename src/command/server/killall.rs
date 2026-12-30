@@ -2,6 +2,7 @@
 
 use std::collections::BTreeSet;
 use std::fs;
+use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
@@ -9,6 +10,8 @@ use anyhow::{Context, Result, bail};
 use nix::sys::signal::{Signal, kill};
 use nix::unistd::Pid;
 
+use crate::ownership::handle::Home;
+use crate::ownership::release::Reason;
 use crate::server::lifecycle::pid_alive;
 use crate::theme::Theme;
 
@@ -55,7 +58,7 @@ pub fn killall() -> Result<()> {
     targets.extend(tui_pids.iter().copied());
     if targets.is_empty() {
         println!("{}", theme.muted("No running Brain servers or TUIs found."));
-        return clear_conversations(theme);
+        return clear_this_computer(theme);
     }
 
     println!("{}", theme.info("Stopping Brain servers and TUIs..."));
@@ -86,42 +89,43 @@ pub fn killall() -> Result<()> {
             plural(tui_pids.len())
         ))
     );
-    clear_conversations(theme)
+    clear_this_computer(theme)
+}
+
+fn clear_this_computer(theme: Theme) -> Result<()> {
+    let computer = super::release::computer()?;
+    clear_conversations(&computer, &mut std::io::stdout().lock(), theme)
 }
 
 /// Stop the agents that ended TUIs left behind, and name what cannot be proven
 /// stopped. Runs even when no Brain process was found. This signals nobody: each
 /// agent's guard is asked to stop it. A lost record is an error with its message.
-fn clear_conversations(theme: Theme) -> Result<()> {
-    let computer = super::release::computer()?;
-    if computer.stuck()?.is_empty() {
-        // Drops what is already proven stopped, without a word.
-        computer.clear_all()?;
-        return Ok(());
+fn clear_conversations(computer: &Home, out: &mut dyn Write, theme: Theme) -> Result<()> {
+    // What is already proven stopped is dropped without a word.
+    let found = !computer.stuck()?.is_empty();
+    if found {
+        writeln!(out, "{}", theme.info("Stopping the agents they left..."))?;
     }
-    println!("{}", theme.info("Stopping the agents they left..."));
+    // A TUI can end between the two looks, so this list counts either way.
     let left = computer.clear_all()?;
     if left.is_empty() {
-        println!(
-            "{}",
-            theme.success("Their conversations can be opened again.")
-        );
+        if found {
+            let text = "Their conversations can be opened again.";
+            writeln!(out, "{}", theme.success(text))?;
+        }
         return Ok(());
     }
-    println!(
-        "{}",
-        theme.warning("These conversations are still protected:")
-    );
+    let text = "These conversations are still protected:";
+    writeln!(out, "{}", theme.warning(text))?;
     for session in &left {
-        println!(
-            "  {}  {}",
-            theme.value(&session.workspace),
-            session.reason.text()
-        );
-        println!(
-            "    {}",
-            theme.accent(&format!("brain server release {}", session.address))
-        );
+        let workspace = theme.value(&session.workspace);
+        writeln!(out, "  {workspace}  {}", session.address)?;
+        writeln!(out, "    {}", session.reason.text())?;
+        // No command helps before the restart that its reason names.
+        if session.reason != Reason::RestartNeeded {
+            let command = format!("brain server release {}", session.address);
+            writeln!(out, "    {}", theme.accent(&command))?;
+        }
     }
     Ok(())
 }
@@ -271,3 +275,9 @@ mod tests {
         assert!(!is_tui_process(plain_guard));
     }
 }
+
+/// `brain killall` itself is never run in a test: it stops every Brain server on
+/// the computer, whatever `HOME` is. Its last step works on one home.
+#[cfg(test)]
+#[path = "killall_clear_tests.rs"]
+mod clear_tests;

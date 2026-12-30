@@ -3479,10 +3479,15 @@ An agent whose session ID is not known yet is named `launch:<8 characters>`, as 
 | Agent proven stopped | Clears it | 0 |
 | Agent running below its guard | Asks, then stops the agent and clears the session. `--yes` skips the question. | 0, or 1 if the agent did not stop |
 | Agent running, no `--yes`, and nobody to ask | Stops nothing, and prints the command with `--yes` | 2 |
+| Brain has a question, but the terminal cannot be opened or read | Changes nothing, and prints the command for each session, with `--yes` where an agent runs | 2 |
 | Only some of the agent's processes remain, or an unproven process has its ID | Refuses, and lists the processes it saw as unverified | 1 |
 | Its TUI ended while starting the agent | Refuses: only a restart of the computer clears it | 1 |
 | The ownership record is lost or damaged | Refuses with the record's message | 1 |
 
 There is no option that clears a session without proof.
 
-**Clear a stuck session** in the command palette does the same. It lists the stuck sessions of the whole machine in a picker, or says "No stuck sessions." Choosing a row that says "still running, choosing it stops it" stops that agent. If another row's agent turns out to run, nothing is stopped and the list opens again with the new state. A refusal stays in the error banner until `Esc`.
+**Clear a stuck session** in the command palette does the same. It lists the stuck sessions of the whole machine in a picker, or says "No stuck sessions." Choosing a row that says "still running, choosing it stops it" stops that agent. If another row's agent turns out to run, nothing is stopped and the list opens again with the new state. Each row starts with what choosing it means, then names the session by both ends of its ID, or by `launch:<8 characters>`, and ends with the workspace.
+
+The search takes a moment. If you press any key before the list opens, it stays closed, so that an Enter meant for something else cannot choose a row. Brain then says "Stuck sessions found. Run Clear a stuck session again." A refusal stays in the error banner until `Esc`, or until this command succeeds.
+
+`brain killall` names what it could not clear in the same way. It suggests no command for a session that only a restart of the computer clears.

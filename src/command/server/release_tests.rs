@@ -13,10 +13,26 @@ fn run_with(
     yes: bool,
     answers: Option<&[&str]>,
 ) -> (u8, String) {
-    let computer = owned::computer(home);
     let mut answers = answers.map(|answers| answers.iter().copied());
     let terminal = answers.is_some();
     let mut ask = |_: &str| Ok(answers.as_mut().and_then(Iterator::next).map(str::to_owned));
+    run_asking(
+        home,
+        target,
+        yes,
+        if terminal { Some(&mut ask) } else { None },
+    )
+}
+
+fn run_asking(
+    home: &Path,
+    target: Option<&str>,
+    yes: bool,
+    mut ask: Option<Ask<'_>>,
+) -> (u8, String) {
+    let computer = owned::computer(home);
+    let terminal = ask.is_some();
+    let mut ask = |question: &str| ask.as_mut().unwrap()(question);
     let mut out = Vec::new();
     let mut command = Command {
         computer: &computer,
@@ -120,4 +136,70 @@ fn yes_skips_the_question_and_never_overrides_a_refusal() {
     assert_eq!(code, 1);
     assert!(text.contains("Restart this computer"), "{text}");
     assert_eq!(run_with(home.path(), None, true, None).0, 2);
+}
+
+#[test]
+fn a_prompt_that_cannot_ask_changes_nothing_and_prints_the_command_that_works() {
+    let home = tempfile::tempdir().unwrap();
+    let agent = leftover(home.path());
+    let stop =
+        "Its agent is still running. To stop it, run:\n  brain server release codex a --yes\n";
+    for broken in [false, true] {
+        let no_answer = || {
+            if broken {
+                Err(anyhow::anyhow!("reading /dev/tty failed"))
+            } else {
+                Ok(None)
+            }
+        };
+        assert_eq!(
+            run_asking(home.path(), Some("a"), false, Some(&mut |_| no_answer())),
+            (2, stop.to_owned())
+        );
+        assert_eq!(
+            run_asking(home.path(), None, false, Some(&mut |_| no_answer())),
+            (
+                2,
+                "\
+Needs attention
+  1. family  codex a
+     Its TUI ended and its agent is still running.
+Brain could not ask which one. To clear one, run:
+  brain server release codex a --yes
+"
+                .to_owned()
+            )
+        );
+        // It answers the list and not the question about the agent.
+        let mut first = Some("1".to_owned());
+        let (code, text) = run_asking(
+            home.path(),
+            None,
+            false,
+            Some(&mut |_| {
+                first
+                    .take()
+                    .map_or_else(no_answer, |answer| Ok(Some(answer)))
+            }),
+        );
+        assert_eq!(code, 2);
+        assert!(text.ends_with(stop), "{text}");
+        assert!(agent.is_running());
+    }
+}
+
+#[test]
+fn a_list_that_cannot_ask_adds_yes_only_where_an_agent_runs() {
+    let home = tempfile::tempdir().unwrap();
+    owned::ended(home.path(), "family")
+        .claim(owned::identity("two", "b", SessionRole::Main))
+        .unwrap()
+        .mark_spawning()
+        .unwrap();
+    let (code, text) = run_asking(home.path(), None, false, Some(&mut |_| Ok(None)));
+    assert_eq!(code, 2);
+    assert!(
+        text.ends_with("\n  brain server release codex b\n"),
+        "{text}"
+    );
 }

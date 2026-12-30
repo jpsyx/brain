@@ -10187,6 +10187,14 @@ help-me-pick: implement L3 (hours=2 cause=known material=familiar stakes=high ve
 - A refusal or a failure goes to the error banner, not to the one-line flash. The flash does not wrap and cut off "Restart this computer". The log gets no tab title.
 - `redact_argv` shortens the session ID of `brain server release`, because `main.rs` logs every argument and the spec allows 8 characters of an ID in a log. That adds `src/logging/{error_fmt,tests}.rs` to the files.
 
+Review corrections at 0.126.1, which also differ from the text below:
+
+- A picker row starts with its state, shows both ends of the ID or `launch:<8 characters>`, and ends with the workspace. At 80 columns, a long workspace name cut off "choosing it stops it".
+- A key after the command or the choice keeps the picker closed. An Enter meant for an agent could confirm the first row.
+- A success removes the banner that this command left.
+- A prompt that cannot open or read `/dev/tty` prints the command that works and exits 2, not "Nothing changed." with 0.
+- `clear_conversations` takes `&Home`, the output and the theme, and has tests in `src/command/server/killall_clear_tests.rs`. It prints what `clear_all` returns even if nothing was stuck at the first look, names each conversation, and suggests no command for one that needs a restart.
+
 **Provides:** `command::server::release::{run, computer}`, `ServerAction::Release`, `GlobalAction::ClearStuckSession`, `ClearStep`, `StuckSessionPicker`.
 
 - [x] **Step 1: Write the failing tests of the command.** `plan_file` this file, and create `src/command/server/release.rs` with only `#[cfg(test)] #[path = "release_tests.rs"] mod tests;`. Add `mod release;` to `src/command/server/mod.rs`.

@@ -6,7 +6,7 @@ use anyhow::{Context as _, Result};
 
 use crate::agent::AgentKind;
 use crate::ownership::handle::Home;
-use crate::ownership::release::{Released, Target, address};
+use crate::ownership::release::{Reason, Released, StuckSession, Target, address};
 use crate::startup_migration::live;
 use crate::theme::Theme;
 
@@ -16,8 +16,15 @@ pub(super) fn computer() -> Result<Home> {
         .context("Brain could not tell when this computer started")
 }
 
-/// Asks a person. `None` means there is nobody to ask.
+/// Asks a person. `None` and an error both mean that nobody could be asked.
 type Ask<'a> = &'a mut dyn FnMut(&str) -> Result<Option<String>>;
+
+fn answer(ask: Ask<'_>, question: &str) -> Option<String> {
+    ask(question).unwrap_or_else(|error| {
+        crate::logging::log(format!("server release could not ask: {error:#}"));
+        None
+    })
+}
 
 /// Returns the exit code.
 pub(crate) fn run(frontend: Option<AgentKind>, session_id: Option<&str>, yes: bool) -> Result<u8> {
@@ -79,7 +86,9 @@ impl Command<'_> {
         };
         let question = theme.prompt("Clear which one? Number, or Enter to leave: ");
         loop {
-            let answer = ask(&question)?.unwrap_or_default();
+            let Some(answer) = answer(*ask, &question) else {
+                return self.could_not_ask(&sessions);
+            };
             if answer.trim().is_empty() {
                 writeln!(self.out, "{}", Released::Declined.message())?;
                 return Ok(0);
@@ -93,26 +102,43 @@ impl Command<'_> {
         }
     }
 
+    /// Print what works without a question: `--yes` where an agent runs.
+    fn could_not_ask(&mut self, sessions: &[StuckSession]) -> Result<u8> {
+        let text = "Brain could not ask which one. To clear one, run:";
+        writeln!(self.out, "{text}")?;
+        for session in sessions {
+            let yes = if session.reason == Reason::AgentRunning {
+                " --yes"
+            } else {
+                ""
+            };
+            let command = format!("brain server release {}{yes}", session.address);
+            writeln!(self.out, "  {}", self.theme.accent(&command))?;
+        }
+        Ok(2)
+    }
+
     fn clear(&mut self, target: &Target) -> Result<u8> {
         let (yes, theme, ask, out) = (self.yes, self.theme, &mut self.ask, &mut self.out);
         let mut nobody_to_ask = None;
         let released = self.computer.release(target, &mut |owner| {
-            let agreed = yes
-                || ask.as_mut().map_or_else(
-                    || {
-                        nobody_to_ask = Some(address(owner));
-                        false
-                    },
-                    |ask| {
-                        ask(&theme.prompt(&format!(
-                            "The {} agent of {} is still running. Stop it and clear its \
-                             conversation? [y/N] ",
-                            owner.launch.frontend.as_str(),
-                            owner.tui.workspace_name,
-                        )))
-                        .is_ok_and(|answer| answer.is_some_and(|answer| is_yes(&answer)))
-                    },
-                );
+            let agreed = if yes {
+                Some(true)
+            } else {
+                let question = theme.prompt(&format!(
+                    "The {} agent of {} is still running. Stop it and clear its \
+                     conversation? [y/N] ",
+                    owner.launch.frontend.as_str(),
+                    owner.tui.workspace_name,
+                ));
+                ask.as_mut()
+                    .and_then(|ask| answer(*ask, &question))
+                    .map(|answer| is_yes(&answer))
+            };
+            if agreed.is_none() {
+                nobody_to_ask = Some(address(owner));
+            }
+            let agreed = agreed == Some(true);
             if agreed {
                 let _ = writeln!(out, "{}", theme.muted("Stopping the agent..."));
             }

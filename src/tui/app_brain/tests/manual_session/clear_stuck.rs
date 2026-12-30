@@ -1,13 +1,16 @@
 use super::ownership::recovery::tick_until;
 use super::*;
 use crate::ownership::model::SessionRole;
-use crate::ownership::release::{Reason, StuckSession, Target};
+use crate::ownership::release::{Reason, Released, StuckSession, Target};
 use crate::ownership::test_support as owned;
 use crate::tui::action::GlobalAction;
+use crate::tui::app_ownership::ClearStep;
 use crate::tui::handlers::handle_stuck_session_picker_key;
 use crate::tui::modal_state::FlashKind;
 use crate::tui::overlay::Overlay;
 use crate::tui::palette::Command;
+
+const FOUND: &str = "Stuck sessions found. Run Clear a stuck session again.";
 
 fn flash(app: &App) -> &str {
     match app.status.flash() {
@@ -56,7 +59,7 @@ fn the_chosen_session_is_stopped_and_cleared() {
     assert!(
         rows[0]
             .0
-            .contains("family-2 · codex held · still running, choosing it stops it")
+            .contains("still running, choosing it stops it · codex held · family-2")
     );
     handle_stuck_session_picker_key(&mut app, &KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE));
     tick_until(&mut app, |app| {
@@ -123,7 +126,7 @@ fn a_result_does_not_replace_an_open_window() {
     let _agent = owned::Guarded::start(&home, &mut lease, "one");
     app.execute_command(Command::Global(GlobalAction::ClearStuckSession));
     app.execute_command(Command::Global(GlobalAction::ShowShortcuts));
-    tick_until(&mut app, |app| flash(app).starts_with("Close this window"));
+    tick_until(&mut app, |app| flash(app) == FOUND);
     assert!(matches!(app.overlay, Some(Overlay::Help(_))));
 }
 
@@ -172,48 +175,117 @@ fn rendered(app: &mut App) -> String {
 }
 
 #[test]
-fn every_row_and_a_refusal_fit_eighty_columns() {
+fn what_a_choice_does_and_which_session_it_is_always_fit_eighty_columns() {
     let temporary = tempfile::tempdir().unwrap();
     let (mut app, _ownership) = test_app_with_ownership(&temporary, AgentKind::Codex);
-    let states = [
-        (Reason::AgentRunning, "still running, choosing it stops it"),
+    let session = |reason, id: &str| StuckSession {
+        target: Target::parse(AgentKind::Claude, id),
+        workspace: "a-workspace-with-a-name-that-is-much-too-long-for-a-row".to_owned(),
+        address: format!("claude {id}"),
+        reason,
+    };
+    // Sessions that start in the same minute share the start of their IDs.
+    let rows = [
         (
-            Reason::ProcessesRemain,
-            "some processes may still be running",
+            session(Reason::AgentRunning, "0199b3f0-7e11-7d02-9a4b-1c2d3e4f5a6b"),
+            "still running, choosing it stops it · claude 0199b3f0…5a6b · a-work",
         ),
         (
-            Reason::Unidentified,
-            "a process that may be its agent is running",
+            session(Reason::AgentRunning, "0199b3f0-7e11-7d02-9a4b-1c2d3e4f77c1"),
+            "still running, choosing it stops it · claude 0199b3f0…77c1 · a-work",
         ),
-        (Reason::RestartNeeded, "needs a restart of this computer"),
-        (Reason::Unknown, "may still be running"),
+        (
+            session(Reason::AgentRunning, "launch:01234567aaaa"),
+            "still running, choosing it stops it · claude launch:01234567 · a-",
+        ),
+        (
+            session(Reason::AgentRunning, "launch:89abcdefaaaa"),
+            "still running, choosing it stops it · claude launch:89abcdef · a-",
+        ),
+        (
+            session(Reason::ProcessesRemain, "short-id"),
+            "some processes may still be running · claude short-id · a-work",
+        ),
+        (
+            session(Reason::Unidentified, "launch:01234567bbbb"),
+            "a process that may be its agent runs · claude launch:01234567 · a-",
+        ),
+        (
+            session(Reason::RestartNeeded, "launch:01234567cccc"),
+            "needs a restart of this computer · claude launch:01234567 · a-",
+        ),
+        (
+            session(Reason::Unknown, "launch:01234567dddd"),
+            "may still be running · claude launch:01234567 · a-",
+        ),
     ];
-    let id = "0199b3f0-7e11-7d02-9a4b-1c2d3e4f5a6b";
-    let sessions = states
-        .iter()
-        .map(|(reason, _)| StuckSession {
-            target: Target::parse(AgentKind::Codex, id),
-            workspace: "family-2".to_owned(),
-            address: format!("codex {id}"),
-            reason: *reason,
-        })
-        .collect();
     app.overlay = Some(Overlay::StuckSessionPicker(
-        crate::tui::palette::StuckSessionPicker::new(sessions),
+        crate::tui::palette::StuckSessionPicker::new(
+            rows.iter().map(|(session, _)| session.clone()).collect(),
+        ),
     ));
     let screen = rendered(&mut app);
-    for (index, (_, state)) in states.iter().enumerate() {
-        let row = format!("{}. family-2 · codex 0199b3f0 · {state}", index + 1);
+    for (index, (_, row)) in rows.iter().enumerate() {
+        let row = format!("{}. {row}", index + 1);
         assert!(screen.contains(&row), "missing {row} in\n{screen}");
     }
+}
 
-    app.overlay = None;
-    app.show_clear_step(crate::tui::app_ownership::ClearStep::Done(
-        crate::ownership::release::Released::NeedsRestart,
-    ));
+#[test]
+fn a_refusal_wraps_and_the_next_success_removes_only_that_banner() {
+    let temporary = tempfile::tempdir().unwrap();
+    let (mut app, _ownership) = test_app_with_ownership(&temporary, AgentKind::Codex);
+    app.show_clear_step(ClearStep::Done(Released::NeedsRestart));
     let screen = rendered(&mut app);
     assert!(
         screen.contains("computer to clear it."),
         "the remedy is cut off in\n{screen}"
     );
+    app.show_clear_step(ClearStep::Done(Released::Cleared));
+    assert_eq!(app.status.error(), None);
+
+    app.show_clear_step(ClearStep::Done(Released::StillRunning));
+    app.status.set_error("Something else failed.".to_owned());
+    app.show_clear_step(ClearStep::Done(Released::Cleared));
+    assert_eq!(app.status.error(), Some("Something else failed."));
+}
+
+fn press(app: &mut App, code: KeyCode, modifiers: KeyModifiers) {
+    crate::tui::event_loop::update_application(app, &Event::Key(KeyEvent::new(code, modifiers)));
+}
+
+/// An Enter that was meant for the agent must not confirm a row.
+#[test]
+fn a_key_after_the_command_keeps_the_picker_closed() {
+    let temporary = tempfile::tempdir().unwrap();
+    let (mut app, ownership) = test_app_with_ownership(&temporary, AgentKind::Codex);
+    let home = temporary.path().join("ownership-home");
+    let mut lease = owned::ended(&home, "family-2")
+        .claim(owned::identity("one", "held", SessionRole::Main))
+        .unwrap();
+    let agent = owned::Guarded::start(&home, &mut lease, "one");
+
+    app.execute_command(Command::Global(GlobalAction::ClearStuckSession));
+    press(&mut app, KeyCode::Down, KeyModifiers::NONE);
+    tick_until(&mut app, |app| flash(app) == FOUND);
+    assert!(app.overlay.is_none());
+
+    // The same while a choice is worked on that ends with the list again.
+    let mut listed = ownership.home().stuck().unwrap().remove(0);
+    listed.reason = Reason::Unknown;
+    app.clear_stuck_session(listed);
+    press(&mut app, KeyCode::Down, KeyModifiers::NONE);
+    tick_until(&mut app, |app| flash(app) == FOUND);
+    assert!(app.overlay.is_none());
+    assert!(agent.is_running());
+
+    // The keys that run the command come before it.
+    press(&mut app, KeyCode::Char('p'), KeyModifiers::CONTROL);
+    for character in "Clear a stuck session".chars() {
+        press(&mut app, KeyCode::Char(character), KeyModifiers::NONE);
+    }
+    press(&mut app, KeyCode::Enter, KeyModifiers::NONE);
+    tick_until(&mut app, |app| {
+        matches!(app.overlay, Some(Overlay::StuckSessionPicker(_)))
+    });
 }

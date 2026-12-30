@@ -8119,7 +8119,12 @@ without an override:
 - **Choosing a row agrees only to what the row says.** The palette's picker asks
   no second question. Only the row of a running agent says that choosing it
   stops the agent. If the agent of another row turns out to run, Brain stops
-  nothing and shows the list again.
+  nothing and shows the list again. That text comes first in the row, because a
+  narrow terminal cuts the end, and a workspace name has no length limit.
+- **A key keeps the picker closed.** The list arrives from a worker, with
+  its first row selected, while the person may be typing to an agent. So it
+  opens only if no key came after the command or the choice. A second question
+  would also have been safe, but it would slow down everybody who waited.
 - **Unrecorded launches and a lost record wait for a restart of the computer.**
   If a TUI crashes after advancing a launch to `spawning` and before recording a
   process ID (`Unproven::NoProcessRecorded`), no later process check can prove
