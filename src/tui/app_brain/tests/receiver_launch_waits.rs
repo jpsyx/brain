@@ -174,7 +174,7 @@ impl<'a> Waiting<'a> {
     #[track_caller]
     fn assert_launches_once(&mut self) {
         let end = Instant::now() + Duration::from_secs(10);
-        while self.launches.launch_specs().is_empty() {
+        while self.launches.launch_specs().is_empty() || self.app.receiver.has_issued_receiver() {
             assert!(Instant::now() < end, "{:?}", self.stored().state());
             // A job that was given back is prepared again, which takes another.
             self.app

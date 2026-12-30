@@ -13,7 +13,14 @@ impl App {
             return;
         }
         let now = self.receiver_now_unix_ms();
-        match self.services.reconcile_next_receiver_job(now) {
+        // RequeuePreAcceptance would release a possible child's registration.
+        // Continue processing established fences until the issued spawn settles.
+        let effect = if self.receiver.has_issued_receiver() {
+            self.services.pending_receiver_cleanup()
+        } else {
+            self.services.reconcile_next_receiver_job(now)
+        };
+        match effect {
             Ok(Some(effect)) => self.execute_receiver_reconciliation_effect(&effect),
             Ok(None) => {}
             Err(error) => crate::logging::log(format!(
@@ -139,6 +146,15 @@ impl App {
                 }
                 self.receiver
                     .store_durable_run(DurableReceiverRun::RecoverySpawned(spawned));
+            }
+            DurableReceiverRun::Issued(mut issued)
+                if effect.job_id() == issued.claimed.claim.job().id()
+                    && effect.token() == issued.claimed.claim.job().token()
+                    && effect.cleanup_instance() == Some(issued.attribution.instance()) =>
+            {
+                issued.cancel();
+                self.receiver
+                    .store_durable_run(DurableReceiverRun::Issued(issued));
             }
             DurableReceiverRun::LaunchCleanupPending(pending)
                 if effect.job_id() == pending.claimed.claim.job().id()

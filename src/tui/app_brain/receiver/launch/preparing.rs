@@ -30,6 +30,18 @@ impl App {
                     }
                     std::thread::sleep(std::time::Duration::from_millis(2));
                 }
+                DurableReceiverRun::Issued(issued) => {
+                    // The deterministic fixture models one dispatch tick. A
+                    // clock change in the transport belongs to its result, not
+                    // to another concurrent claim renewal.
+                    if issued.spawn.is_finished() {
+                        self.poll_issued_receiver_run(issued);
+                        break;
+                    }
+                    self.receiver
+                        .store_durable_run(DurableReceiverRun::Issued(issued));
+                    std::thread::sleep(std::time::Duration::from_millis(2));
+                }
                 DurableReceiverRun::RecoveryProbing(probe) => {
                     let enabled = self.receiver.is_enabled();
                     self.poll_probing_recovery_run(probe, enabled);
@@ -66,11 +78,16 @@ impl App {
             return;
         }
         let handle = prep.handle;
+        let current = self.brain.receiver_destination_matches(
+            handle,
+            prep.claimed.claim.job().id(),
+            crate::tui::state::AdmissionPhase::Starting,
+        );
         let gate = prep.authority.check(
             std::time::Instant::now(),
             receiver_enabled,
             handle.generation,
-            self.receiver_admission_matches(handle),
+            current,
         );
         if gate != super::super::preparation::PreparationGate::Authorized {
             if gate == super::super::preparation::PreparationGate::PreparationBudgetExpired {
@@ -85,7 +102,9 @@ impl App {
             ));
             prep.pending.cancel();
             let _ = self.services.release_receiver_session(&prep.attribution);
-            self.retire_unattached_receiver_admission(handle);
+            if current {
+                self.retire_unattached_receiver_admission(handle);
+            }
             return;
         }
         match self.authorize_receiver_owner_now(&prep.claimed.claim) {
@@ -110,30 +129,27 @@ impl App {
                 .store_durable_run(DurableReceiverRun::Preparing(prep));
             return;
         };
-        let registration =
-            ReceiverSessionRegistration::from_committed(&self.services, prep.attribution);
         match outcome {
             Ok(crate::tui::receiver::PreparedReceiverController {
                 controller,
                 prepared,
             }) => {
-                let old_handles = self.brain.projected_handles();
-                super::super::launch_effects::ReceiverLaunchEffects::new(
-                    &mut self.brain,
-                    &mut self.receiver,
-                    &self.services,
-                )
-                .spawn_prepared(
-                    handle,
-                    prep.claimed,
-                    prep.staged_attachments,
-                    registration,
-                    controller,
-                    prepared,
-                );
-                self.reconcile_brain_after_change(&old_handles);
+                let (spawn, _binding) = controller.issue_spawn(prepared);
+                self.receiver.store_durable_run(DurableReceiverRun::Issued(
+                    crate::tui::receiver::IssuedReceiverRun {
+                        handle,
+                        claimed: prep.claimed,
+                        attribution: prep.attribution,
+                        staged_attachments: prep.staged_attachments,
+                        authority: prep.authority,
+                        spawn,
+                        canceled: false,
+                    },
+                ));
             }
             Err(error) => {
+                let registration =
+                    ReceiverSessionRegistration::from_committed(&self.services, prep.attribution);
                 crate::logging::log(format!(
                     "receiver async preparation failed: {}",
                     error.log_detail()

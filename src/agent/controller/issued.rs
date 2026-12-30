@@ -93,13 +93,24 @@ impl IssuedSpawn {
 
     /// Called only after is_finished or during ordered shutdown.
     pub(crate) fn finish(self) -> (AgentController, Result<(), AgentError>) {
-        let result = match self.worker {
-            Ok(worker) => worker
-                .join()
+        let (controller, result) = self.finish_worker();
+        (
+            controller,
+            result
                 .unwrap_or_else(|_| Err(AgentError::Transport("agent spawn worker failed".into()))),
-            Err(error) => Err(AgentError::Transport(format!(
+        )
+    }
+
+    /// A panic can follow a partial spawn. A receiver must never replay it
+    /// as an ordinary preparation error, even after a successful stop.
+    pub(crate) fn finish_worker(
+        self,
+    ) -> (AgentController, std::thread::Result<Result<(), AgentError>>) {
+        let result = match self.worker {
+            Ok(worker) => worker.join(),
+            Err(error) => Ok(Err(AgentError::Transport(format!(
                 "could not start agent spawn worker: {error}"
-            ))),
+            )))),
         };
         let controller = Arc::into_inner(self.controller)
             .expect("the joined worker was the only other controller owner")

@@ -14,6 +14,12 @@ impl App {
     pub(crate) fn shutdown_receiver_runtime(&mut self) {
         self.services.cancel_receiver_absent_cleanup();
         self.services.cancel_receiver_delivery();
+        if self.receiver.has_issued_receiver()
+            && let DurableReceiverRun::Issued(mut issued) = self.receiver.take_durable_run()
+        {
+            issued.cancel();
+            self.collect_receiver_for_shutdown(issued);
+        }
         self.brain.restore_refused_stops_for_shutdown();
         if self.brain.receiver_run_observations().iter().any(|tab| {
             self.brain
@@ -26,6 +32,7 @@ impl App {
             self.finish_receiver_answer_controller_cleanup();
         }
         match self.receiver.take_durable_run() {
+            DurableReceiverRun::Issued(_) => unreachable!("joined before receiver shutdown"),
             DurableReceiverRun::Idle => self.services.shutdown_receiver_attachments(),
             DurableReceiverRun::Claimed(claimed) => self.shutdown_claimed_receiver_run(&claimed),
             DurableReceiverRun::Probing(probe) => {
@@ -121,6 +128,8 @@ impl App {
                     }
                 }
                 if !shutdown_ok {
+                    self.receiver
+                        .store_durable_run(DurableReceiverRun::LaunchCleanupPending(pending));
                     crate::logging::log(
                         "receiver shutdown preserved launch cleanup registration for restart",
                     );

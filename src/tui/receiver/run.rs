@@ -16,6 +16,7 @@ pub(crate) enum DurableReceiverRun {
     Claimed(ClaimedReceiverRun),
     Probing(ProbingReceiverRun),
     Preparing(PreparingReceiverRun),
+    Issued(IssuedReceiverRun),
     RecoveryClaimed(ClaimedReceiverRun),
     RecoveryProbing(ProbingRecoveryRun),
     RecoveryPreparing(PreparingRecoveryRun),
@@ -68,6 +69,25 @@ pub(crate) struct PreparingReceiverRun {
     pub(crate) attribution: ReceiverSessionAttribution,
     pub(crate) authority: PreparationAuthority,
     pub(crate) pending: PendingLaunch<PreparedReceiverController>,
+}
+
+/// Unlike preparation, the transport may have started. Keep the exact
+/// registration and staged files until adoption or checked shutdown.
+pub(crate) struct IssuedReceiverRun {
+    pub(crate) handle: SessionHandle,
+    pub(crate) claimed: ClaimedReceiverRun,
+    pub(crate) staged_attachments: super::attachments::PreparedReceiverAttachments,
+    pub(crate) attribution: ReceiverSessionAttribution,
+    pub(crate) authority: PreparationAuthority,
+    pub(crate) spawn: crate::agent::IssuedSpawn,
+    pub(crate) canceled: bool,
+}
+
+impl IssuedReceiverRun {
+    pub(crate) fn cancel(&mut self) {
+        self.canceled = true;
+        self.spawn.cancel();
+    }
 }
 
 pub(crate) struct PreparingRecoveryRun {
@@ -155,7 +175,7 @@ pub(crate) struct LaunchCleanupPendingReceiverRun {
     pub(crate) claimed: ClaimedReceiverRun,
     pub(crate) attribution: ReceiverSessionAttribution,
     pub(crate) controller: AgentController,
-    pub(crate) _attachments: super::attachments::PreparedReceiverAttachments,
+    pub(crate) attachments: super::attachments::PreparedReceiverAttachments,
     pub(crate) fenced_session_id: Option<String>,
     pub(crate) shutdown_complete: bool,
     pub(crate) artifacts_removed: bool,

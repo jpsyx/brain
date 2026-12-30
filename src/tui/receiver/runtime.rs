@@ -320,9 +320,14 @@ impl ReceiverRuntime {
             self.durable_run,
             DurableReceiverRun::Probing(_)
                 | DurableReceiverRun::Preparing(_)
+                | DurableReceiverRun::Issued(_)
                 | DurableReceiverRun::RecoveryProbing(_)
                 | DurableReceiverRun::RecoveryPreparing(_)
         )
+    }
+
+    pub(crate) const fn has_issued_receiver(&self) -> bool {
+        matches!(self.durable_run, DurableReceiverRun::Issued(_))
     }
 
     pub(crate) fn store_durable_run(&mut self, run: DurableReceiverRun) {
@@ -364,6 +369,7 @@ impl ReceiverRuntime {
             | DurableReceiverRun::Claimed(_)
             | DurableReceiverRun::Probing(_)
             | DurableReceiverRun::Preparing(_)
+            | DurableReceiverRun::Issued(_)
             | DurableReceiverRun::RecoveryClaimed(_)
             | DurableReceiverRun::RecoveryProbing(_)
             | DurableReceiverRun::RecoveryPreparing(_)
@@ -384,6 +390,7 @@ impl ReceiverRuntime {
             | DurableReceiverRun::Claimed(_)
             | DurableReceiverRun::Probing(_)
             | DurableReceiverRun::Preparing(_)
+            | DurableReceiverRun::Issued(_)
             | DurableReceiverRun::RecoveryProbing(_)
             | DurableReceiverRun::RecoveryPreparing(_)
             | DurableReceiverRun::RecoveryPreSpawnCleanup(_)
@@ -404,6 +411,7 @@ impl ReceiverRuntime {
             | DurableReceiverRun::Claimed(_)
             | DurableReceiverRun::Probing(_)
             | DurableReceiverRun::Preparing(_)
+            | DurableReceiverRun::Issued(_)
             | DurableReceiverRun::RecoveryClaimed(_)
             | DurableReceiverRun::RecoveryProbing(_)
             | DurableReceiverRun::RecoveryPreparing(_)
@@ -439,12 +447,31 @@ impl ReceiverRuntime {
         self.server_registered
     }
 
-    pub(crate) const fn set_server_registered(&mut self, registered: bool) {
+    pub(crate) fn set_server_registered(&mut self, registered: bool) {
         self.server_registered = registered;
+        self.cancel_issued_if_disabled();
     }
 
     pub(crate) fn record_intent(&mut self, enabled: bool) {
         self.enabled = enabled;
+        self.cancel_issued_if_disabled();
+    }
+
+    // Losing either permission revokes this attempt even if it returns
+    // before the next tick collects the worker.
+    fn cancel_issued_if_disabled(&mut self) {
+        if (!self.enabled || !self.server_registered)
+            && let DurableReceiverRun::Issued(issued) = &mut self.durable_run
+        {
+            issued.cancel();
+        }
+    }
+
+    pub(crate) const fn receiver_spawn_needs_teardown(&self) -> bool {
+        matches!(
+            self.durable_run,
+            DurableReceiverRun::Issued(_) | DurableReceiverRun::LaunchCleanupPending(_)
+        )
     }
 
     #[must_use]

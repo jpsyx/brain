@@ -3495,6 +3495,13 @@ starting agents, clearing claims, requesting leftover-agent stops, or registerin
 with another server. Checks recover when the original record and its matching
 private note are restored; Brain never replaces a lost record during the same boot.
 
+Ordinary Email and SMS tabs stay in **Starting…** during the final agent
+launch. You can keep navigating while Brain waits for the ownership record.
+Close cancels the selected request and prevents a late result from opening
+its tab. If the agent might already have started, Brain keeps the files and
+registration until it confirms shutdown. Cleanup can finish after the tab
+disappears. Quit waits for the outstanding launch first.
+
 After a receiver restart, cleanup of an absent run also checks ownership on a
 worker. A busy ownership record leaves the interface responsive and the exact
 registration protected until cleanup can finish. Changed registrations and

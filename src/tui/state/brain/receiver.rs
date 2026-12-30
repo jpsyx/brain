@@ -1,6 +1,7 @@
+use super::admission::{AdmissionKind, AdmissionPhase};
 use crate::agent::{AgentController, AgentError};
 use crate::state::ReceiverJobId;
-use crate::tui::model::SessionTabId;
+use crate::tui::model::{BrainTab, SessionHandle, SessionTabId};
 
 use super::{
     BrainPanelState, ReceiverRunObservation, ReceiverRunPoll, ReceiverRunPollError,
@@ -28,30 +29,44 @@ impl BrainPanelState {
             .poll_receiver_run(id, job_id, instance, request)
     }
 
-    /// Attach a spawned receiver controller onto its already-admitted
-    /// `SessionHandle` from probe entry without allocating a second tab ID.
-    pub(crate) fn attach_admitted_receiver_run(
+    /// Keep the controller in the receiver launch guard through allocation
+    /// and the final durable owner check. Installation cannot reject it later.
+    pub(crate) fn allocate_admitted_receiver_run(
         &mut self,
-        handle: crate::tui::model::SessionHandle,
+        handle: SessionHandle,
         job_id: ReceiverJobId,
-        title: String,
-        instance: String,
-        mut controller: AgentController,
-    ) -> Result<SessionTabId, ReceiverRunTabError> {
-        let crate::tui::model::BrainTab::Session(id) = handle.tab else {
-            let _ = controller.shutdown();
-            return Err(ReceiverRunTabError::AlreadyRunning);
+    ) -> Option<AdmittedReceiverSlot<'_>> {
+        let BrainTab::Session(id) = handle.tab else {
+            return None;
         };
-        if !self.session_tabs.receiver_run_observations().is_empty()
-            || self.admissions.handle_for_tab(handle.tab) != Some(handle)
+        if !self.receiver_destination_matches(handle, job_id, AdmissionPhase::Starting)
+            || !self.receiver_run_observations().is_empty()
         {
-            let _ = controller.shutdown();
-            return Err(ReceiverRunTabError::AlreadyRunning);
+            return None;
         }
-        let _ = self.admissions.mark_live(handle);
-        self.session_tabs
-            .attach_receiver_run(id, job_id, title, instance, controller);
-        Ok(id)
+        Some(AdmittedReceiverSlot {
+            brain: self,
+            handle,
+            id,
+            job_id,
+        })
+    }
+
+    pub(crate) fn receiver_destination_matches(
+        &self,
+        handle: SessionHandle,
+        job_id: ReceiverJobId,
+        phase: AdmissionPhase,
+    ) -> bool {
+        matches!(handle.tab, BrainTab::Session(id) if self.session_tabs.controller(id).is_none())
+            && self
+                .admissions
+                .find_by_tab(handle.tab)
+                .is_some_and(|entry| {
+                    entry.handle == handle
+                        && entry.kind == AdmissionKind::Receiver(job_id)
+                        && entry.phase == phase
+                })
     }
 
     #[cfg(test)]
@@ -200,5 +215,34 @@ impl BrainPanelState {
     #[cfg(test)]
     pub(crate) fn receiver_run_controller(&self, id: SessionTabId) -> Option<&AgentController> {
         self.session_tabs.receiver_run_controller(id)
+    }
+}
+
+pub(crate) struct AdmittedReceiverSlot<'a> {
+    brain: &'a mut BrainPanelState,
+    handle: SessionHandle,
+    id: SessionTabId,
+    job_id: ReceiverJobId,
+}
+
+impl AdmittedReceiverSlot<'_> {
+    pub(crate) fn install(
+        self,
+        title: String,
+        instance: String,
+        controller: AgentController,
+    ) -> SessionTabId {
+        self.brain
+            .admissions
+            .mark_live(self.handle)
+            .expect("exclusive, checked receiver slot");
+        self.brain.session_tabs.attach_receiver_run(
+            self.id,
+            self.job_id,
+            title,
+            instance,
+            controller,
+        );
+        self.id
     }
 }

@@ -131,10 +131,6 @@ pub(crate) struct ReceiverSessionRegistration<'store, Store: ReceiverSessionStor
 }
 
 impl<'store, Store: ReceiverSessionStore> ReceiverSessionRegistration<'store, Store> {
-    pub(crate) const fn attribution(&self) -> &ReceiverSessionAttribution {
-        &self.attribution
-    }
-
     pub(crate) const fn from_committed(
         store: &'store Store,
         attribution: ReceiverSessionAttribution,

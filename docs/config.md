@@ -882,6 +882,10 @@ aggregated with the original failure, and no live reload notification is sent.
 Secret `brain env set` confirmations print only the variable name and `saved`,
 for both direct assignment and interactive entry.
 
+Disabling the receiver while an ordinary Email or SMS launch is on its
+worker revokes that attempt. Enabling it again cannot attach a late result.
+Cleanup still runs while the receiver is disabled.
+
 `receiver_enabled` is only persistent intent. Current acceptance is the
 conjunction of that selected-record value and an unexpired exact-workspace TUI
 lease. The `brain receiver status -w <workspace>` rows keep those facts

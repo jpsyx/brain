@@ -72,6 +72,12 @@ impl AppServices {
         self.db.reconcile_next_receiver_job(now_unix_ms)
     }
 
+    pub(crate) fn pending_receiver_cleanup(
+        &self,
+    ) -> Result<Option<crate::state::ReceiverReconciliationEffect>> {
+        self.db.pending_receiver_cleanup()
+    }
+
     pub(crate) fn cancel_receiver_run(
         &self,
         request: &crate::state::CancelRequest,

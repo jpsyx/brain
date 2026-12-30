@@ -148,6 +148,7 @@ mod task_mutation_queue;
 mod receiver_start_notice;
 
 mod receiver_early_exit;
+mod receiver_issued_spawn;
 mod receiver_launch_identity;
 mod receiver_retention;
 mod receiver_ownership_cleanup;

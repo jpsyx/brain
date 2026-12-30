@@ -80,6 +80,7 @@ impl App {
             DurableReceiverRun::Preparing(prep) => {
                 self.poll_preparing_receiver_run(prep, receiver_enabled);
             }
+            DurableReceiverRun::Issued(issued) => self.poll_issued_receiver_run(issued),
             DurableReceiverRun::RecoveryClaimed(claimed)
                 if receiver_enabled && self.receiver_may_start() =>
             {

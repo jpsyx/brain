@@ -3630,6 +3630,15 @@ leaves unrelated abandoned snapshots in this queue. Exact workspace registration
 cleanup and durable claim/retry changes keep their existing order; the shared
 cleanup helper preserves registration if controller shutdown fails or is pending.
 
+The ordinary receiver's transient `IssuedReceiverRun` retains the original
+`SessionHandle`, preparation budget and generation, job/token/claim owner,
+committed session attribution, staged attachments, cancellation state and
+`IssuedSpawn`. Its controller can already own a live process. A successful
+handoff moves the same claim, attribution and attachments to `Active`.
+`LaunchCleanupPending` holds them with the actual controller on an uncertain
+handoff. The existing cleanup fence gates delivery until shutdown, artifact
+cleanup and exact acknowledgement. No new durable field is needed.
+
 Title updates and interactive reserved-Main releases use a separate coalesced
 queue in `ownership/updates.rs`, keyed by the originating launch nonce, never by
 an instance lookup performed later. Main retirement captures this nonce before

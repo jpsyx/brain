@@ -118,6 +118,9 @@ impl App {
                     }
                 }
             }
+            DurableReceiverRun::Issued(issued) if issued.handle == handle => {
+                self.close_issued_receiver(issued, pid, now_unix_ms)
+            }
             DurableReceiverRun::RecoveryProbing(probe) if probe.handle == handle => {
                 let request = CancelRequest {
                     workspace_id: self.context.workspace().id(),

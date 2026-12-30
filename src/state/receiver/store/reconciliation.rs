@@ -29,6 +29,13 @@ use terminal::{
 const PRE_ACCEPTANCE_RETRY_DELAY_MS: u64 = lease_ms(5_000, 1_000);
 
 impl Db {
+    /// Observe an existing cleanup fence without expiring a launch whose
+    /// transport is in flight in this workspace.
+    pub(crate) fn pending_receiver_cleanup(&self) -> Result<Option<ReceiverReconciliationEffect>> {
+        let transaction = self.conn.unchecked_transaction()?;
+        cleanup::pending_cleanup_effect(&transaction, &self.workspace_id)
+    }
+
     /// Reconcile at most one oldest blocking receiver job in one immediate transaction.
     ///
     /// # Errors

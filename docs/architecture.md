@@ -1177,6 +1177,22 @@ shutdown retry queue. Ordered quit and pre-runtime teardown retire the canceled 
 joining workers. The pending table keeps each issued token for comparison
 through checked shutdown, so a retry cannot remove a replacement admission.
 
+Ordinary receiver launches use the same controller worker. After preparation,
+`app_brain/receiver/launch/preparing.rs` checks the exact Starting admission
+and live claim. `DurableReceiverRun::Issued` keeps the original attribution,
+job, staged files and handle while the worker owns the controller. A tick
+renews the claim and can service established cleanup fences. It cannot requeue
+that launch as an unstarted job. Losing intent, registration with the server,
+or launch authority revokes adoption. Close in `cancel_issued.rs` requests a
+durable cancellation with local cleanup required, even before transport entry.
+
+`launch_effects.rs` joins finished workers into a guard. Only a successful
+worker with fresh authority can commit the launch observation. Brain reserves
+the original empty tab slot exclusively, rechecks ownership, then installs the
+controller and marks the admission Live. The guard retains rejected or
+interrupted handoffs for checked cleanup. Only ordered shutdown or teardown
+waits for unfinished work. Recovery launches still use their own path.
+
 Owned controllers reject a second spawn while their current lease is held.
 Before a new spawn attempt, `AgentTransport::prepare_spawn` checks transport
 reuse. PTY refusal preserves the existing child, bundle, and owner lock even
@@ -4180,3 +4196,5 @@ pi and delegated receiver bridges accept the same grant version.
 - **Change log (2026-12-30, 0.128.26, partial F49 repair)** Skill final spawn now uses the shared controller worker. Updated admission checks, early completion, exact signal retirement before shutdown waits, and cleanup retries. Receiver issuance, raw receiver removal and manual retry or replacement stops remain separate work.
 
 - **Change log (2026-12-30, 0.128.27, partial F49 repair)** Ordinary receiver rejection before controller preparation no longer drains unrelated abandoned ownership claims on the event loop. Transport stop, exact workspace-registration cleanup and retry ordering stay unchanged. Receiver issuance, raw removal and manual retry or replacement stops remain separate work.
+
+- **Change log (2026-12-30, 0.128.28, partial F49 repair)** Ordinary Email and SMS final spawn runs on the shared controller worker. Added issued cancellation, claim renewal, checked tab installation and retained shutdown for initial failures. Recovery issuance, removal of already active receivers and manual relaunch work remain separate.

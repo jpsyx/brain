@@ -47,7 +47,7 @@ fn retained(channel: Channel, recovery: bool) {
     let mine = owned::ownership(temporary.path(), "family", true, std::process::id());
     app.context = app.context.with_ownership_for_test(mine);
     let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
-    while transport.launch_specs().is_empty() {
+    while transport.launch_specs().is_empty() || app.receiver.has_issued_receiver() {
         assert!(std::time::Instant::now() < deadline, "spawn did not run");
         app.tick_receiver();
         std::thread::yield_now();

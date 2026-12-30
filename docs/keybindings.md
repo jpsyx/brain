@@ -112,6 +112,9 @@ does not show a failure banner; final Quit still waits for ordered cleanup.
 The same Close action cancels a Skill whose final spawn is still running on a
 worker. Its completion slot retires immediately and its Closing tab remains
 until the worker and child settle, while other keys continue to work.
+For an ordinary Email or SMS launch, `Ctrl+X` or the Close picker cancels
+only the selected job. The tab can show Closing while the launch worker
+finishes. A successful cancellation holds the notice until cleanup completes.
 Manual launch, persistence, and close errors remain in the shared banner until
 Esc acknowledges them. Other keystrokes and view or focus changes preserve the
 message, including input received before its first render.

@@ -8700,3 +8700,28 @@ production caller remains the unregistered, unprepared ordinary controller;
 the existing registration-retention test continues to exercise the real helper.
 Workspace registration, claim checks, retry policy and diagnostics keep their
 existing ordering. Issued/active receiver shutdown and final quit are separate.
+
+## Distinguish issued ordinary receiver spawns from preparation (F49)
+
+A finished preparation is safe to discard before transport entry. Once
+the final spawn is issued, even a worker panic can leave a live process.
+The TUI keeps the existing job and registration with the worker until it
+can collect the controller. During that interval the coordinator reads
+established cleanup fences without expiring this launch. The normal timeout
+transition would release its registration and could replay its prompt.
+
+Allocation now reserves the exact Starting slot across the final durable
+owner check. Deferring installation until that check succeeds lets Brain
+stop a rejected controller without removing a replacement tab. A confirmed
+stop after a committed launch leaves its observation for normal recovery.
+An unconfirmed stop enters the existing fenced cleanup path. A failed
+worker that may have started a child cannot use the planning retry path.
+
+The order in which the event loop observes authority and completion matters.
+If the worker has already reported an ordinary error and shutdown is confirmed,
+Brain releases the exact registration and checks the current clock for the
+retry. An expired claim fails that check, leaving the job Launching with no
+recorded retry. If a tick observes claim loss while the worker is unfinished,
+it cancels the attempt and keeps the registration. The worker may already
+have entered the transport, so even a later error goes through the uncertain
+launch fence and checked cleanup. A subsequent tick cannot reopen that attempt.

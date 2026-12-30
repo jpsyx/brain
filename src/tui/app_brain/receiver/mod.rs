@@ -6,6 +6,7 @@ mod answer_cleanup;
 mod artifact;
 mod attachment_dispatch;
 mod cancel;
+mod cancel_issued;
 mod cancel_spawned_recovery;
 mod cleanup;
 

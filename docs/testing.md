@@ -2570,6 +2570,17 @@ worker. Retrying a failed stop must leave a replacement token and its tab
 intact. These tests use synthetic transports, private fixture homes and the
 real controller and ownership paths.
 
+The ordinary receiver tests in `receiver_issued_spawn` run the actual probe,
+preparation, final worker and receiver tick. They require the next search key
+to arrive before a held record writer or mutex is released across fresh and
+resumed Claude, Codex and pi launches for both channels. Separate controls
+hold transport entry and unread results, change admission or authority,
+advance claim and launch deadlines, and interrupt adoption. They check
+registration and staged-file retention, cleanup-gated cancellation, failed
+stop retries, worker panic, unrelated stale cleanup and ordered quit.
+Single-tick fixtures wait for a finished worker before observing its result.
+Asynchronous fixtures drive receiver ticks through adoption or cleanup.
+
 ### M3 Task 8 hook recovery
 
 `tests/ownership_hooks.rs` runs the real Python hooks against temporary SQLite
