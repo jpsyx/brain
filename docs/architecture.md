@@ -1145,6 +1145,25 @@ cleanup until the exact original is usable again. Claiming, upkeep, shutdown
 Production TUI controllers receive ownership at startup. Neutral test
 controllers may omit it.
 
+For Main and Additional tabs, `app_manual_session/issued.rs` checks the pending
+key, generation, and admitted tab before registering or claiming the workspace
+session once. `agent/controller/issued.rs` runs the prepared controller's final
+spawn on a worker. After grant publication and the final record check it checks
+cancellation and the preparation budget again. Immediately before transport
+entry the controller takes the lease and bundle so an unwind cannot discard them.
+
+The TUI joins one finished worker at a time in `issued/ready.rs`.
+Only the same authorized admission
+can accept the controller, start readiness tracking and receive queued requests.
+A canceled, failed or interrupted handoff keeps the controller and exact
+workspace cleanup together for checked stop. The deferred workspace checks live
+in `app_manual_session/pending/cleanup.rs`. Revoking the grant freezes any
+matching private binding receipt before the bundle disappears. A successful
+reopen canceled before attachment keeps its machine reservation. Its new native
+ID replaces the prior workspace reservation only after exact lock validation.
+Final quit cancels and collects all issued work before releasing session locks.
+A startup unwind before runtime assembly also drains outstanding manual spawns.
+
 Owned controllers reject a second spawn while their current lease is held.
 Before a new spawn attempt, `AgentTransport::prepare_spawn` checks transport
 reuse. PTY refusal preserves the existing child, bundle, and owner lock even
@@ -2632,6 +2651,8 @@ stage then wires a detached pull-biased startup sync and retains the optional
 watcher and periodic puller. The runtime owns the `App`, `TerminalSession`,
 workspace singleton, heartbeat worker, watcher, periodic puller, and App state.
 `BrainPanelState` owns Main's durable manual ID independently of its controller.
+Manual launch preparation in `app_manual_session/launch.rs` hands its result to
+`issued.rs` for final registration, background spawn and checked attachment.
 Manual close, reservation retirement, and recurring exits live in
 `app_manual_session/{lifecycle,manual_set,pending,retire}.rs`;
 `restore.rs` owns ordered restoration and exact lock release. Explicit close or
@@ -4134,3 +4155,5 @@ pi and delegated receiver bridges accept the same grant version.
 - **Change log (2026-12-30, 0.128.23, partial F49 repair):** Manual and Skill close, bulk manual close, and retained-controller retries use non-waiting ownership transitions while keeping controller and launch custody. Contention is pending work, without a false failure banner; final ordered shutdown keeps the waiting path. Receiver cleanup and final spawn/launch-error handoffs remain for later F49 units.
 
 - **Change log (2026-12-30, 0.128.24, partial F49 repair):** Existing receiver cancellation, answer, child-exit and retained launch/recovery cleanup states now use immediate ownership shutdown. Exact tab/job/instance comparisons are shared with ordered shutdown. Pending controller queues retain custody until checked cleanup succeeds; final receiver quit explicitly selects the waiting answer-controller drain. Raw removal and initial failure/replacement handoffs, plus final spawn transitions, remain outstanding.
+
+- **Change log (2026-12-30, 0.128.25, partial F49 repair)** Main and Additional now issue one final spawn off the UI thread. Updated the controller and manual tab flow for cancellation, exact retained cleanup, checked reservation rotation and ordered quit. Skill and receiver issuance, raw receiver removal and manual retry or replacement stops remain separate work.

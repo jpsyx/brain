@@ -49,6 +49,7 @@ pub(crate) struct LaunchBundle {
     state_db: Option<PathBuf>,
     _owner_lock: OwnedLockedFd,
     cleanup_pending: bool,
+    pub(super) binding_capture: Option<super::issued::BindingCapture>,
 }
 
 impl LaunchBundle {
@@ -223,6 +224,7 @@ impl LaunchBundle {
             state_db: None,
             _owner_lock: owner_lock,
             cleanup_pending: false,
+            binding_capture: None,
         })
     }
 
@@ -281,7 +283,11 @@ impl LaunchBundle {
     /// Atomically unlink `lifecycle/grant.json` inside `state_db`'s SQLite
     /// `BEGIN IMMEDIATE` boundary before bundle cleanup or reuse.
     pub(crate) fn revoke_grant(&self) -> Result<(), AgentError> {
-        grant::revoke_grant_serialized(self.state_db.as_deref(), &self.grant_target())
+        grant::revoke_grant_serialized(self.state_db.as_deref(), &self.grant_target())?;
+        if let Some(capture) = &self.binding_capture {
+            capture.capture();
+        }
+        Ok(())
     }
 
     /// Record entry into the uncertain spawn window before calling `transport.spawn`.

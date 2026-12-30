@@ -1687,6 +1687,14 @@ PTY child, verifies unreaped group custody and shutdown retry, and proves that a
 reap error after group drain retains no signal target. The focused agent, PTY,
 and registry boundary suites cover this internal wiring before TUI activation.
 
+`tui::app_brain::tests::ownership_spawn_responsiveness` holds a real SQLite
+writer or the shared record mutex while Main and Additional launch. Task-search
+keys still run. Synthetic transports exercise cancellation before and during
+entry, unread success, panic, failed shutdown, interrupted handoff and ordered
+quit across Claude, Codex and pi. Temporary workspace and machine records cover
+identity changes, neighboring tab compaction, and exact Main reservation
+rotation through checked quit. These tests never start a provider.
+
 Task 6 whole-review regressions add `ownership::{grant_barrier,prepared_cleanup,privacy}`
 under the controller tests: real grant locks pause spawn while the ownership
 record or launch changes; real SQLite writers delay discarded and failed

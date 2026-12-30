@@ -3497,6 +3497,13 @@ registration protected until cleanup can finish. Changed registrations and
 interrupted cleanup retain their durable fence for retry.
 
 
+Main and Additional tabs stay in **Starting…** while Brain completes the
+ownership checks and starts the agent in the background. You can keep using
+the keyboard. Closing a starting tab cancels the launch. If the agent might
+already have started, Brain keeps the tab in **Closing** until it can confirm
+the stop and finish cleanup. A late result cannot reopen the tab or resend
+the initial message.
+
 Closing a manual or Skill session remains responsive while another Brain window
 uses the conversation ownership record. Brain retains pending cleanup and
 finishes it automatically after contention clears; a second close or restart is
@@ -3512,7 +3519,9 @@ answer keeps its independent delivery. Final quit waits for ordered cleanup.
 Closing Main reserves its conversation until this TUI quits. Reopening resumes
 that exact conversation when its frontend evidence exists; starting fresh gives
 back the previous claim. A failed reopen gives back its failed machine claim
-while keeping the workspace reservation for the next attempt. Renaming an
+while keeping the workspace reservation for the next attempt. If a successful
+reopen changes the conversation ID just before you close the tab, Brain keeps
+the verified new reservation until quit. Renaming an
 Additional tab updates its saved and visible title immediately. During a pending
 launch, its machine title updates after successful spawn; canceling preparation
 returns the unstarted conversation's claim. Ordinary and recovery receiver launches

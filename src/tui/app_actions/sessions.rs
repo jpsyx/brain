@@ -68,6 +68,9 @@ impl App {
                             {
                                 let launch_target =
                                     PendingLaunchTarget::Additional(manual_id.as_str().to_owned());
+                                if self.brain.closing_manual_spawn(&launch_target, handle) {
+                                    return;
+                                }
                                 self.brain.cancel_pending_launch(&launch_target);
                                 let old_handles = self.brain.projected_handles();
                                 let _ = self.brain.admissions_mut().remove(handle);

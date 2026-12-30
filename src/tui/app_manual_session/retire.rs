@@ -27,6 +27,38 @@ pub(in crate::tui) struct MainRetirement {
 }
 
 impl App {
+    /// An exact hook can rotate the native ID before the UI adopts a reopen.
+    /// Preserve the prior reservation on stale evidence or a changed lock.
+    pub(super) fn reconcile_reopened_main(
+        &mut self,
+        original: &MainReservation,
+        stopped_nonce: Option<&str>,
+        bound: Option<&crate::agent::AgentSession>,
+        handle: crate::tui::model::SessionHandle,
+    ) -> anyhow::Result<()> {
+        if !matches!(self.brain.main_history(), MainHistoryState::Reserved(current) if current == original)
+            || self
+                .brain
+                .admissions()
+                .handle_for_tab(BrainTab::Main)
+                .is_some_and(|current| current != handle)
+            || (bound.is_none() && stopped_nonce.is_none())
+        {
+            return Ok(());
+        }
+        let mut reservation = original.clone();
+        if let Some(session) = bound {
+            reservation.record.agent_session.clone_from(session);
+        }
+        if self.services.reuse_reserved_main(&reservation)? {
+            reservation.ownership_nonce = stopped_nonce.map(str::to_owned);
+            reservation.retired_generation = handle.generation;
+            self.brain
+                .set_main_history(MainHistoryState::Reserved(reservation));
+        }
+        Ok(())
+    }
+
     pub(in crate::tui) fn release_reserved_main_claim(&self) {
         if let MainHistoryState::Reserved(reservation) = self.brain.main_history() {
             self.defer_main_claim_release(reservation.ownership_nonce.as_deref());
@@ -78,7 +110,11 @@ impl App {
 
         let scope = self.manual_session_scope();
 
-        if self.brain.has_retained_failed(&PendingLaunchTarget::Main) {
+        if main_handle.is_some_and(|handle| {
+            self.brain
+                .closing_manual_spawn(&PendingLaunchTarget::Main, handle)
+        }) || self.brain.has_retained_failed(&PendingLaunchTarget::Main)
+        {
             return false;
         }
 

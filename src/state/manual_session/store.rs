@@ -313,7 +313,10 @@ impl Db {
         if current.role == ManualSessionRole::Main {
             return Err(ManualSessionStoreError::MainCannotClose.into());
         }
-        anyhow::ensure!(current == *record, "fresh manual session mapping changed");
+        // Closing a neighboring tab can compact positions while spawn is in flight.
+        let mut expected = record.clone();
+        expected.position = current.position;
+        anyhow::ensure!(current == expected, "fresh manual session mapping changed");
         transaction.execute(
             "DELETE FROM manual_sessions
              WHERE manual_session_id = ?1 AND agent_kind = ?2

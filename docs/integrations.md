@@ -525,6 +525,15 @@ recorded after spawning is the guard's, which leads the whole agent group.
 The ordinary TUI attaches ownership to both regular and recovery controllers.
 Neutral test controllers can omit it.
 
+Main and Additional use the same controller for preparation and final spawn
+across Claude, Codex and pi. After the UI claims the workspace session, a
+worker publishes the grant, rechecks ownership and cancellation, enters the
+transport once, then runs the configured-command check. Closing during that
+work revokes permission to attach. Once transport entry is possible, the UI
+retains the exact controller until it confirms exit. A hook may bind before
+attachment. Grant revocation then captures the private receipt matching the
+original TUI, launch nonce and frontend for checked workspace cleanup.
+
 Transport reuse is checked before the controller enters the spawn window.
 A PTY that still owns a live child or descendants refuses at this boundary,
 preserving its current bundle and group even when machine ownership is off.

@@ -114,25 +114,37 @@ impl Preparation {
             }
             return Err(grant_err);
         }
-        if let Some(lease) = prepared.lease.as_mut()
-            && let Err(error) = lease.recheck_before_spawn()
-        {
-            lease.cancel_before_spawn();
+        // This last cancellation read is the transport-entry boundary. Once
+        // crossed, cancellation revokes adoption and requires a checked stop.
+        let entry = prepared
+            .lease
+            .as_ref()
+            .map_or(Ok(()), |lease| {
+                lease.recheck_before_spawn().map_err(AgentError::from)
+            })
+            .and_then(|()| ensure_preparation_active(prepared.budget, &prepared.cancel));
+        if let Err(error) = entry {
+            if let Some(lease) = prepared.lease.as_mut() {
+                lease.cancel_before_spawn();
+            }
             let _ = frontend.rollback_launch(&prepared.prepared_request);
             if let Some(bundle) = prepared.bundle.take() {
                 let _ = bundle.revoke_grant();
                 let _ = bundle.cleanup_before_spawn();
             }
-            return Err(error.into());
+            return Err(error);
         }
-        // A failed attempt can leave a child without an active bundle or lease.
+        // The transport can unwind after starting a group. Transfer custody
+        // before entry so PreparedLaunch::drop cannot erase a live bundle.
+        *active_lease = prepared.lease.take();
+        *active_bundle = prepared.bundle.take();
         *shutdown = false;
         if let Err(spawn_error) = transport.spawn(&prepared.spec) {
-            if prepared.lease.is_none() {
+            if active_lease.is_none() {
                 // Unowned callers decide whether failed launches need durable
                 // cleanup. An inner shutdown would consume their first attempt.
                 let rollback = frontend.rollback_launch(&prepared.prepared_request);
-                if let Some(bundle) = prepared.bundle.take() {
+                if let Some(bundle) = active_bundle.take() {
                     let _ = bundle.revoke_grant();
                     let _ = bundle.cleanup_before_spawn();
                 }
@@ -143,15 +155,14 @@ impl Preparation {
                     )),
                 });
             }
-            if let Some(lease) = prepared.lease.as_mut() {
+            if let Some(lease) = active_lease.as_mut() {
                 lease.mark_failed();
             }
-            *active_lease = ownership::keep_running(prepared.lease.take(), transport.child_pid());
-            if let Some(mut bundle) = prepared.bundle.take() {
+            ownership::keep_running(active_lease.as_ref(), transport.child_pid());
+            if let Some(bundle) = active_bundle.as_mut() {
                 let _ = bundle.revoke_grant();
                 let _ = bundle.mark_spawned(transport.child_pid());
                 bundle.mark_cleanup_pending();
-                *active_bundle = Some(bundle);
             }
             // A transport error can follow a partial spawn. Only shutdown proves
             // the whole group is gone, even when no leader is observable.
@@ -182,14 +193,13 @@ impl Preparation {
             && let Err(recheck_err) =
                 checked.recheck_fast(prepared.budget.effective_end(), &prepared.cancel)
         {
-            if let Some(lease) = prepared.lease.as_mut() {
+            if let Some(lease) = active_lease.as_mut() {
                 lease.mark_failed();
             }
             if transport.shutdown().is_ok() {
-                ownership::give_back(&mut prepared.lease);
-                *active_lease = prepared.lease.take();
+                ownership::give_back(active_lease);
                 let _ = frontend.rollback_launch(&prepared.prepared_request);
-                if let Some(bundle) = prepared.bundle.take()
+                if let Some(bundle) = active_bundle.take()
                     && let Err(boxed) = bundle.confirm_exit_and_cleanup()
                 {
                     let (mut retained, _cleanup_err) = *boxed;
@@ -198,22 +208,21 @@ impl Preparation {
                 }
                 return Err(recheck_err);
             }
-            if let Some(mut bundle) = prepared.bundle.take() {
+            if let Some(bundle) = active_bundle.as_mut() {
                 // Revoke grant.json immediately so the rogue child cannot publish,
                 // while retaining the bundle AND its exclusive kernel lock on
                 // `AgentController` until `shutdown()` confirms child exit.
                 let _ = bundle.revoke_grant();
                 let _ = bundle.mark_spawned(transport.child_pid());
                 bundle.mark_cleanup_pending();
-                *active_bundle = Some(bundle);
             }
-            *active_lease = ownership::keep_running(prepared.lease.take(), transport.child_pid());
+            ownership::keep_running(active_lease.as_ref(), transport.child_pid());
             return Err(AgentError::Frontend(
                 "configured agent executable changed after spawn and child shutdown failed; child may still be running; retry cleanup before reusing this session"
                     .to_owned(),
             ));
         }
-        if let Some(bundle) = prepared.bundle.as_mut()
+        if let Some(bundle) = active_bundle.as_mut()
             && let Err(mark_err) = bundle.mark_spawned(transport.child_pid())
         {
             // Keep the live bundle and its exclusive kernel lock so an uncertain
@@ -222,8 +231,7 @@ impl Preparation {
                 "launch bundle mark_spawned failed (retaining owner lock): {mark_err}"
             ));
         }
-        *active_lease = ownership::keep_running(prepared.lease.take(), transport.child_pid());
-        *active_bundle = prepared.bundle.take();
+        ownership::keep_running(active_lease.as_ref(), transport.child_pid());
         Ok(())
     }
 }

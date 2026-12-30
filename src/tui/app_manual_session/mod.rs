@@ -3,7 +3,10 @@
 mod admit;
 mod attach;
 pub(in crate::tui) mod history;
+mod issued;
 mod launch;
+
+pub(in crate::tui) use issued::{ManualSpawn, ReadyManualSpawn};
 mod lifecycle;
 mod manual_set;
 mod pending;

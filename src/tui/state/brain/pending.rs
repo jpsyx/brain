@@ -26,8 +26,9 @@ pub(crate) enum PendingLaunchTarget {
 }
 
 /// Prepared manual-session payload handed back from the worker thread to the
-/// owning TUI thread for final SQLite claim/registration and fast spawn.
+/// owning TUI thread for final SQLite claim/registration and spawn issuance.
 pub(crate) struct SettledManualLaunch {
+    pub(crate) handle: crate::tui::model::SessionHandle,
     pub(crate) target: ManualLaunchTarget,
     pub(crate) request: LaunchRequest,
     pub(crate) controller: AgentController,
@@ -91,6 +92,8 @@ pub(crate) enum MainReadiness {
 #[derive(Default)]
 pub(crate) struct PendingLaunchTable {
     entries: BTreeMap<PendingLaunchTarget, PendingLaunch<PendingLaunchOutcome>>,
+    issued: Vec<crate::tui::app_manual_session::ManualSpawn>,
+    shutdown_started: bool,
     authorized: BTreeMap<PendingLaunchTarget, u64>,
     readiness: BTreeMap<PendingLaunchTarget, (u64, ReadinessTracker)>,
     main_readiness: MainReadiness,
@@ -190,6 +193,15 @@ impl PendingLaunchTable {
             PendingLaunchTarget::Additional(id) => self.deferred_additional_retires.contains_key(id),
             PendingLaunchTarget::Skill(_) => false,
         };
+        if let Some(entry) = self.issued.iter().find(|entry| entry.target == *target) {
+            if *target == PendingLaunchTarget::Main && self.is_authorized(target, entry.generation)
+            {
+                return Ok(Some(entry.generation));
+            }
+            return Err(AgentError::Frontend(
+                "a launch for this session is already in progress".to_owned(),
+            ));
+        }
         if self.has_retained_failed(target) || deferred_pending {
             return Err(AgentError::Frontend(
                 "previous child cleanup is still pending; shut down the active child before spawning again"
@@ -239,6 +251,11 @@ impl PendingLaunchTable {
             self.main_readiness = MainReadiness::NotRequired;
         }
         self.authorized.remove(target);
+        for entry in &self.issued {
+            if entry.target == *target {
+                entry.cancel();
+            }
+        }
         if let Some(mut pending) = self.entries.remove(target) {
             pending.cancel();
             if let Some(worker) = pending.take_worker() {
@@ -250,8 +267,12 @@ impl PendingLaunchTable {
     }
 
     pub(crate) fn cancel_all(&mut self) {
+        self.shutdown_started = true;
         self.main_readiness = MainReadiness::NotRequired;
         self.authorized.clear();
+        for entry in &self.issued {
+            entry.cancel();
+        }
         for (_, mut pending) in std::mem::take(&mut self.entries) {
             pending.cancel();
             if let Some(worker) = pending.take_worker() {
@@ -289,7 +310,7 @@ impl PendingLaunchTable {
 
     #[must_use]
     pub(crate) fn has_pending(&self) -> bool {
-        !self.entries.is_empty()
+        !self.entries.is_empty() || !self.issued.is_empty()
     }
 
     #[must_use]
@@ -421,6 +442,104 @@ impl PendingLaunchTable {
             }
         }
         ready
+    }
+}
+
+impl super::BrainPanelState {
+    #[cfg(test)]
+    pub(in crate::tui) fn issued_worker_finished_for_test(
+        &self,
+        target: &PendingLaunchTarget,
+    ) -> bool {
+        self.pending_launches
+            .issued
+            .iter()
+            .any(|entry| entry.target == *target && entry.is_finished())
+    }
+
+    pub(in crate::tui) fn rename_issued_manual(
+        &mut self,
+        handle: crate::tui::model::SessionHandle,
+        record: &crate::manual_session::ManualSessionRecord,
+    ) -> bool {
+        let Some(issued) = self.pending_launches.issued.iter_mut().find(|entry| {
+            entry.handle() == handle && matches!(&entry.target, PendingLaunchTarget::Additional(id) if id == record.id.as_str())
+        }) else {
+            return false;
+        };
+        issued.rename(record);
+        true
+    }
+
+    pub(in crate::tui) fn closing_manual_spawn(
+        &mut self,
+        target: &PendingLaunchTarget,
+        handle: crate::tui::model::SessionHandle,
+    ) -> bool {
+        if self
+            .pending_launches
+            .issued
+            .iter()
+            .any(|entry| entry.target == *target && entry.handle() == handle)
+            || self.pending_launches.retained_failed.iter().any(|entry| {
+                entry.target == *target
+                    && entry
+                        .manual_cleanup
+                        .as_ref()
+                        .is_some_and(|cleanup| cleanup.handle == handle)
+            })
+        {
+            self.pending_launches.cancel_target(target);
+            let _ = self.admissions.mark_closing(handle);
+            return true;
+        }
+        false
+    }
+
+    pub(in crate::tui) fn retain_manual_spawn(
+        &mut self,
+        issued: crate::tui::app_manual_session::ManualSpawn,
+    ) {
+        self.pending_launches.issued.push(issued);
+    }
+
+    pub(in crate::tui) fn superseded_manual_cleanup(
+        &self,
+        target: &PendingLaunchTarget,
+        cleanup: &DeferredManualCleanup,
+    ) -> bool {
+        use super::admission::AdmissionPhase;
+        self.pending_launches.authorized_generation(target)
+            .is_some_and(|generation| generation != cleanup.generation)
+            || self.admissions.find_by_tab(cleanup.handle.tab).is_some_and(|entry| {
+                entry.handle != cleanup.handle
+                    // A relaunch intentionally keeps its older, live tab handle.
+                    || (cleanup.generation == cleanup.handle.generation
+                        && !matches!(entry.phase, AdmissionPhase::Starting | AdmissionPhase::Closing))
+            })
+    }
+
+    pub(in crate::tui) fn needs_manual_spawn_teardown(&self) -> bool {
+        let table = &self.pending_launches;
+        !table.issued.is_empty()
+            || (!table.shutdown_started
+                && table
+                    .retained_failed
+                    .iter()
+                    .any(|item| item.manual_cleanup.is_some()))
+    }
+}
+
+impl crate::tui::App {
+    pub(in crate::tui) fn next_manual_spawn(
+        &mut self,
+        quitting: bool,
+    ) -> Option<crate::tui::app_manual_session::ReadyManualSpawn<'_>> {
+        let issued = &mut self.brain.pending_launches.issued;
+        let index = issued
+            .iter()
+            .position(|entry| quitting || entry.is_finished())?;
+        Some(issued.remove(index).join(self))
     }
 }
 

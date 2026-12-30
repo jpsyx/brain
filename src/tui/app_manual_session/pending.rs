@@ -1,6 +1,8 @@
 //! Nonblocking TUI tick polling and shutdown cancellation for pending manual
 //! and skill launch preparations and post-spawn readiness tracking.
 
+mod cleanup;
+
 #[cfg(test)]
 use std::time::Instant;
 
@@ -15,6 +17,7 @@ impl App {
     /// without blocking.
     pub(in crate::tui) fn poll_pending_launches(&mut self) {
         self.brain.drain_retired_pending_workers();
+        self.collect_manual_spawns(false);
         self.drain_retained_failed_controllers();
         if !self.services.ownership_recovered() {
             return;
@@ -96,7 +99,6 @@ impl App {
         }
         match settled.outcome {
             Ok(PendingLaunchOutcome::Manual(manual)) => {
-                let is_main = matches!(settled.target, PendingLaunchTarget::Main);
                 let additional_was_saved = match &settled.target {
                     PendingLaunchTarget::Additional(id) => {
                         crate::manual_session::ManualSessionId::parse(id)
@@ -104,18 +106,10 @@ impl App {
                     }
                     PendingLaunchTarget::Main | PendingLaunchTarget::Skill(_) => false,
                 };
-                match self.finish_prepared_manual_launch(*manual) {
-                    Ok(_) => self.clear_failed_pending_launch(&settled.target),
-                    Err(error) => {
-                        if is_main {
-                            let _ = self.brain.discard_main_requests();
-                            self.brain.record_interactive_session_launch_failed();
-                            self.brain.clear_session();
-                        }
-                        self.record_failed_pending_launch(&settled.target, additional_was_saved);
-                        self.rollback_failed_launch_admission(&settled.target);
-                        self.report_manual_launch_error(&error);
-                    }
+                if let Err(error) =
+                    self.issue_manual_spawn(*manual, settled.target.clone(), settled.generation)
+                {
+                    self.manual_launch_failed(&settled.target, additional_was_saved, &error);
                 }
             }
             Ok(PendingLaunchOutcome::Skill(skill)) => {
@@ -202,7 +196,23 @@ impl App {
         }
     }
 
-    fn clear_failed_pending_launch(&mut self, target: &PendingLaunchTarget) {
+    pub(super) fn manual_launch_failed(
+        &mut self,
+        target: &PendingLaunchTarget,
+        additional_was_saved: bool,
+        error: &anyhow::Error,
+    ) {
+        if *target == PendingLaunchTarget::Main {
+            let _ = self.brain.discard_main_requests();
+            self.brain.record_interactive_session_launch_failed();
+            self.brain.clear_session();
+        }
+        self.record_failed_pending_launch(target, additional_was_saved);
+        self.rollback_failed_launch_admission(target);
+        self.report_manual_launch_error(error);
+    }
+
+    pub(super) fn clear_failed_pending_launch(&mut self, target: &PendingLaunchTarget) {
         match target {
             PendingLaunchTarget::Main => {
                 self.brain
@@ -301,59 +311,7 @@ impl App {
                     PendingLaunchTarget::Skill(_) => continue,
                 }
             }
-            if let Some(ref cleanup) = item.manual_cleanup {
-                let result = match cleanup.kind {
-                    crate::tui::state::ManualCleanupKind::ReservedReuse => Ok(()),
-                    crate::tui::state::ManualCleanupKind::SavedClaimedOrReplaced => self
-                        .services
-                        .release_manual_session(&cleanup.record.id, &cleanup.scope),
-                    crate::tui::state::ManualCleanupKind::AttachedResumed => self
-                        .services
-                        .detach_attached_manual_session(
-                            &cleanup.record,
-                            cleanup.pid,
-                            &cleanup.scope,
-                        ),
-                    crate::tui::state::ManualCleanupKind::FreshMain => self
-                        .services
-                        .rollback_fresh_main_session(
-                            &cleanup.record,
-                            cleanup.pid,
-                            &cleanup.scope,
-                        ),
-                    crate::tui::state::ManualCleanupKind::FreshAdditional => self
-                        .services
-                        .rollback_fresh_manual_session(
-                            &cleanup.record,
-                            cleanup.pid,
-                            &cleanup.scope,
-                        ),
-                };
-                if let Err(error) = result {
-                    let terminal = error
-                        .downcast_ref::<crate::state::ManualSessionStoreError>()
-                        .is_some_and(|e| {
-                            matches!(
-                                e,
-                                crate::state::ManualSessionStoreError::MappingNotFound
-                                    | crate::state::ManualSessionStoreError::NativeSessionNotClaimed
-                            )
-                        });
-                    if terminal {
-                        crate::logging::log(format!(
-                            "deferred manual session cleanup already settled or ownership changed: {error:#}"
-                        ));
-                    } else {
-                        crate::logging::log(format!(
-                            "deferred manual session cleanup failed after shutdown (retaining for retry): {error:#}"
-                        ));
-                        errors.push(crate::agent::AgentError::Frontend(format!(
-                            "deferred manual session cleanup failed: {error:#}"
-                        )));
-                        self.brain.retain_failed_controller(item);
-                    }
-                }
-            }
+            self.finish_manual_cleanup(item, &mut errors);
         }
         if !main_finalize_attempted
             && !self.brain.has_retained_failed(&PendingLaunchTarget::Main)
@@ -406,6 +364,7 @@ impl App {
     /// Cancel all in-flight launch preparations during orderly shutdown.
     pub(in crate::tui) fn cancel_pending_launches(&mut self) -> Vec<crate::agent::AgentError> {
         self.brain.cancel_all_pending_launches();
+        self.collect_manual_spawns(true);
         for token in self.brain.drain_pending_skill_tokens() {
             crate::skill_session::signal::clear(self.context.workspace(), &token);
         }

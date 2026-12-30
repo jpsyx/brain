@@ -141,18 +141,14 @@ pub(super) fn give_back(lease: &mut Option<LaunchLease>) {
 }
 
 /// The agent exists, or may exist. From here only proof frees the conversation.
-pub(super) fn keep_running(
-    lease: Option<LaunchLease>,
-    child_pid: Option<u32>,
-) -> Option<LaunchLease> {
-    if let (Some(lease), Some(pid)) = (lease.as_ref(), child_pid)
+pub(super) fn keep_running(lease: Option<&LaunchLease>, child_pid: Option<u32>) {
+    if let (Some(lease), Some(pid)) = (lease, child_pid)
         && let Err(error) = lease.mark_running(pid)
     {
         crate::logging::log(format!(
             "ownership record missed a started agent: {error:?}"
         ));
     }
-    lease
 }
 
 impl AgentController {

@@ -69,6 +69,14 @@ impl App {
             return;
         };
         let target = PendingLaunchTarget::Additional(manual_id.as_str().to_owned());
+        if let Some(handle) = self
+            .brain
+            .admissions()
+            .handle_for_tab(BrainTab::Session(id))
+            && self.brain.closing_manual_spawn(&target, handle)
+        {
+            return;
+        }
         self.brain.cancel_pending_target(&target);
 
         if self.brain.has_retained_failed(&target) {

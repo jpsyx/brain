@@ -8652,3 +8652,25 @@ Their callers in receiver `launch_effects`, `cancel`, `cancel_spawned_recovery`
 and the ordinary lost-owner terminal branch are not silently changed here.
 Final `spawn_prepared` ownership transitions also remain for the next F49 unit.
 No transport, delivery, schema, wire protocol or dependency change is introduced.
+
+## Keep manual launch ownership through final spawn (F49, fifth unit)
+
+A preparation can be discarded because its transport has never run. After
+issuance even a failed or interrupted spawn can leave a live group. Main and
+Additional therefore register once, then keep the real controller outside the
+worker's stack and retain the join handle through cancellation. The last
+cancellation check follows the ownership and grant waits. After that check
+Brain requires a confirmed stop before it can undo registration. A dropped
+handoff returns the controller and cleanup metadata to the retained queue.
+Only ordered shutdown waits for an unfinished worker.
+
+A hook can rotate the session before attachment. Cleanup uses the private
+receipt frozen when the grant is revoked and checks the exact workspace lock.
+A successful reopen has already transferred the machine claim, so closing it
+before attachment must carry the new reservation nonce through quit. A failed
+reopen keeps the existing workspace lock. Closing another Additional tab can
+change display order without changing ownership, so fresh rollback reads the
+current position under its write transaction.
+
+This change adds no persistent state. Skill and receiver spawn, raw receiver
+removal and manual retry or replacement stops remain outside this unit.

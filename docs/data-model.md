@@ -2335,6 +2335,17 @@ and skill launches record safe retry metadata in `FailedSessionRegistry`
 `AppInit` into startup restoration (skipped for one run under
 `--no-manual-sessions`); a replacement native conversation
 retains the same manual ID, title, position, and live tab ID.
+
+The table keeps issued manual spawns separate from discardable preparations.
+Each carries its pending key, launch generation, exact admitted handle, controller
+worker, and `DeferredManualCleanup` with the original scope, PID, manual record,
+registration kind and any binding frozen at grant revocation. A reopened Main
+also retains its original reservation for comparison before replacing the
+native ID and ownership nonce. Fresh Additional rollback uses the current
+position inside the same transaction because removing a neighbor compacts
+the order. The manual and native IDs, role, source and owner still have to match.
+These fields live only in memory.
+
 Each receiver launch also owns a unique canonical UUID `BRAIN_INSTANCE_ID`,
 never the main TUI instance. A fresh launch registers a
 unique placeholder before spawning; a resume launch claims only its exact

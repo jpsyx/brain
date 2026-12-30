@@ -3,6 +3,7 @@
 pub(crate) mod bundle;
 pub(crate) mod compatibility;
 pub(crate) mod exit;
+pub(crate) mod issued;
 pub(crate) mod ownership;
 pub(crate) mod pending;
 pub(crate) mod preparation;

@@ -1093,6 +1093,11 @@ impl BrainPanelState {
     ) -> anyhow::Result<()> {
         if let Some(handle) = self.admissions.handle_for_tab(BrainTab::Session(id)) {
             let _ = self.admissions.rename(handle, record.name.as_str());
+            if self.rename_issued_manual(handle, record)
+                && self.active_controller(handle.tab).is_none()
+            {
+                return Ok(());
+            }
         }
         if self.active_phase(BrainTab::Session(id)) == Some(admission::AdmissionPhase::Stopped) {
             return Ok(());

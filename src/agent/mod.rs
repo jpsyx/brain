@@ -56,6 +56,7 @@ pub(crate) use codex::compatibility_decision as codex_compatibility_decision;
 #[cfg(test)]
 pub(crate) use codex::override_sessions_dir_for_test as override_codex_sessions_dir_for_test;
 pub(crate) use command_probe::{Budget, CancelToken};
+pub(crate) use controller::issued::{IssuedBinding, IssuedSpawn};
 pub(crate) use controller::pending::PendingLaunch;
 pub(crate) use controller::preparation::PreparedLaunch;
 pub(crate) use controller::readiness::{

@@ -75,6 +75,9 @@ impl App {
                     if let BrainTab::Session(tab_id) = handle.tab {
                         let launch_target =
                             PendingLaunchTarget::Additional(manual_id.as_str().to_owned());
+                        if self.brain.closing_manual_spawn(&launch_target, handle) {
+                            continue;
+                        }
                         if self.brain.active_controller(handle.tab).is_none()
                             && current.phase == AdmissionPhase::Starting
                         {

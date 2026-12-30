@@ -53,13 +53,13 @@ const MANAGED_LIFECYCLE_ASSETS: [(&str, &[u8]); 4] = [
 pub(crate) struct PreparedLaunch {
     pub(crate) spec: LaunchSpec,
     prepared_request: LaunchRequest,
-    bundle: Option<LaunchBundle>,
+    pub(super) bundle: Option<LaunchBundle>,
     lease: Option<LaunchLease>,
     pending_grant: Option<(Option<PathBuf>, super::bundle::grant::LaunchGrant)>,
     verified_inputs: Option<VerifiedInputs>,
     checked_command: Option<crate::agent::preflight::binding::CheckedCommand>,
     budget: crate::agent::command_probe::Budget,
-    cancel: crate::agent::command_probe::CancelToken,
+    pub(super) cancel: crate::agent::command_probe::CancelToken,
 }
 
 /// Drives the unified launch preparation and spawn barrier for `AgentController`.
@@ -275,6 +275,11 @@ impl Preparation {
 
 impl Drop for PreparedLaunch {
     fn drop(&mut self) {
+        // Transport entry transfers the lease to the controller. A lease that
+        // stayed here never crossed that boundary, even on a worker panic.
+        if let Some(lease) = self.lease.as_mut() {
+            lease.cancel_before_spawn();
+        }
         if let Some(bundle) = self.bundle.take() {
             let _ = bundle.cleanup_before_spawn();
         }
