@@ -214,7 +214,7 @@ fn a_tui_that_ends_hangs_up_on_its_agent() {
 fn an_agent_that_goes_on_is_stopped_on_request_but_never_under_a_live_tui() {
     for script in [
         "trap '' HUP; echo ready; exec sleep 600",
-        "trap '' HUP TERM; echo ready; while :; do sleep 1; done",
+        "trap '' HUP TERM; echo ready; while :; do sleep 600; done",
         // The agent itself ends. What it started does not.
         "(trap '' HUP; exec sleep 600) </dev/null >/dev/null 2>&1 & echo ready; exec sleep 601",
     ] {
@@ -228,8 +228,12 @@ fn an_agent_that_goes_on_is_stopped_on_request_but_never_under_a_live_tui() {
         launch.end_tui();
         std::thread::sleep(NOTHING_HAPPENS);
         assert_eq!(launch.guards.is_held(NONCE), Some(true), "{script}");
-        assert!(launch.members().contains(&"brain".to_owned()));
-        assert!(launch.members().contains(&"sleep".to_owned()));
+        let members = launch.members();
+        assert!(members.contains(&"brain".to_owned()), "{members:?}");
+        assert!(
+            members.contains(&"sleep".to_owned()),
+            "{script}: {members:?}"
+        );
         assert!(launch.live_lock_is_free());
         launch.guards.request_stop(NONCE).unwrap();
         assert!(launch.ends(), "{script}");

@@ -1645,6 +1645,7 @@ nested siblings, proving every current and future split part enters the guard.
 | `ownership::{decision_tests,process_tests}` + `startup_migration::live::tests` | Pure ownership decision tables (`tui_life`, `agent_life`, `claim_decision`, `release_decision`, and `claimable`, including same-second PID reuse and placeholder rejection), live-lock checks (`LiveGuard::lock_name` and `lock_held` for held, unlocked, removed, symlinked, and escaping names), and real-process probe tests (`SystemProbe` start times, rejection of non-zero `ps` start-time output, process groups, leader-gone groups with surviving children, invalid IDs, and `boot_id`). The process tests spawn real child groups via `ownership::test_agent::Agent` and terminate their own process groups at most once across explicit `end()` and `Drop`. |
 | `ownership::guard::tests` + `tests/agent_guard.rs` + `pty_pane::tests::a_launch_with_a_guard_starts_the_agent_below_it` + `command::server::killall::tests::an_agents_guard_is_neither_a_server_nor_a_tui` | Guard file locking, repeated stop requests, lost-directory non-recreation, `0700`/`0600` owner-only permissions, invalid nonces, symlink/hardlink refusal, `run_if_asked` argument gating, `PtyPane` guarded command assembly (holding the fake guard on a release file until `child_pid` is read), and `killall` exclusion of guard commands. `tests/agent_guard.rs` runs the real `brain __agent-guard` binary in a real PTY while the test plays the TUI by holding a real `LiveGuard` (dropping that live lock is how the TUI ends), covering natural exit code propagation, live-TUI group `SIGHUP`, dead-TUI hangup, staged stop on request (including HUP-ignoring, HUP+TERM-ignoring, and surviving-child cases) never firing under a live TUI, keeping `<nonce>.lock` held and allowing contention-free `scan_live_instances` reaping when a dead TUI's lock file is re-locked exclusively while a descendant survives, refusal (`125`) when the TUI is already gone (including when the PTY master or stderr pipe is already closed), and `GroupEvidence::Present { leader: Observed::Missing }` after a `SIGKILL`ed guard; each test waits until its process group is empty and cleans up in `Drop`. |
 | `ownership::{race_tests,test_support}` | Real-process, real-SQLite, and real-lock claiming, lease lifecycle, and recovery coverage: competing TUI races, stopping a dead TUI's guarded leftover agent without disturbing bystanders, crash-point preservation (pre-spawn claim clearing, unrecorded spawning and surviving-child protection), closed Main reservation and same-TUI transfer, asynchronous start-time recording, damaged and mid-sweep/pre-claim lost-record fail-closed handling, guard command assembly, unclaimable placeholder filtering, and `ended_pid` reaping a plain `/bin/sh -c "exit 0"` child without wrapping `Agent` or sending any signal. |
+| `tests/ownership_processes.rs` | Separate TUI processes on one ownership record, and the real `brain server` commands beside them. See [Live ownership tests](#live-ownership-tests). |
 | `ownership::{rotation_tests,stop_boundary_tests,evidence_tests,service_tests,release_tests,lost_record_tests}` | Task 5 upkeep and manual-release coverage. Simulated probes plus real temporary SQLite/lock files reproduce foreign-TUI settlement, receipts stale before or during reads, repeated binding intents, snapshot-before-reader ordering, record deletion/replacement at the final TUI probe across every stop caller, changed launch revisions, and process-group changes during member listing. No process is signaled by the new race fixtures. Diagnostic tests preserve retry after fresh stopped proof and forbid termination advice for unverified processes. |
 | `command::server::release::tests` + `tui::app_ownership::clear` + `manual_session::clear_stuck` | Clearing a stuck session: the exact list, commands and exit codes with and without a terminal, `--yes` that never overrides a refusal, the palette's search, choice, `Esc`, refusal banner, lost record, open-window and key-pressed-meanwhile cases, rows at 80 columns with long names and IDs that share a start, a terminal that cannot be asked, no stop when the chosen row did not say so, and no tab title in the log. `brain killall` itself is never run, because it stops every Brain server on the computer: `command::server::killall::clear_tests` runs its last step, `clear_conversations`, on a temporary home: nothing stuck, all cleared, some left, a TUI that ends between the two looks, and a lost record. |
 
@@ -2550,3 +2551,56 @@ No live-provider matrix or full-suite gate is part of this task.
 Task 11 refusal coverage uses temporary SQLite ownership records and simulated transports, without real providers. Split poll/application regressions atomically replace a refusal with the same payload across Main, Additional, Skill, Email, and SMS for every frontend. They require stale rejection without shutdown, a fresh judgment of the current report, and exactly one accepted shutdown. Removed-publication and changed-admission controls likewise preserve later judgment; existing gated and failed-shutdown cases retain cleanup custody. Controller tests validate the actual hook format and same-payload replacement safety. TUI cases check manual reopen, tab retention and close, skill close-only behavior, receiver exit, stale launches, record damage, and retained shutdown failures. A channel-gated transport proves shutdown waits run off the event loop while ownership and the exact admission remain held. All frontend-sensitive cases cover Claude, Codex, and pi.
 
 Task 11 continuation regressions cover late restoration after admission replacement/removal, retained custody after failed cleanup, and quit during pending receiver refusal. Email and SMS both exercise normal exit and pending quit for every frontend. A disconnected judgment check must retry to a record-verified result. Quit-cancellation regressions hold a real absent-cleanup worker behind a SQLite writer and verify its registration and files survive, while the pending refused controller retains custody; delivery-boundary assertions also require cancellation of answer and start-notice workers. Verification remains focused: refusal, controller, receiver and TUI tests, shortcut and architecture boundaries, applicable hook/controller integration, and strict release all-target Clippy; the exact documented attachment exclusion remains unchanged.
+
+### Live ownership tests
+
+`tests/ownership_processes.rs` starts separate TUI processes on one record. A
+helper process is the test binary itself, started again with the ignored test
+`helper_process`. It registers a real live lock and a real TUI row, then does one
+step per line of its input: claim, mark as spawning, start an agent below the
+real `brain __agent-guard`, mark as stopping, or leave. Killing a helper is what
+a crashed TUI looks like. An agent is a shell that says when it is up and then
+sleeps. One kind ignores the hangup of its TUI, so that the next TUI has
+something to stop.
+
+The helper waits for that agent's readiness line before reporting a successful
+start. This ensures a stubborn agent installed its signal handler before the
+test kills its TUI. Process state is polled with a deadline; a short pause
+between observations only limits probe load, and never establishes readiness.
+
+A test ends only the helpers it holds. Agents end through their guard: with their
+TUI, or when the test clears its own temporary home. A guard outlives every
+process of its agent, and its command names that home, so no such command left
+means that nothing was left behind.
+
+| What must hold | Where |
+| --- | --- |
+| Competing claims | `one_of_two_processes_wins_each_conversation`: both orders, then 40 races |
+| Late events | `late_writes_of_a_replaced_launch_change_nothing`. Late server requests in `tests/server_lifecycle/recovery.rs`. Late hook events in `tests/fixtures/ownership/{test_hooks,test_start_attempts}.py` |
+| Switching conversations | `ownership::rotation_tests`, and `tests/fixtures/ownership/{test_receipts,test_pending_recovery}.py`, which end the hook between its steps |
+| Lost record | `a_fresh_process_cannot_claim_after_the_record_was_lost`: the file deleted, replaced by its own copy, and gone with its folder, each with an owner, an uncertain launch, an open TUI and a new one. `a_lost_record_is_named_and_no_command_replaces_it`. In one process: `ownership::{witness_tests,lost_record_tests}` |
+| Process identity | `ownership::{process_tests,decision_tests,evidence_tests}`: another process with the ID, the same second, an unreadable answer, no guard |
+| The guard | `tests/agent_guard.rs` |
+| Crash points | `a_killed_tui_keeps_exactly_what_cannot_be_proven`: killed while claimed, spawning, running and stopping |
+| Restart of the computer | `a_restart_of_the_computer_frees_an_unprovable_claim`. The test renames the record and its note to another boot |
+| Restart of the server | `two_tui_heartbeats_race_recovery_and_share_one_replacement_generation`: both TUIs are listed by one new server, which refuses late requests for the old one and keeps both leases |
+| Order of a quit | `a_tui_that_ends_normally_leaves_nothing`, `a_quit_stops_its_agents_before_it_gives_up_the_lease_and_needs_no_server`, and the quit cases of `tests/server_lifecycle/recovery.rs` |
+| Compatibility | `tests/live_updates/upgrade.rs`, `tests/startup_migration/live_ownership.rs`, and `control_protocol_v4_wire_fence_rejects_older_registers_and_allows_snapshot` |
+| Read-only commands | `looking_and_refusing_leave_the_record_byte_for_byte` |
+
+Run `cargo test --profile fast-test --test ownership_processes`, then repeat it
+20 times with `TMPDIR` pointing to a fresh, private directory. Retain each run's
+exit code and check that no process command still names that directory. The
+suite has eight tests and one ignored entry point used only by its helpers.
+
+Negative controls change one production guard at a time, require the named test
+to fail, and restore the production file before proceeding:
+
+| Temporary break | Test that must fail |
+| --- | --- |
+| Allow `store/claims.rs` to overwrite a competing claim on conflict | `one_of_two_processes_wins_each_conversation` |
+| Treat `spawning` without a recorded process as stopped | `a_killed_tui_keeps_exactly_what_cannot_be_proven`, `a_restart_of_the_computer_frees_an_unprovable_claim`, `looking_and_refusing_leave_the_record_byte_for_byte` |
+| Delete a launch without comparing its current revision | `late_writes_of_a_replaced_launch_change_nothing` |
+| Recreate a missing record even though its note names the original | `a_fresh_process_cannot_claim_after_the_record_was_lost` |
+| Report no record when a named record is missing during a read-only open | `a_lost_record_is_named_and_no_command_replaces_it` |
+| Accept old server generations | `two_tui_heartbeats_race_recovery_and_share_one_replacement_generation` |

@@ -213,6 +213,28 @@ fn two_tui_heartbeats_race_recovery_and_share_one_replacement_generation() {
 
     assert_eq!(family_recovered, personal_recovered);
     assert_ne!(family_recovered, Some(server.generation));
+    let current = family_recovered.unwrap();
+    let both_listed = || {
+        let (tuis, omitted) = server.client.live_tuis(current).expect("list the TUIs");
+        let mut listed: Vec<_> = tuis.iter().map(|tui| tui.tui_id).collect();
+        let mut owners = vec![family.owned.id, personal.owned.id];
+        listed.sort_unstable_by_key(ToString::to_string);
+        owners.sort_unstable_by_key(ToString::to_string);
+        assert_eq!((listed, omitted), (owners, false));
+    };
+    both_listed();
+    // Late requests for the old server. The leases have the same IDs in both.
+    let (client, old, lease) = (&server.client, server.generation, family.lease_id);
+    assert!(client.live_tuis(old).is_err());
+    assert!(
+        client
+            .register_generation(&family.registration(old))
+            .is_err()
+    );
+    assert!(client.heartbeat(old, lease).is_err());
+    assert!(client.stop_ingress(old, lease).is_err());
+    assert!(client.unregister_generation(old, lease).is_err());
+    both_listed();
     family_worker.shutdown().expect("unregister family");
     personal_worker.shutdown().expect("unregister personal");
     wait_for("replacement generation cleanup", || {
