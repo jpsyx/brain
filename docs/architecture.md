@@ -1128,8 +1128,10 @@ IDs are claimed for every frontend. `preparation/spawn.rs` commits `Spawning`
 with its complete row snapshot in one transaction, creates the guard lock,
 and passes the guard in `LaunchSpec` before issuing the grant or spawning.
 An opt-in socket gate in `controller/ownership.rs` can pause only that recorded
-start for crash tests, with a five-second connection and IO deadline. It has no
-effect without `BRAIN_TEST_SPAWN_GATE` and leaves the final ownership barrier in place.
+start for crash tests, with a five-second connection and IO deadline. The
+socket stays nonblocking and every retry checks that same deadline. The gate
+has no effect without `BRAIN_TEST_SPAWN_GATE` and leaves the final ownership
+barrier in place.
 After grant publication and any wait, the final barrier rechecks
 the original record and captured launch before calling the transport. Refusal
 revokes that launch's grant without touching an existing child. The recorded PID is the guard's process-group leader PID;

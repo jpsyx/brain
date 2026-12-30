@@ -8,6 +8,66 @@ use std::time::Duration;
 use crate::agent::controller::ownership::wait_at_test_spawn_gate;
 
 #[test]
+fn partial_writes_and_interrupted_io_share_one_gate_deadline() {
+    use std::cell::Cell;
+    use std::io::{self, ErrorKind};
+    use std::time::Instant;
+
+    use crate::agent::controller::ownership::exchange_at_spawn_gate;
+
+    struct Gate<'a>(&'a Cell<u64>);
+
+    impl io::Write for Gate<'_> {
+        fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
+            let tick = self.0.get();
+            self.0.set(tick + 1);
+            match tick {
+                0 => {
+                    assert_eq!(bytes, b"ready");
+                    Ok(2)
+                }
+                1 => Err(ErrorKind::Interrupted.into()),
+                _ => {
+                    assert_eq!(bytes, b"ady");
+                    Ok(3)
+                }
+            }
+        }
+
+        fn flush(&mut self) -> io::Result<()> {
+            Ok(())
+        }
+    }
+
+    impl io::Read for Gate<'_> {
+        fn read(&mut self, bytes: &mut [u8]) -> io::Result<usize> {
+            let tick = self.0.get();
+            self.0.set(tick + 1);
+            if tick == 3 {
+                return Err(ErrorKind::Interrupted.into());
+            }
+            bytes[0] = b'1';
+            Ok(1)
+        }
+    }
+
+    for seconds in 1..=5 {
+        let tick = Cell::new(0);
+        let start = Instant::now();
+        let deadline = start + Duration::from_secs(seconds);
+        let result = exchange_at_spawn_gate(&mut Gate(&tick), deadline, || {
+            start + Duration::from_secs(tick.get())
+        });
+        assert_eq!(tick.get(), seconds, "IO continued past the deadline");
+        if seconds < 5 {
+            assert_eq!(result.unwrap_err().kind(), ErrorKind::TimedOut);
+        } else {
+            result.unwrap();
+        }
+    }
+}
+
+#[test]
 fn a_test_gate_holds_until_released() {
     let folder = tempfile::tempdir().unwrap();
     let path = folder.path().join("gate");

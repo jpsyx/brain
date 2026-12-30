@@ -2,7 +2,7 @@
 
 use super::{AgentController, bundle};
 
-use std::io::{Read as _, Write as _};
+use std::io::{self, ErrorKind, Read, Write};
 use std::time::{Duration, Instant};
 
 use crate::agent::{AgentError, AgentKind, AgentSession, LaunchRequest, SessionPlan, registration};
@@ -23,15 +23,44 @@ pub(super) fn wait_at_test_spawn_gate(path: Option<std::ffi::OsString>) {
     let path = std::path::PathBuf::from(path);
     let waited = (|| -> anyhow::Result<()> {
         let mut gate = crate::server::control::connect::connect_until(&path, deadline)?;
-        gate.set_nonblocking(false)?;
-        gate.set_write_timeout(Some(deadline.saturating_duration_since(Instant::now())))?;
-        gate.write_all(b"ready")?;
-        gate.set_read_timeout(Some(deadline.saturating_duration_since(Instant::now())))?;
-        gate.read_exact(&mut [0])?;
+        exchange_at_spawn_gate(&mut gate, deadline, Instant::now)?;
         Ok(())
     })();
     if let Err(error) = waited {
         crate::logging::log(format!("spawn test gate skipped: {error}"));
+    }
+}
+
+pub(super) fn exchange_at_spawn_gate(
+    gate: &mut (impl Read + Write),
+    deadline: Instant,
+    mut now: impl FnMut() -> Instant,
+) -> io::Result<()> {
+    // connect_until leaves the socket nonblocking. Check the deadline even
+    // between the retries that write_all and read_exact would hide.
+    let mut ready = b"ready".as_slice();
+    loop {
+        if now() >= deadline {
+            return Err(ErrorKind::TimedOut.into());
+        }
+        let writing = !ready.is_empty();
+        let result = if writing {
+            gate.write(ready)
+        } else {
+            gate.read(&mut [0])
+        };
+        match result {
+            Ok(0) if writing => return Err(ErrorKind::WriteZero.into()),
+            Ok(0) => return Err(ErrorKind::UnexpectedEof.into()),
+            Ok(sent) if writing => ready = &ready[sent..],
+            Ok(_) => return Ok(()),
+            Err(error) if error.kind() == ErrorKind::Interrupted => {}
+            Err(error) if error.kind() == ErrorKind::WouldBlock => {
+                let left = deadline.saturating_duration_since(now());
+                std::thread::park_timeout(left.min(Duration::from_millis(1)));
+            }
+            Err(error) => return Err(error),
+        }
     }
 }
 

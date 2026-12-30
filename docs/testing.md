@@ -2733,8 +2733,10 @@ Only a successfully recorded owned launch reaches it. Brain sends `ready` and
 waits for one byte, with a single five-second connection and IO deadline.
 Brain skips the gate by default. Missing, closed and silent peers cannot hold
 startup indefinitely. The ordinary grant and ownership rechecks still follow
-the gate. Unit tests cover release, absent/unreachable/silent gates and actual
-owned, unowned and refused controller launches.
+the gate. A scripted stream and monotonic clock verify that partial writes
+and interrupted reads or writes cannot extend the deadline. Unit tests also
+cover release, absent/unreachable/silent gates and actual owned, unowned
+and refused controller launches.
 
 The crash cases kill only a held TUI or a server verified by its private
 generation. O09 holds server replacement while the active answer finishes and

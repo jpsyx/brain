@@ -15319,6 +15319,17 @@ scripts and settings by exact path. Only O12 needed a rerun for this correction.
 The 0.124.0 binary resumed the original history after rollback. All reports,
 including the earlier fixture failures, remain outside Git.
 
+**Spec review correction (2026-12-30, 0.128.13).** A scripted partial write
+followed by an interruption reproduced three IO attempts when the deadline
+allowed only one. The spawn gate now keeps the socket nonblocking and checks
+the connection's original deadline before each write or read, including
+retries. The raw `ready` message and one-byte reply are unchanged. All six
+focused tests and strict release Clippy passed. O08 and O12 passed again
+without retries on the candidate based on `4efd861f` (SHA-256
+`7328eaf735a8292a3e833c02d5428feff4ea46dda5f5a2956afb61b041857875`).
+Both reports passed independent validation. O07 and O09 do not use this gate
+and retain their earlier evidence.
+
 **Files:**
 - Create: `tests/fixtures/m1/m3_crashes.py`, `tests/fixtures/m1/m3_update.py`, `tests/fixtures/m1/test_m3_launcher.py`
 - Modify: `src/agent/controller/{ownership,preparation}.rs`, `src/agent/controller/tests/ownership.rs`, `tests/fixtures/m1/{launcher,m3_matrix,test_m3_cases}.py`, `docs/testing.md`
