@@ -1140,7 +1140,7 @@ start-time observation stays asynchronous. An unused prepared launch releases
 its claim, or transfers exact retry custody to the shared `Ownership` if the
 record is busy. The lease retains the committed snapshot before post-commit
 file checks; a lost or unreadable record refuses spawn and preserves queued
-cleanup until the exact original is usable again. Claiming, upkeep, shutdown
+cleanup until the exact original is usable again. Claiming, upkeep, waiting shutdown
 (including already quiescent controllers), and leaving retry this custody.
 Production TUI controllers receive ownership at startup. Neutral test
 controllers may omit it.
@@ -3341,6 +3341,12 @@ opens the split on the saved side and selects the receiver as the sole visible
 tab (keeping keyboard focus on the main view), and removing a sole receiver
 collapses the panel back to full width. A second receiver-run insertion is rejected and its supplied
 controller is shut down without changing tab state or focus.
+Ordinary receiver probe and registration rejection use interactive shutdown
+before controller preparation. These controllers have no machine lease to settle,
+so stopping their transport does not drain unrelated abandoned preparations.
+The existing exact workspace-registration cleanup, owner checks and retries
+remain in order. The shared cleanup helper retains any registration when the
+stop fails or remains pending.
 The idle claim transaction holds SQLite's immediate writer reservation while
 it checks for a queued exact `/restart`. A ready restart refuses the ordinary
 claim so the next control scan can apply its cut. Ingress that commits after
@@ -4172,3 +4178,5 @@ pi and delegated receiver bridges accept the same grant version.
 - **Change log (2026-12-30, 0.128.25, partial F49 repair)** Main and Additional now issue one final spawn off the UI thread. Updated the controller and manual tab flow for cancellation, exact retained cleanup, checked reservation rotation and ordered quit. Skill and receiver issuance, raw receiver removal and manual retry or replacement stops remain separate work.
 
 - **Change log (2026-12-30, 0.128.26, partial F49 repair)** Skill final spawn now uses the shared controller worker. Updated admission checks, early completion, exact signal retirement before shutdown waits, and cleanup retries. Receiver issuance, raw receiver removal and manual retry or replacement stops remain separate work.
+
+- **Change log (2026-12-30, 0.128.27, partial F49 repair)** Ordinary receiver rejection before controller preparation no longer drains unrelated abandoned ownership claims on the event loop. Transport stop, exact workspace-registration cleanup and retry ordering stay unchanged. Receiver issuance, raw removal and manual retry or replacement stops remain separate work.

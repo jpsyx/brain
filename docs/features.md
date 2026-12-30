@@ -3520,6 +3520,10 @@ when the ownership record is busy. Navigation remains available. A canceled
 notice stays gated until exact cleanup completes, while an already-committed
 answer keeps its independent delivery. Final quit waits for ordered cleanup.
 
+Rejecting an ordinary Email/SMS launch during probing or registration also keeps
+navigation responsive when another canceled launch is waiting for ownership
+cleanup. The rejected launch starts no agent and keeps its existing retry policy.
+
 Closing Main reserves its conversation until this TUI quits. Reopening resumes
 that exact conversation when its frontend evidence exists; starting fresh gives
 back the previous claim. A failed reopen gives back its failed machine claim

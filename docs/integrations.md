@@ -3008,6 +3008,13 @@ binding. Neutral fixtures may still omit ownership. Grant 2 carries the
 record identity for native hook events. Brain 0.125.0 requires compatibility
 epoch 5. Brain 0.125.13 advances the control protocol to 4 within that epoch.
 
+Ordinary probe/registration rejection occurs before `AgentController::prepare_launch`.
+Those early stops use `shutdown_interactive`, which preserves the transport call
+without draining another preparation's abandoned machine claim. Registration
+cleanup, claim validation and retry ordering remain unchanged for Claude, Codex
+and pi. The shared cleanup helper keeps registration on a failed or pending stop.
+This does not change issued receiver launches or ordered quit.
+
 TUI registration validates stored ownership rows and claim storage in the same
 immediate transaction that inserts the TUI, before acquiring the server lease.
 Unknown-ID preparations validate claim storage too. After grant publication, the

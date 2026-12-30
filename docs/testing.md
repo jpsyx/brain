@@ -2547,6 +2547,14 @@ launch failure, detached and tabbed recovery cleanup, ordinary process exit, and
 pre-spawn recovery cleanup alongside an abandoned preparation. Final quit must
 wait for cancellation and answer cleanup. Initial launch failure and replacement
 handoffs, raw receiver removal, and final spawn waits remain outside this unit.
+The ordinary unstarted-receiver controls in
+`receiver_ownership_pending/unstarted.rs` hold either the machine writer or the
+maintenance record mutex while rejecting an actual probe or registration,
+including registration and durable launch-preparation errors. Each runs Email
+and SMS on every frontend and requires the next search key before releasing the
+record. No controller has entered preparation or transport spawn. The checks
+preserve unrelated abandoned-claim custody, one transport stop, exact registration
+cleanup and the existing job state and retry count.
 The only excluded broad TUI case remains the accepted-base
 `localized_attachment_prompts_are_bounded_after_final_paths_for_every_frontend_and_history`
 command-size failure documented in the Task 7 plan.

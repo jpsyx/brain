@@ -58,6 +58,8 @@ impl App {
         outcome: Result<crate::tui::receiver::ProbedReceiverController, crate::agent::AgentError>,
     ) {
         let handle = probe.handle;
+        // Probing has not prepared or spawned this controller, so an early
+        // interactive stop owns no lease and cannot defer for record contention.
         let (mut controller, availability, probed_resume) = match outcome {
             Ok(crate::tui::receiver::ProbedReceiverController {
                 controller,
@@ -287,7 +289,7 @@ impl App {
                 if let Err(error) = registration.cleanup() {
                     super::super::diag::failed("launch-cleanup", error.as_ref());
                 }
-                if let Err(error) = controller.shutdown() {
+                if let Err(error) = controller.shutdown_interactive() {
                     super::super::diag::failed("launch-shutdown", &error);
                 }
                 self.receiver
@@ -298,7 +300,7 @@ impl App {
                 if let Err(error) = registration.cleanup() {
                     super::super::diag::failed("launch-cleanup", error.as_ref());
                 }
-                if let Err(error) = controller.shutdown() {
+                if let Err(error) = controller.shutdown_interactive() {
                     super::super::diag::failed("launch-shutdown", &error);
                 }
                 return;
@@ -310,7 +312,7 @@ impl App {
                 if let Err(error) = registration.cleanup() {
                     super::super::diag::failed("launch-cleanup", error.as_ref());
                 }
-                if let Err(error) = controller.shutdown() {
+                if let Err(error) = controller.shutdown_interactive() {
                     super::super::diag::failed("launch-shutdown", &error);
                 }
                 self.receiver
@@ -328,7 +330,7 @@ impl App {
                 if let Err(error) = registration.cleanup() {
                     super::super::diag::failed("launch-cleanup", error.as_ref());
                 }
-                if let Err(error) = controller.shutdown() {
+                if let Err(error) = controller.shutdown_interactive() {
                     super::super::diag::failed("launch-shutdown", &error);
                 }
                 return;
@@ -338,7 +340,7 @@ impl App {
                 if let Err(error) = registration.cleanup() {
                     super::super::diag::failed("launch-cleanup", error.as_ref());
                 }
-                if let Err(error) = controller.shutdown() {
+                if let Err(error) = controller.shutdown_interactive() {
                     super::super::diag::failed("launch-shutdown", &error);
                 }
                 return;

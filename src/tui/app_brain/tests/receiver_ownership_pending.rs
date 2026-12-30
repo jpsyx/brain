@@ -8,6 +8,8 @@ use super::*;
 use crate::state::ReceiverJobState;
 use crate::tui::receiver::{DurableReceiverRun, ReceiverCleanupBoundary, ReceiverLaunchBoundary};
 
+mod unstarted;
+
 #[test]
 fn failed_ordinary_launch_cleanup_retries_without_blocking_or_replaying() {
     for kind in AgentKind::ALL {

@@ -3624,6 +3624,12 @@ ordered final leave retry this custody, including when another drain is active.
 The TUI wakes its existing maintenance worker on the next tick when custody is
 queued; an unsuccessful drain backs off for one second before retrying.
 
+An ordinary receiver controller rejected during probing or registration has not
+entered controller preparation and owns no machine lease. Its interactive stop
+leaves unrelated abandoned snapshots in this queue. Exact workspace registration
+cleanup and durable claim/retry changes keep their existing order; the shared
+cleanup helper preserves registration if controller shutdown fails or is pending.
+
 Title updates and interactive reserved-Main releases use a separate coalesced
 queue in `ownership/updates.rs`, keyed by the originating launch nonce, never by
 an instance lookup performed later. Main retirement captures this nonce before

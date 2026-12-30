@@ -8684,3 +8684,19 @@ current position under its write transaction.
 
 This change adds no persistent state. Skill and receiver spawn, raw receiver
 removal and manual retry or replacement stops remain outside this unit.
+
+## Reject unprepared ordinary receiver launches without ownership waits (F49)
+
+The ordinary probing result owns a fresh controller that has never entered
+`prepare_launch` or transport spawn. Early owner loss, registration failure and
+durable launch-preparation rejection still call the transport's shutdown, but
+now select the existing interactive path. With no active lease, that path cannot
+return pending ownership cleanup and does not drain unrelated abandoned claims.
+Those claims retain maintenance and ordered-leave custody.
+
+The production `cleanup_receiver_launch` helper also uses interactive shutdown
+and retains registration on an error, pending result or pending cleanup. Its only
+production caller remains the unregistered, unprepared ordinary controller;
+the existing registration-retention test continues to exercise the real helper.
+Workspace registration, claim checks, retry policy and diagnostics keep their
+existing ordering. Issued/active receiver shutdown and final quit are separate.
