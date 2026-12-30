@@ -55,6 +55,43 @@ fn a_dead_tui_protects_its_session_and_tab_but_ours_never_do() {
 }
 
 #[test]
+fn a_fresh_fallback_requires_proof_a_leftover_stopped_and_never_requests_a_stop() {
+    use super::decision::Unproven;
+    use super::handle::ClaimRefusal;
+
+    let home = tempfile::tempdir().unwrap();
+    let dead = ended(home.path(), "brain");
+    let mut unknown = dead
+        .claim(identity("unknown", "a", SessionRole::Main))
+        .unwrap();
+    unknown.mark_spawning().unwrap();
+    let mut live = dead
+        .claim(identity("live", "b", SessionRole::Additional))
+        .unwrap();
+    let guard = Guarded::start(home.path(), &mut live, "live");
+    let _stopped = dead
+        .claim(identity("stopped", "c", SessionRole::Skill))
+        .unwrap();
+    let mine = window(&home, "family");
+
+    assert!(matches!(
+        mine.check_fresh_fallback(&conversation("a")),
+        Err(ClaimRefusal::Protected {
+            why: Unproven::NoProcessRecorded,
+            ..
+        })
+    ));
+    assert!(matches!(
+        mine.check_fresh_fallback(&conversation("b")),
+        Err(ClaimRefusal::Protected { .. })
+    ));
+    assert!(guard.is_running());
+    assert!(!mine.home().guards().stop("live").exists());
+    mine.check_fresh_fallback(&conversation("c")).unwrap();
+    assert!(mine.protects(Held::Session(&conversation("c"))));
+}
+
+#[test]
 fn a_refusal_is_checked_against_the_record() {
     let home = tempfile::tempdir().unwrap();
     let (mine, other) = (window(&home, "brain"), window(&home, "family"));
@@ -151,8 +188,7 @@ fn a_renamed_tab_is_shown_under_its_new_title() {
     );
 }
 
-#[test]
-fn judge_refusal_rechecks_when_another_tui_takes_over_during_settlement() {
+fn takeover_during_agent_probe(home: &tempfile::TempDir) -> Ownership {
     use std::sync::{Arc, Mutex};
 
     use super::decision::{GroupEvidence, Observed};
@@ -178,7 +214,6 @@ fn judge_refusal_rechecks_when_another_tui_takes_over_during_settlement() {
         }
     }
 
-    let home = tempfile::tempdir().unwrap();
     let dead = ended(home.path(), "work");
     let mut old_lease = dead.claim(identity("old", "a", SessionRole::Main)).unwrap();
     run(
@@ -190,7 +225,7 @@ fn judge_refusal_rechecks_when_another_tui_takes_over_during_settlement() {
             started: Some("then".to_owned()),
         },
     );
-    let other = window(&home, "family");
+    let other = window(home, "family");
     let home_path = home.path().to_path_buf();
     let probe = Arc::new(TakeoverProbe(Mutex::new(Some(Box::new(move || {
         let mut record = Record::open(&home_path, BOOT).unwrap();
@@ -202,14 +237,33 @@ fn judge_refusal_rechecks_when_another_tui_takes_over_during_settlement() {
         new_lease.mark_spawning().unwrap();
         std::mem::forget(new_lease);
     })))));
-    let mine = Ownership::register(
+    Ownership::register(
         Home {
             probe,
             ..computer(home.path())
         },
         tui("brain", true, std::process::id()),
     )
-    .unwrap();
+    .unwrap()
+}
+
+#[test]
+fn a_fresh_fallback_checks_the_new_owner_if_the_claim_changes_during_a_probe() {
+    use super::handle::ClaimRefusal;
+
+    let home = tempfile::tempdir().unwrap();
+    let mine = takeover_during_agent_probe(&home);
+    assert!(matches!(
+        mine.check_fresh_fallback(&conversation("a")),
+        Err(ClaimRefusal::Open { workspace, title })
+            if workspace == "family" && title == "theirs tab"
+    ));
+}
+
+#[test]
+fn judge_refusal_rechecks_when_another_tui_takes_over_during_settlement() {
+    let home = tempfile::tempdir().unwrap();
+    let mine = takeover_during_agent_probe(&home);
     assert_eq!(
         mine.judge_refusal("mine", &conversation("a")).unwrap(),
         RefusalVerdict::OpenElsewhere {

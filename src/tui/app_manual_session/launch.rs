@@ -260,6 +260,7 @@ impl App {
                     response_id = Some(controller.response_id(&record.agent_session)?);
                     resumed_session_id = Some(record.agent_session.as_str().to_owned());
                 } else {
+                    controller.check_fresh_fallback(&record.agent_session)?;
                     skipped_missing = true;
                 }
             } else if matches!(target, ManualLaunchTarget::Main) {

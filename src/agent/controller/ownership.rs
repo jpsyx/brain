@@ -2,10 +2,11 @@
 
 use super::{AgentController, bundle};
 
-use crate::agent::{AgentError, AgentKind, LaunchRequest, SessionPlan, registration};
+use crate::agent::{AgentError, AgentKind, AgentSession, LaunchRequest, SessionPlan, registration};
 use crate::ownership::decision::Unproven;
 use crate::ownership::handle::{ClaimRefusal, LaunchIdentity, Ownership};
 use crate::ownership::lease::LaunchLease;
+use crate::ownership::model::NativeConversation;
 use crate::ownership::release::address;
 use crate::ownership::schema::RecordError;
 
@@ -101,6 +102,16 @@ pub(super) fn keep_running(
 }
 
 impl AgentController {
+    pub(crate) fn check_fresh_fallback(&self, saved: &AgentSession) -> Result<(), AgentError> {
+        if let Some(ownership) = &self.ownership {
+            ownership.check_fresh_fallback(&NativeConversation {
+                frontend: self.kind(),
+                native_id: saved.as_str().to_owned(),
+            })?;
+        }
+        Ok(())
+    }
+
     /// Snapshot the identity and private receipt location without reading it.
     pub(crate) fn watched_launch(&self) -> Option<super::watch::WatchedLaunch> {
         let bundle = self.active_bundle.as_ref()?;

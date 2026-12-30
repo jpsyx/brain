@@ -58,9 +58,12 @@ main view at full width until a session opens). Main resumes its saved
 conversation in that workspace; only its first launch without a saved mapping
 scans recent conversations, skipping any the frontend can't reopen, including
 one that never got a real exchange, one another live agent is still in, and any
-belonging to a background agent you started from the panel. When a saved
-candidate is definitely missing or refused before any turn is submitted, brain
-starts a fresh conversation under the same manual identity and explains that
+belonging to a background agent you started from the panel. If another Brain
+tab holds the saved conversation, Brain names its workspace and tab, keeps the
+saved conversation, and offers **Retry failed session**. Once that tab
+releases it, retry opens the same conversation. When a saved candidate is
+definitely missing or refused before any turn is submitted and ownership
+allows a replacement, Brain starts fresh under the same manual identity and explains that
 Main's saved conversation could not be reopened; elapsed time or a dead child
 alone does not trigger an exit-only fresh retry. An ambiguous or fresh startup
 failure cleans up and closes the failed tab (collapsing the panel to full width
@@ -254,17 +257,18 @@ real pass involves judgement.)
 conversation. Only Main's first launch without a mapping searches recency,
 excluding conversations already mapped to Additional sessions. Claude requires
 a real conversation in the workspace transcript that no live process holds.
-If a stale DB row no longer has matching frontend evidence, Brain skips
-it and starts a fresh chat with a status-line explanation. Codex resumes when it
-still holds the session's rollout on disk, pi when it still holds the session
-file, and each starts fresh when it does not. If you type `/new` (or `/clear`) inside an agent, or press
+Codex requires the session's rollout on disk, and pi requires its session file.
+If any frontend declines to resume a saved Main or Additional session, Brain
+checks the saved conversation before starting fresh. An open or protected
+conversation stays saved, even when Claude's own live-session list blocks
+resume. If you type `/new` (or `/clear`) inside an agent, or press
 `Ctrl+N`, the generic lifecycle bridge atomically records the new root-session
 ID and updates that Manual session's exact mapping when the frontend emits its
 start event. Brain permits one live TUI per workspace UUID:
 a second TUI for the same UUID receives a clear
 already-running message, while TUIs for different workspace UUIDs may run at
-the same time. If the
-candidate is stale, Brain starts a fresh chat and says so in the status line.
+the same time. If the candidate is stale and free, Brain starts a fresh chat
+and says so in the status line.
 See [integrations.md](integrations.md) and
 [data-model.md](data-model.md) for saved mappings and scoped native-session locks.
 

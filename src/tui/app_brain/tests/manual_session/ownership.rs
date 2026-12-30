@@ -5,6 +5,44 @@ mod claim_storage;
 mod pending_rename;
 
 #[test]
+fn a_live_owner_prevents_fresh_replacement_when_the_frontend_declines_resume() {
+    use super::restoration::{persist, saved_record};
+    use crate::ownership::test_support::{identity, ownership};
+
+    for kind in AgentKind::ALL {
+        let temporary = tempfile::tempdir_in("/tmp").unwrap();
+        let saved = saved_record("saved-main", "missing-history", "Brain", 0);
+        let cli = Cli::parse_from(["tasks"]);
+        let prior = test_app(&temporary, &cli, kind);
+        persist(&prior, &saved);
+        drop(prior);
+        let (mut app, mine) = test_app_with_ownership(&temporary, kind);
+        let elsewhere = ownership(&mine.home().path, "brain", true, std::process::id());
+        let mut launch = identity("accounts", "missing-history", SessionRole::Additional);
+        launch.frontend = kind;
+        let _lease = elsewhere.claim(launch).unwrap();
+        let recording = TransportRecording::default();
+        app.brain.replace_brain_transport(recording.transport());
+
+        app.restore_manual_sessions();
+
+        assert_eq!(
+            app.services
+                .manual_sessions(&interactive_scope(&app))
+                .unwrap(),
+            [saved],
+            "{kind:?}"
+        );
+        assert!(recording.launch_specs().is_empty());
+        let error = app.status.error().unwrap_or_default();
+        assert!(
+            error.contains("already open in brain, tab accounts tab"),
+            "{error}"
+        );
+    }
+}
+
+#[test]
 fn main_records_every_frontend_and_reserves_until_runtime_shutdown() {
     for kind in AgentKind::ALL {
         let temporary = tempfile::tempdir_in("/tmp").unwrap();

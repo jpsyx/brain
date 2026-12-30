@@ -1235,11 +1235,12 @@ Which session to run is decided by **saved manual mappings and scoped locks** in
    registry entry whose PID is gone is a leftover file, not a hold. Codex accepts a candidate only when its exact rollout
    remains on disk, and pi only when its lazily written session file
    (`<timestamp>_<id>.jsonl` in that workspace root's encoded session
-   directory) is on disk. If Brain claims a valid candidate it uses the adapter's
-   resume shape; otherwise it
-   starts fresh and, if it skipped a stale candidate, explains that Main's
-   saved conversation could not be reopened and starts a fresh conversation
-   under the same manual identity. Pre-spawn missing history or a definite
+   directory) is on disk. Brain claims a valid candidate before resuming it.
+   When an adapter rejects a saved manual session, the controller checks the
+   exact frontend and native ID before allowing a fresh replacement. An open
+   or protected claim preserves the mapping for retry. A Claude process
+   outside Brain still prevents native resume and the usual fresh fallback
+   remains available. Pre-spawn missing history or a definite
    resume refusal with proof of no submitted turn permits at most one explained
    fresh replacement under the same manual identity, without changing its
    title, saved position, or adopting an unrelated recent conversation; elapsed

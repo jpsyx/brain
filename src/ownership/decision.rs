@@ -134,6 +134,16 @@ pub fn claim_decision(
     if owner.launch.launch_nonce == nonce {
         return ClaimDecision::Grant;
     }
+    other_launch_decision(tui, owner, tui_life, agent_life)
+}
+
+/// Also applies before a new launch has a nonce of its own.
+pub(super) fn other_launch_decision(
+    tui: TuiId,
+    owner: &Owner,
+    tui_life: TuiLife,
+    agent_life: AgentLife,
+) -> ClaimDecision {
     if owner.launch.tui_id == tui && owner.launch.state == LaunchState::Reserved {
         return ClaimDecision::Transfer;
     }

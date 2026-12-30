@@ -24,8 +24,8 @@ execution surfaces are a persistent TUI and short-lived command families:
   for frontend sessions, completion delivery, and panel layout. Claude may
   resume an eligible transcript no live process holds, Codex may resume when its
   exact rollout remains on disk, and pi may resume when its exact session file
-  does. Each frontend starts fresh when its evidence
-  is missing.
+  does. Missing evidence permits a fresh manual conversation only after
+  Brain checks ownership of the saved ID.
   See
   [glossary.md](glossary.md) for the main-view / sub-view / panel vocabulary.
 - **Short-lived command families** cover non-TUI task utilities, config, env,
@@ -2596,8 +2596,12 @@ position order, through the common `app_manual_session/launch.rs` pipeline and
 `AgentController`. Claude
 validates that a transcript holds a real conversation no live process is still
 in, Codex validates its exact on-disk rollout, and pi validates its exact session file on
-disk; each resumes or starts fresh from that
-adapter-owned evidence. Startup focus follows `default_tui_view` (keeping the
+disk. Before replacing an ineligible saved ID, the manual launch worker asks
+`AgentController::check_fresh_fallback` about that exact conversation. This
+read-only check repeats if the owner changes during a process probe. It keeps
+the mapping on an open or protected conversation, allows this TUI's reserved
+Main, and leaves the atomic launch claim to `Preparation::begin`.
+Startup focus follows `default_tui_view` (keeping the
 resolved main view usable until Main is admitted; under `tasks`/`brain_dir`
 focus stays on the main view so `j`/`k` work at once). The sync-services
 stage then wires a detached pull-biased startup sync and retains the optional
@@ -4055,3 +4059,5 @@ pi and delegated receiver bridges accept the same grant version.
 - **Change log (2026-12-29, 0.127.0):** `brain server status` reads the ownership record through `Home::report` and renders it with `ownership/report.rs`, with `--json`. `command/server/status.rs` replaces `server::lifecycle::status`, which showed only the lease count.
 
 - **Change log (2026-12-29, 0.127.1):** `brain server status` reports a server that answered its snapshot as running even when the TUI list fails, reports registration as unknown for a server of another version, and colors only a terminal stdout.
+
+- **Change log (2026-12-30, 0.128.9)** Corrected manual restore to check the saved conversation's ownership when the frontend declines resume.

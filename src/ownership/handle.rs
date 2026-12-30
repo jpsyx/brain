@@ -3,7 +3,9 @@
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, PoisonError};
 
-use super::decision::{AgentLife, ClaimDecision, TuiLife, Unproven, claim_decision, claimable};
+use super::decision::{
+    AgentLife, ClaimDecision, TuiLife, Unproven, claim_decision, claimable, other_launch_decision,
+};
 use super::guard::Guards;
 use super::lease::LaunchLease;
 use super::model::{LaunchRow, LaunchState, NativeConversation, Owner, SessionRole, TuiId, TuiRow};
@@ -140,6 +142,36 @@ impl Ownership {
         self.0.home.judge()
     }
 
+    /// A frontend can reject a saved session precisely because another TUI has
+    /// it open. Check the saved ID before a fresh plan would discard it.
+    pub(crate) fn check_fresh_fallback(
+        &self,
+        conversation: &NativeConversation,
+    ) -> Result<(), ClaimRefusal> {
+        let read_owner = || self.with_record(|record| record.owner_of(conversation));
+        let mut current = read_owner()?;
+        for _ in 0..MAX_DECISIONS {
+            let Some(owner) = current else {
+                return Ok(());
+            };
+            let (tui, agent) = self.owner_lives(&owner);
+            current = read_owner()?;
+            if current.as_ref() != Some(&owner) {
+                continue;
+            }
+            return match other_launch_decision(self.tui_id(), &owner, tui, agent) {
+                ClaimDecision::Grant | ClaimDecision::Transfer | ClaimDecision::ClearThenGrant => {
+                    Ok(())
+                }
+                // Checking a fallback grants no authority to stop or clear an agent.
+                ClaimDecision::StopThenDecideAgain => Err(protected(&owner, Unproven::Unreadable)),
+                ClaimDecision::RefuseOpen => Err(open(&owner)),
+                ClaimDecision::RefuseProtected(why) => Err(protected(&owner, why)),
+            };
+        }
+        Err(RecordError::Unavailable("the claim kept changing".to_owned()).into())
+    }
+
     /// Claim before the agent exists. Slow: it may stop a leftover agent. Never
     /// on the UI thread.
     pub fn claim(&self, launch: LaunchIdentity) -> Result<LaunchLease, ClaimRefusal> {
@@ -185,6 +217,18 @@ impl Ownership {
         Err(RecordError::Unavailable("the claim kept changing".to_owned()).into())
     }
 
+    fn owner_lives(&self, owner: &Owner) -> (TuiLife, AgentLife) {
+        let judge = self.judge();
+        let tui = judge.tui(&owner.tui);
+        // The agent of a live TUI is that TUI's business.
+        let agent = if tui == TuiLife::Gone {
+            judge.agent(owner)
+        } else {
+            AgentLife::Running
+        };
+        (tui, agent)
+    }
+
     /// `None` means decide again.
     fn decide<'a>(
         &self,
@@ -194,14 +238,7 @@ impl Ownership {
         let Some(found) = owner else {
             return Ok(Some(Expected::Free));
         };
-        let judge = self.judge();
-        let tui = judge.tui(&found.tui);
-        // The agent of a live TUI is that TUI's business.
-        let agent = if tui == TuiLife::Gone {
-            judge.agent(found)
-        } else {
-            AgentLife::Running
-        };
+        let (tui, agent) = self.owner_lives(found);
         match claim_decision(nonce, self.tui_id(), Some((found, tui, agent))) {
             ClaimDecision::Grant => Ok(Some(Expected::Free)),
             ClaimDecision::Transfer | ClaimDecision::ClearThenGrant => {
@@ -209,19 +246,25 @@ impl Ownership {
             }
             ClaimDecision::StopThenDecideAgain => {
                 self.0.file.require_current()?;
-                let settled = judge.settle(found, Reach::StopIdentified, &mut self.clone())?;
+                let settled =
+                    self.judge()
+                        .settle(found, Reach::StopIdentified, &mut self.clone())?;
                 match settled {
                     Settled::Protected(why) => Err(protected(found, why)),
                     Settled::StillRunning => Err(protected(found, Unproven::Unreadable)),
                     Settled::Cleared | Settled::Changed | Settled::InUse => Ok(None),
                 }
             }
-            ClaimDecision::RefuseOpen => Err(ClaimRefusal::Open {
-                workspace: found.tui.workspace_name.clone(),
-                title: found.launch.tab_title.clone(),
-            }),
+            ClaimDecision::RefuseOpen => Err(open(found)),
             ClaimDecision::RefuseProtected(why) => Err(protected(found, why)),
         }
+    }
+}
+
+fn open(owner: &Owner) -> ClaimRefusal {
+    ClaimRefusal::Open {
+        workspace: owner.tui.workspace_name.clone(),
+        title: owner.launch.tab_title.clone(),
     }
 }
 

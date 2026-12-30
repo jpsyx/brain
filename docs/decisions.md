@@ -8031,6 +8031,10 @@ note (`~/.config/brain/ownership/<boot-id>.json`). What we chose, and why:
   enforces exclusivity across workspaces and profiles: if two profiles ever
   collided, Brain would fail closed and refuse a launch rather than allowing two
   agents to write one conversation.
+- **Manual restore checks ownership before replacing a saved ID.** Claude can
+  reject resume because another Brain tab is using the conversation. A fresh
+  launch would claim a different ID and erase the mapping needed for retry.
+  The check only reads ownership evidence. It cannot stop a leftover agent.
 - **`synchronous = OFF` is safe.** The ownership record never has to survive a
   power loss, because a power loss boots the computer with a new boot ID and an
   empty record. The witness note uses an atomic temp-file rename without drive
