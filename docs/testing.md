@@ -2676,6 +2676,16 @@ Only SQLite's busy wait is shortened. The turn is claimed or refused while
 saved workspace rows and the original receipt stay unchanged, and no response
 is published.
 
+`test_busy_record.py` holds the machine record's writer from another process
+while real Start and Stop hooks wait for it. Another process must then get
+`state.db`'s writer or the skill's `grant.lock` within a short limit and revoke
+the grant, after which the hook leaves the record, receipt and saved rows
+unchanged. Cases cover the first claim, the final binding and Stop's protection,
+with manual, skill and email/SMS launches on every frontend. Others change the
+grant generation, registration or refusal between tries, overlap two hooks of one
+launch (also between Start's two transactions), and keep the record busy to check
+the total wait and final refusal.
+
 `test_workspace_unavailable.py` extends the missed-Start outcomes to real
 workspace-open failures and injected connection-setup errors, verifying the
 connection closes before independent protection. `test_record_paths.py` checks
@@ -2684,7 +2694,8 @@ between open and machine commit; exact active fallback leaves the record bytes
 unchanged.
 
 `test_start_attempts.py` runs a later real Start after the older Start commits
-workspace state. Newer refusals, same-ID receipts, claims, mappings, and receiver
+workspace state. The older one takes no turn, so the attempt fence is tested on its
+own. Newer refusals, same-ID receipts, claims, mappings, and receiver
 registrations survive stale publication and compensation; changed grants revoke
 publication. `test_refusal_race.py` interleaves an independent busy-workspace Stop
 with Start's refusal removal using real file locks and explicit process signals.

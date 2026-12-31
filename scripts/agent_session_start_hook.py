@@ -232,6 +232,75 @@ def _write_ready_marker(kind: str) -> bool:
   return False
 
 
+class _RecordBusy(Exception):
+  """Another process is writing the machine record. Release shared locks, then try again."""
+
+
+class _Patience:
+  """Wait for the machine record without keeping a lock that revocation needs.
+
+  Brain revokes a launch under the workspace writer or a skill's grant.lock. A
+  hook holds either one only for a `HELD` try, then leaves both free for `FREE`,
+  which is longer than SQLite's 100 ms between the polls of a waiting writer.
+  """
+
+  WAIT, HELD, FREE = 5.0, 0.025, 0.12
+  # Until when the current try may be repeated. None outside a short try.
+  repeat_until = None
+
+  def __init__(self):
+    self.boundary_until, self.record_until, self.turn = time.monotonic() + self.WAIT, None, None
+
+  def take_turn(self, lifecycle_dir: str) -> None:
+    """Keep one launch's hooks in order while the waiting one holds no shared lock.
+
+    Brain never takes this lock. It only orders hooks, so one that cannot get it
+    in time goes ahead: every try still checks its own authority.
+    """
+    import fcntl
+    try:
+      self.turn = os.open(lifecycle_dir, os.O_RDONLY | getattr(os, "O_DIRECTORY", 0) | getattr(os, "O_NOFOLLOW", 0))
+      while time.monotonic() < self.boundary_until:
+        try:
+          fcntl.flock(self.turn, fcntl.LOCK_EX | fcntl.LOCK_NB)
+          return
+        except BlockingIOError:
+          time.sleep(0.01)
+    except OSError:
+      pass
+
+  def end_turn(self) -> None:
+    if self.turn is not None:
+      os.close(self.turn)
+      self.turn = None
+
+  def begin(self, conn: sqlite3.Connection) -> None:
+    """Become the workspace writer within what is left of this hook's wait."""
+    left = max(self.FREE, self.boundary_until - time.monotonic())
+    conn.execute(f"PRAGMA busy_timeout = {int(left * 1000)};")
+    conn.execute("BEGIN IMMEDIATE")
+
+  def attempt(self, operation, *args):
+    """Try the machine record briefly. The try after the full wait has the ordinary outcome."""
+    if self.record_until is None:
+      self.record_until = time.monotonic() + self.WAIT
+      self.boundary_until += self.WAIT
+    _Patience.repeat_until = self.record_until
+    try:
+      return operation(*args)
+    finally:
+      _Patience.repeat_until = None
+
+
+def _is_busy(error: Exception) -> bool:
+  return isinstance(error, sqlite3.OperationalError) and "database is locked" in str(error)
+
+
+def _raise_if_busy(error: Exception) -> None:
+  if _Patience.repeat_until is not None and time.monotonic() < _Patience.repeat_until and _is_busy(error):
+    raise _RecordBusy from error
+
+
 def _ownership_parent_ok(path: str) -> bool:
   try:
     parent = os.lstat(os.path.dirname(path))
@@ -265,21 +334,28 @@ def _witness_names_record(grant: dict) -> bool:
   )
 
 
-def _is_the_record(grant: dict, opened: tuple) -> bool:
+def _is_the_record(grant: dict, opened: tuple, committed: bool = False) -> bool:
   """Check the pinned file, database identity and this boot's authority note."""
   conn, descriptor = opened
   try:
     held, found = os.fstat(descriptor), os.lstat(grant["ownership_db"])
-    identities = conn.execute("SELECT record_id FROM meta").fetchall()
-    return (
+    if not (
       _ownership_parent_ok(grant["ownership_db"])
       and _witness_names_record(grant)
       and _private_reg_ok(held) and _private_reg_ok(found)
       and (held.st_dev, held.st_ino) == (found.st_dev, found.st_ino)
-      and len(identities) == 1
-      and grant.get("ownership_id") == f"{identities[0][0]}:{held.st_ino}"
-    )
-  except (OSError, KeyError, TypeError, sqlite3.Error):
+    ):
+      return False
+    identities = conn.execute("SELECT record_id FROM meta").fetchall()
+    return len(identities) == 1 and grant.get("ownership_id") == f"{identities[0][0]}:{held.st_ino}"
+  except sqlite3.Error as error:
+    # The commit's own transaction read this ID. The next writer only hides it,
+    # and repeating a durable claim would report it as an older one.
+    if committed and _is_busy(error):
+      return True
+    _raise_if_busy(error)
+    return False
+  except (OSError, KeyError, TypeError):
     return False
 
 
@@ -323,7 +399,8 @@ def _open_ownership(grant: dict) -> tuple | None:
     identity = grant.get("ownership_id")
     if not _private_reg_ok(found) or not isinstance(identity, str) or identity.rsplit(":", 1)[-1] != str(found.st_ino):
       return None
-    conn = sqlite3.connect(f"file:{urllib.parse.quote(path)}?mode=rw", uri=True, timeout=5, isolation_level=None)
+    conn = sqlite3.connect(f"file:{urllib.parse.quote(path)}?mode=rw", uri=True, isolation_level=None,
+                           timeout=_Patience.WAIT if _Patience.repeat_until is None else _Patience.HELD)
     opened = (conn, descriptor)
     if conn.execute("PRAGMA user_version").fetchone()[0] != 1 or not _is_the_record(grant, opened):
       return None
@@ -332,7 +409,8 @@ def _open_ownership(grant: dict) -> tuple | None:
     result = opened
     conn, descriptor = None, None
     return result
-  except (OSError, sqlite3.Error):
+  except (OSError, sqlite3.Error) as error:
+    _raise_if_busy(error)
     return None
   finally:
     if conn is not None:
@@ -443,10 +521,11 @@ def _claim_native(grant: dict, session_id: str) -> tuple[str, dict | None]:
     if not _is_the_record(grant, opened):
       return _without_record(grant, session_id)
     conn.execute("COMMIT")
-    if not _is_the_record(grant, opened):
+    if not _is_the_record(grant, opened, True):
       return _without_record(grant, session_id)
     return ("new" if added else "held"), receipt
-  except sqlite3.Error:
+  except sqlite3.Error as error:
+    _raise_if_busy(error)
     return _without_record(grant, session_id)
   finally:
     _close_ownership(opened)
@@ -483,9 +562,8 @@ def _bind_native(grant: dict, session_id: str, previous: str | None, receipt: di
     )
     if _is_the_record(grant, opened):
       conn.execute("COMMIT")
-      _is_the_record(grant, opened)
-  except sqlite3.Error:
-    pass
+  except sqlite3.Error as error:
+    _raise_if_busy(error)
   finally:
     _close_ownership(opened)
 
@@ -517,6 +595,16 @@ def _drop_new_claim(grant: dict, session_id: str, receipt: dict) -> None:
     pass
   finally:
     _close_ownership(opened)
+
+
+def _open_grant_lock(lifecycle_dir: str) -> int | None:
+  """Open the lock under which Brain revokes a skill launch. None if it is not private."""
+  descriptor = os.open(os.path.join(lifecycle_dir, "grant.lock"),
+    os.O_RDWR | os.O_CREAT | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_NONBLOCK", 0), 0o600)
+  if _private_reg_ok(os.fstat(descriptor)):
+    return descriptor
+  os.close(descriptor)
+  return None
 
 
 def _refusal_identity(lifecycle_dir: str) -> tuple | None:
@@ -736,8 +824,8 @@ def main() -> None:
 
 
 def _start_session(launch, session_id, source, db_path, instance, pid, attempt):
+  lifecycle_dir = os.environ.get("BRAIN_LIFECYCLE_DIR") or ""
   if not db_path or not instance:
-    lifecycle_dir = os.environ.get("BRAIN_LIFECYCLE_DIR")
     if not lifecycle_dir or not os.path.isabs(lifecycle_dir):
       _hook_log("session-start", "grant-revoked")
       return
@@ -749,167 +837,206 @@ def _start_session(launch, session_id, source, db_path, instance, pid, attempt):
     if not stat.S_ISDIR(dir_st.st_mode) or stat.S_ISLNK(dir_st.st_mode) or dir_st.st_uid != os.getuid():
       _hook_log("session-start", "grant-dir-invalid")
       return
-    import fcntl
-    flags = os.O_RDWR | os.O_CREAT | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_NONBLOCK", 0)
     try:
-      lock_fd = os.open(os.path.join(lifecycle_dir, "grant.lock"), flags, 0o600)
+      lock_fd = _open_grant_lock(lifecycle_dir)
     except OSError:
       _hook_log("session-start", "grant-lock-error")
       return
+    if lock_fd is None:
+      _hook_log("session-start", "grant-lock-invalid")
+      return
     try:
-      if not _private_reg_ok(os.fstat(lock_fd)):
-        _hook_log("session-start", "grant-lock-invalid")
-        return
-      fcntl.flock(lock_fd, fcntl.LOCK_EX)
-      ok, grant = _load_verified_grant(launch, None, pid, expect_skill=True)
-      if not ok or not isinstance(grant, dict):
-        _hook_log("session-start", "grant-revoked")
-        return
-      prior_refusal = _refusal_identity(lifecycle_dir)
-      claim, binding = _claim_native(grant, session_id)
-      attempt["binding"] = binding
-      if claim not in ("new", "held"):
-        _hook_log("session-start", f"ownership-{claim}")
-        _write_refusal(lifecycle_dir, grant["launch_nonce"], session_id, claim)
-        return True
-      elif _write_ready_marker(launch["BRAIN_AGENT_KIND"]):
-        receipt_path = os.path.join(lifecycle_dir, "binding-receipt.json")
-        prior = _read_private_json(receipt_path, 8192)
-        if not _binding_proof(grant, session_id, prior):
-          # Skill binding releases the old claim before the new receipt exists.
-          # Never leave the old receipt usable as lost-record authority.
-          try:
-            os.unlink(receipt_path)
-          except FileNotFoundError:
-            pass
-          except OSError:
-            _hook_log("session-start", "receipt-invalidate-error")
-            return
-        _bind_native(grant, session_id, None, binding)
-        if not _atomic_write_private_json(
-          lifecycle_dir, "binding-receipt.json", binding
-        ):
-          return
-        _update_refusal(lifecycle_dir, None, prior_refusal)
-        _hook_log("session-start", "skill-ready")
-        return True
+      return _start_skill(lock_fd, lifecycle_dir, launch, session_id, pid, attempt)
     finally:
-      try:
-        fcntl.flock(lock_fd, fcntl.LOCK_UN)
-      except OSError:
-        pass
       os.close(lock_fd)
-    return
 
   conn = sqlite3.connect(db_path, timeout=5, isolation_level=None)
+  turn = _Patience()
   try:
-    return _start_workspace(conn, launch, session_id, source, instance, pid, attempt)
+    # Held across both transactions. A Stop that claimed between them would
+    # advance the revision and leave the previous conversation held.
+    turn.take_turn(lifecycle_dir)
+    return _start_workspace(conn, turn, launch, session_id, source, instance, pid, attempt)
   finally:
+    turn.end_turn()
     conn.close()
 
 
-def _start_workspace(conn, launch, session_id, source, instance, pid, attempt):
+def _start_skill(lock_fd, lifecycle_dir, launch, session_id, pid, attempt):
+  import fcntl
+
+  def lock():
+    fcntl.flock(lock_fd, fcntl.LOCK_EX)
+
+  def unlock():
+    fcntl.flock(lock_fd, fcntl.LOCK_UN)
+
+  patience, grant = _Patience(), None
+  patience.take_turn(lifecycle_dir)
+  try:
+    while True:
+      lock()
+      ok, current = _load_verified_grant(launch, None, pid, expect_skill=True)
+      if not ok or not isinstance(current, dict) or (grant is not None and current != grant):
+        _hook_log("session-start", "grant-revoked")
+        return
+      if grant is None:
+        grant, prior_refusal = current, _refusal_identity(lifecycle_dir)
+      try:
+        claim, binding = patience.attempt(_claim_native, grant, session_id)
+        break
+      except _RecordBusy:
+        unlock()
+        time.sleep(_Patience.FREE)
+    attempt["binding"] = binding
+    if claim not in ("new", "held"):
+      _hook_log("session-start", f"ownership-{claim}")
+      _write_refusal(lifecycle_dir, grant["launch_nonce"], session_id, claim)
+      return True
+    if not _write_ready_marker(launch["BRAIN_AGENT_KIND"]):
+      return
+    receipt_path = os.path.join(lifecycle_dir, "binding-receipt.json")
+    prior = _read_private_json(receipt_path, 8192)
+    if not _binding_proof(grant, session_id, prior):
+      # Skill binding releases the old claim before the new receipt exists.
+      # Never leave the old receipt usable as lost-record authority.
+      try:
+        os.unlink(receipt_path)
+      except FileNotFoundError:
+        pass
+      except OSError:
+        _hook_log("session-start", "receipt-invalidate-error")
+        return
+    binding_patience, bind = _Patience(), (grant, session_id, None, binding)
+    bound = _try_to_bind(binding_patience, bind)
+    if not _atomic_write_private_json(lifecycle_dir, "binding-receipt.json", binding):
+      return
+    _update_refusal(lifecycle_dir, None, prior_refusal)
+    _hook_log("session-start", "skill-ready")
+    if not bound:
+      unlock()
+      _finish_binding(binding_patience, bind, lock, unlock, lambda: (
+        _load_verified_grant(launch, None, pid, expect_skill=True) == (True, grant)
+        and _read_private_json(receipt_path, 8192) == binding))
+    return True
+  finally:
+    patience.end_turn()
+
+
+def _try_to_bind(patience, bind) -> bool:
+  """False only while another writer has the machine record and time is left."""
+  try:
+    patience.attempt(_bind_native, *bind)
+    return True
+  except _RecordBusy:
+    return False
+
+
+def _finish_binding(patience, bind, acquire, release, authorized) -> None:
+  """Bind an already published Start once the machine record is free.
+
+  The receipt's revision still decides. A binding that never gets in leaves the
+  same state as a crash after publication, which its exact receipt settles.
+  """
+  bound = False
+  while not bound:
+    time.sleep(_Patience.FREE)
+    try:
+      acquire()
+    except sqlite3.Error:
+      return
+    try:
+      bound = not authorized() or _try_to_bind(patience, bind)
+    finally:
+      release()
+
+
+def _start_authority(conn, grant, scope, instance, pid, session_id, has_manual_table, attempt):
+  """Return this Start's prior conversation, provisional flag and mapping flag, or None.
+
+  Each try calls it again, because the saved session can change while neither
+  lock is held.
+  """
+  lifecycle_dir = os.environ["BRAIN_LIFECYCLE_DIR"]
+  nonce, role, expected_native = grant["launch_nonce"], grant["role"], grant.get("expected_native_id")
+  mapped_session = _find_manual_mapping(conn, instance, scope) if role == "manual" and has_manual_table else None
+  if not isinstance(expected_native, str) or not expected_native:
+    exact = _find_locked_session(conn, scope, instance, pid, session_id)
+    lineage = None if exact else _find_locked_session(conn, scope, instance, pid)
+    if not exact and not lineage:
+      _hook_log("session-start", "no-lineage")
+      return None
+    if mapped_session is None:
+      return session_id if exact else lineage[0], False, False
+    if not _find_locked_session(conn, scope, instance, pid, mapped_session):
+      _hook_log("session-start", "mapping-mismatch")
+      return None
+    return mapped_session, False, True
+
+  active_expected, reconciled, provisional = _resolve_active_expected(
+    conn, lifecycle_dir, nonce, expected_native, scope, instance, pid, role, has_manual_table)
+  expected_row = _find_locked_session(conn, scope, instance, pid, active_expected)
+  if not expected_row:
+    _hook_log("session-start", "expected-lineage-mismatch")
+    return None
+  if provisional:
+    # Reconciling below removes the pending proof that says so.
+    attempt["provisional"] = active_expected
+  is_provisional = False
+  if mapped_session is not None and mapped_session != active_expected:
+    if expected_row[1] != "provisional" and attempt.get("provisional") != active_expected:
+      _hook_log("session-start", "mapping-mismatch")
+      return None
+    if not _find_locked_session(conn, scope, instance, pid, mapped_session):
+      _hook_log("session-start", "mapping-mismatch")
+      return None
+    is_provisional = True
+  if reconciled:
+    if not _atomic_write_private_json(
+      lifecycle_dir, "binding-receipt.json", _pending_binding(grant, lifecycle_dir, active_expected)
+    ):
+      _hook_log("session-start", "receipt-reconcile-error")
+      raise OSError("the committed receipt was not published")
+    _unlink_quiet(os.path.join(lifecycle_dir, "binding-receipt.pending.json"))
+    attempt["prior"] = _read_private_json(os.path.join(lifecycle_dir, "binding-receipt.json"), 8192)
+  return active_expected, is_provisional, mapped_session == active_expected
+
+
+def _start_workspace(conn, patience, launch, session_id, source, instance, pid, attempt):
   now = int(time.time())
   lifecycle_dir = os.environ.get("BRAIN_LIFECYCLE_DIR") or ""
   pending_path = os.path.join(lifecycle_dir, "binding-receipt.pending.json") if lifecycle_dir else ""
+  scope = (launch["BRAIN_AGENT_KIND"], launch["BRAIN_WORKSPACE_ID"], launch["BRAIN_ACTOR_ID"], launch["BRAIN_CHANNEL"])
   wrote_pending = False
-  claim: str | None = None
+  grant = None
 
   try:
     conn.execute("PRAGMA foreign_keys = ON;")
-    conn.execute("PRAGMA busy_timeout = 5000;")
     # Transaction 1: Verify grant + exact authority, preflight filesystem targets,
     # stage binding-receipt.pending.json, mutate SQLite, and COMMIT before any
     # ready/binding-receipt.json publication.
-    conn.execute("BEGIN IMMEDIATE")
-    grant_ok, grant = _load_verified_grant(launch, instance, pid, expect_skill=False)
-    if not grant_ok or not isinstance(grant, dict):
-      _hook_log("session-start", "grant-revoked")
-      conn.rollback()
-      return True
-    prior_refusal = _refusal_identity(lifecycle_dir)
-    nonce = grant.get("launch_nonce") if isinstance(grant.get("launch_nonce"), str) else ""
-    role = grant.get("role") if isinstance(grant.get("role"), str) else ""
-    scope = (
-      launch["BRAIN_AGENT_KIND"],
-      launch["BRAIN_WORKSPACE_ID"],
-      launch["BRAIN_ACTOR_ID"],
-      launch["BRAIN_CHANNEL"],
-    )
-    has_manual_table = _has_manual_sessions_table(conn)
-    expected_native = grant.get("expected_native_id")
-    prior_owned_session: str | None = None
-    is_provisional = False
-    update_manual_mapping = False
-
-    if isinstance(expected_native, str) and expected_native:
-      active_expected, reconciled, reconciled_provisional = _resolve_active_expected(
-        conn,
-        lifecycle_dir,
-        nonce,
-        expected_native,
-        scope,
-        instance,
-        pid,
-        role,
-        has_manual_table,
-      )
-      expected_row = _find_locked_session(conn, scope, instance, pid, active_expected)
-      if not expected_row:
-        _hook_log("session-start", "expected-lineage-mismatch")
+    while True:
+      patience.begin(conn)
+      grant_ok, current = _load_verified_grant(launch, instance, pid, expect_skill=False)
+      if not grant_ok or not isinstance(current, dict) or (grant is not None and current != grant):
+        _hook_log("session-start", "grant-revoked")
         conn.rollback()
         return True
-      prior_owned_session = active_expected
-      prior_source = expected_row[1]
-      if role == "manual" and has_manual_table:
-        mapped_session = _find_manual_mapping(conn, instance, scope)
-        if mapped_session is not None:
-          if mapped_session == prior_owned_session:
-            update_manual_mapping = True
-          elif prior_source == "provisional" or reconciled_provisional:
-            if not _find_locked_session(conn, scope, instance, pid, mapped_session):
-              _hook_log("session-start", "mapping-mismatch")
-              conn.rollback()
-              return True
-            is_provisional = True
-          else:
-            _hook_log("session-start", "mapping-mismatch")
-            conn.rollback()
-            return True
-      if reconciled:
-        if not _atomic_write_private_json(
-          lifecycle_dir,
-          "binding-receipt.json",
-          _pending_binding(grant, lifecycle_dir, prior_owned_session),
-        ):
-          _hook_log("session-start", "receipt-reconcile-error")
-          conn.rollback()
-          return
-        _unlink_quiet(pending_path)
-        attempt["prior"] = _read_private_json(os.path.join(lifecycle_dir, "binding-receipt.json"), 8192)
-    else:
-      exact = _find_locked_session(conn, scope, instance, pid, session_id)
-      lineage = None if exact else _find_locked_session(conn, scope, instance, pid)
-      if not exact and not lineage:
-        _hook_log("session-start", "no-lineage")
+      if grant is None:
+        grant, prior_refusal = current, _refusal_identity(lifecycle_dir)
+      nonce, role, has_manual_table = grant["launch_nonce"], grant["role"], _has_manual_sessions_table(conn)
+      authority = _start_authority(conn, grant, scope, instance, pid, session_id, has_manual_table, attempt)
+      if authority is None:
         conn.rollback()
         return True
-      if role == "manual" and has_manual_table:
-        mapped_session = _find_manual_mapping(conn, instance, scope)
-        if mapped_session is not None:
-          if not _find_locked_session(conn, scope, instance, pid, mapped_session):
-            _hook_log("session-start", "mapping-mismatch")
-            conn.rollback()
-            return True
-          prior_owned_session = mapped_session
-          update_manual_mapping = True
-        else:
-          prior_owned_session = session_id if exact else lineage[0]
-      else:
-        prior_owned_session = session_id if exact else lineage[0]
-
-    # The machine-wide owner comes first. Lock order: state.db, then ownership.
-    claim, binding = _claim_native(grant, session_id)
+      # The machine-wide owner comes first. Lock order: state.db, then ownership.
+      try:
+        claim, binding = patience.attempt(_claim_native, grant, session_id)
+        break
+      except _RecordBusy:
+        conn.rollback()
+        time.sleep(_Patience.FREE)
+    prior_owned_session, is_provisional, update_manual_mapping = authority
     attempt["binding"] = binding
     if claim not in ("new", "held"):
       _hook_log("session-start", f"ownership-{claim}")
@@ -1005,8 +1132,10 @@ def _start_workspace(conn, launch, session_id, source, instance, pid, attempt):
     return
 
   # Transaction 2: Renew BEGIN IMMEDIATE + grant + DB authority before publishing.
+  turn, patience, bound = patience, _Patience(), True
+  bind = (grant, session_id, prior_owned_session, binding)
   try:
-    conn.execute("BEGIN IMMEDIATE")
+    patience.begin(conn)
     grant_ok_2, grant_2 = _load_verified_grant(launch, instance, pid, expect_skill=False)
     if not grant_ok_2 or grant_2 != grant:
       _hook_log("session-start", "grant-revoked-post-commit")
@@ -1078,13 +1207,21 @@ def _start_workspace(conn, launch, session_id, source, instance, pid, attempt):
         return
       if wrote_pending:
         _unlink_quiet(pending_path)
-      _bind_native(grant, session_id, prior_owned_session, binding)
+      bound = _try_to_bind(patience, bind)
+      if bound:
+        turn.end_turn()
       _update_refusal(lifecycle_dir, None, prior_refusal)
-    if not _write_ready_marker(launch["BRAIN_AGENT_KIND"]):
-      conn.commit()
-      return True
+    ready = _write_ready_marker(launch["BRAIN_AGENT_KIND"])
     conn.commit()
-    _hook_log("session-start", "recorded")
+    if ready:
+      _hook_log("session-start", "recorded")
+    if not bound:
+      receipt_path = os.path.join(lifecycle_dir, "binding-receipt.json")
+      _finish_binding(patience, bind, lambda: patience.begin(conn), conn.rollback, lambda: (
+        _load_verified_grant(launch, instance, pid, expect_skill=False) == (True, grant)
+        and _read_private_json(receipt_path, 8192) == binding
+        and _session_is_committed_for_launch(
+          conn, scope, instance, pid, role, session_id, has_manual_table, allow_provisional=is_provisional)))
     return True
   except Exception as error:
     _hook_log("session-start", f"post-commit-error-{type(error).__name__}")

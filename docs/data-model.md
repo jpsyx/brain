@@ -3580,6 +3580,8 @@ conversation across all workspaces on this computer (schema `PRAGMA user_version
   with `synchronous = OFF`, `foreign_keys = ON`, and a 5-second busy timeout;
   interactive close temporarily uses zero wait while holding the record mutex,
   then restores its prior timeout on success, error, or unwind;
+  the lifecycle hooks wait about 25 ms per try while they hold `state.db` or a
+  skill's `grant.lock`, within the same 5-second total;
   `Record::contents` reads `tuis` and `owners` in a single deferred read transaction.
   Every snapshot, targeted ownership read, and write transaction validates claim
   storage once: required columns, the `(frontend, native_id)` primary key, the

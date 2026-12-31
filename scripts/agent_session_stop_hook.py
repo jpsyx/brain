@@ -352,6 +352,75 @@ def _atomic_write_private_json(lifecycle_dir: str, filename: str, payload: dict[
   return _atomic_write_private_bytes(lifecycle_dir, filename, json.dumps(payload).encode("utf-8"))
 
 
+class _RecordBusy(Exception):
+  """Another process is writing the machine record. Release shared locks, then try again."""
+
+
+class _Patience:
+  """Wait for the machine record without keeping a lock that revocation needs.
+
+  Brain revokes a launch under the workspace writer or a skill's grant.lock. A
+  hook holds either one only for a `HELD` try, then leaves both free for `FREE`,
+  which is longer than SQLite's 100 ms between the polls of a waiting writer.
+  """
+
+  WAIT, HELD, FREE = 5.0, 0.025, 0.12
+  # Until when the current try may be repeated. None outside a short try.
+  repeat_until = None
+
+  def __init__(self):
+    self.boundary_until, self.record_until, self.turn = time.monotonic() + self.WAIT, None, None
+
+  def take_turn(self, lifecycle_dir: str) -> None:
+    """Keep one launch's hooks in order while the waiting one holds no shared lock.
+
+    Brain never takes this lock. It only orders hooks, so one that cannot get it
+    in time goes ahead: every try still checks its own authority.
+    """
+    import fcntl
+    try:
+      self.turn = os.open(lifecycle_dir, os.O_RDONLY | getattr(os, "O_DIRECTORY", 0) | getattr(os, "O_NOFOLLOW", 0))
+      while time.monotonic() < self.boundary_until:
+        try:
+          fcntl.flock(self.turn, fcntl.LOCK_EX | fcntl.LOCK_NB)
+          return
+        except BlockingIOError:
+          time.sleep(0.01)
+    except OSError:
+      pass
+
+  def end_turn(self) -> None:
+    if self.turn is not None:
+      os.close(self.turn)
+      self.turn = None
+
+  def begin(self, conn: sqlite3.Connection) -> None:
+    """Become the workspace writer within what is left of this hook's wait."""
+    left = max(self.FREE, self.boundary_until - time.monotonic())
+    conn.execute(f"PRAGMA busy_timeout = {int(left * 1000)};")
+    conn.execute("BEGIN IMMEDIATE")
+
+  def attempt(self, operation, *args):
+    """Try the machine record briefly. The try after the full wait has the ordinary outcome."""
+    if self.record_until is None:
+      self.record_until = time.monotonic() + self.WAIT
+      self.boundary_until += self.WAIT
+    _Patience.repeat_until = self.record_until
+    try:
+      return operation(*args)
+    finally:
+      _Patience.repeat_until = None
+
+
+def _is_busy(error: Exception) -> bool:
+  return isinstance(error, sqlite3.OperationalError) and "database is locked" in str(error)
+
+
+def _raise_if_busy(error: Exception) -> None:
+  if _Patience.repeat_until is not None and time.monotonic() < _Patience.repeat_until and _is_busy(error):
+    raise _RecordBusy from error
+
+
 def _ownership_parent_ok(path: str) -> bool:
   try:
     parent = os.lstat(os.path.dirname(path))
@@ -385,21 +454,28 @@ def _witness_names_record(grant: dict) -> bool:
   )
 
 
-def _is_the_record(grant: dict, opened: tuple) -> bool:
+def _is_the_record(grant: dict, opened: tuple, committed: bool = False) -> bool:
   """Check the pinned file, database identity and this boot's authority note."""
   conn, descriptor = opened
   try:
     held, found = os.fstat(descriptor), os.lstat(grant["ownership_db"])
-    identities = conn.execute("SELECT record_id FROM meta").fetchall()
-    return (
+    if not (
       _ownership_parent_ok(grant["ownership_db"])
       and _witness_names_record(grant)
       and _private_reg_ok(held) and _private_reg_ok(found)
       and (held.st_dev, held.st_ino) == (found.st_dev, found.st_ino)
-      and len(identities) == 1
-      and grant.get("ownership_id") == f"{identities[0][0]}:{held.st_ino}"
-    )
-  except (OSError, KeyError, TypeError, sqlite3.Error):
+    ):
+      return False
+    identities = conn.execute("SELECT record_id FROM meta").fetchall()
+    return len(identities) == 1 and grant.get("ownership_id") == f"{identities[0][0]}:{held.st_ino}"
+  except sqlite3.Error as error:
+    # The commit's own transaction read this ID. The next writer only hides it,
+    # and repeating a durable claim would report it as an older one.
+    if committed and _is_busy(error):
+      return True
+    _raise_if_busy(error)
+    return False
+  except (OSError, KeyError, TypeError):
     return False
 
 
@@ -443,7 +519,8 @@ def _open_ownership(grant: dict) -> tuple | None:
     identity = grant.get("ownership_id")
     if not _private_reg_ok(found) or not isinstance(identity, str) or identity.rsplit(":", 1)[-1] != str(found.st_ino):
       return None
-    conn = sqlite3.connect(f"file:{urllib.parse.quote(path)}?mode=rw", uri=True, timeout=5, isolation_level=None)
+    conn = sqlite3.connect(f"file:{urllib.parse.quote(path)}?mode=rw", uri=True, isolation_level=None,
+                           timeout=_Patience.WAIT if _Patience.repeat_until is None else _Patience.HELD)
     opened = (conn, descriptor)
     if conn.execute("PRAGMA user_version").fetchone()[0] != 1 or not _is_the_record(grant, opened):
       return None
@@ -452,7 +529,8 @@ def _open_ownership(grant: dict) -> tuple | None:
     result = opened
     conn, descriptor = None, None
     return result
-  except (OSError, sqlite3.Error):
+  except (OSError, sqlite3.Error) as error:
+    _raise_if_busy(error)
     return None
   finally:
     if conn is not None:
@@ -563,10 +641,11 @@ def _claim_native(grant: dict, session_id: str) -> tuple[str, dict | None]:
     if not _is_the_record(grant, opened):
       return _without_record(grant, session_id)
     conn.execute("COMMIT")
-    if not _is_the_record(grant, opened):
+    if not _is_the_record(grant, opened, True):
       return _without_record(grant, session_id)
     return ("new" if added else "held"), receipt
-  except sqlite3.Error:
+  except sqlite3.Error as error:
+    _raise_if_busy(error)
     return _without_record(grant, session_id)
   finally:
     _close_ownership(opened)
@@ -603,9 +682,8 @@ def _bind_native(grant: dict, session_id: str, previous: str | None, receipt: di
     )
     if _is_the_record(grant, opened):
       conn.execute("COMMIT")
-      _is_the_record(grant, opened)
-  except sqlite3.Error:
-    pass
+  except sqlite3.Error as error:
+    _raise_if_busy(error)
   finally:
     _close_ownership(opened)
 
@@ -637,6 +715,16 @@ def _drop_new_claim(grant: dict, session_id: str, receipt: dict) -> None:
     pass
   finally:
     _close_ownership(opened)
+
+
+def _open_grant_lock(lifecycle_dir: str) -> int | None:
+  """Open the lock under which Brain revokes a skill launch. None if it is not private."""
+  descriptor = os.open(os.path.join(lifecycle_dir, "grant.lock"),
+    os.O_RDWR | os.O_CREAT | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_NONBLOCK", 0), 0o600)
+  if _private_reg_ok(os.fstat(descriptor)):
+    return descriptor
+  os.close(descriptor)
+  return None
 
 
 def _refusal_identity(lifecycle_dir: str) -> tuple | None:
@@ -679,36 +767,83 @@ def _write_refusal(lifecycle_dir: str, nonce: str, session_id: str, reason: str)
     _update_refusal(lifecycle_dir, {"launch_nonce": nonce, "session_id": session_id, "reason": reason})
 
 
+def _turn_grant() -> dict | None:
+  """Return the grant that currently authorizes this launch's turns."""
+  lifecycle_dir, nonce = os.environ.get("BRAIN_LIFECYCLE_DIR"), os.environ.get("BRAIN_LAUNCH_NONCE")
+  if not lifecycle_dir or not nonce or not os.path.isabs(lifecycle_dir):
+    return None
+  grant = _read_private_json(os.path.join(lifecycle_dir, "grant.json"), 16384)
+  if not grant or grant.get("schema_version") != 2 or grant.get("launch_nonce") != nonce:
+    return None
+  if not _verify_owner_lock(lifecycle_dir, grant.get("owner_lock_id")):
+    return None
+  generation, role = grant.get("generation"), grant.get("role")
+  if type(generation) is not int or generation < 1 or role not in ("manual", "skill", "receiver"):
+    return None
+  if (role in ("manual", "skill")) != (os.environ.get("BRAIN_CHANNEL") == "interactive"):
+    return None
+  for field, env in (("frontend", "BRAIN_AGENT_KIND"), ("workspace_id", "BRAIN_WORKSPACE_ID"),
+                     ("actor_id", "BRAIN_ACTOR_ID"), ("channel", "BRAIN_CHANNEL"), ("instance_id", "BRAIN_INSTANCE_ID")):
+    if grant.get(field) != os.environ.get(env):
+      return None
+  if role != "skill" and (type(grant.get("pid")) is not int or str(grant["pid"]) != os.environ.get("BRAIN_PID")):
+    return None
+  return grant
+
+
 def _protect_turn(session_id: str) -> bool:
   """Hold the conversation of a finished turn, in case its start event never came.
 
   It never changes which conversation the tab is saved under: the turn may
   belong to another agent that runs inside this one.
   """
-  lifecycle_dir, nonce = os.environ.get("BRAIN_LIFECYCLE_DIR"), os.environ.get("BRAIN_LAUNCH_NONCE")
-  if not lifecycle_dir or not nonce or not os.path.isabs(lifecycle_dir):
+  grant = _turn_grant()
+  if grant is None:
     return False
-  grant = _read_private_json(os.path.join(lifecycle_dir, "grant.json"), 16384)
-  if not grant or grant.get("schema_version") != 2 or grant.get("launch_nonce") != nonce:
-    return False
-  if not _verify_owner_lock(lifecycle_dir, grant.get("owner_lock_id")):
-    return False
-  generation, role = grant.get("generation"), grant.get("role")
-  if type(generation) is not int or generation < 1 or role not in ("manual", "skill", "receiver"):
-    return False
-  if (role in ("manual", "skill")) != (os.environ.get("BRAIN_CHANNEL") == "interactive"):
-    return False
-  for field, env in (("frontend", "BRAIN_AGENT_KIND"), ("workspace_id", "BRAIN_WORKSPACE_ID"),
-                     ("actor_id", "BRAIN_ACTOR_ID"), ("channel", "BRAIN_CHANNEL"), ("instance_id", "BRAIN_INSTANCE_ID")):
-    if grant.get(field) != os.environ.get(env):
-      return False
-  if role != "skill" and (type(grant.get("pid")) is not int or str(grant["pid"]) != os.environ.get("BRAIN_PID")):
-    return False
-  claim, binding = _claim_native(grant, session_id)
+  claim, _ = _claim_native(grant, session_id)
   if claim in ("new", "held"):
     return True
-  _write_refusal(lifecycle_dir, nonce, session_id, claim)
+  _write_refusal(os.environ["BRAIN_LIFECYCLE_DIR"], grant["launch_nonce"], session_id, claim)
   return False
+
+
+def _protect_without_workspace(patience: _Patience, session_id: str) -> bool:
+  """Protect a turn while the workspace is unavailable, checking the grant at every try."""
+  while True:
+    try:
+      return patience.attempt(_protect_turn, session_id)
+    except _RecordBusy:
+      time.sleep(_Patience.FREE)
+
+
+def _protect_skill_session(session_id: str) -> bool:
+  """Protect a turn under the lock that revokes its skill, held only during each try."""
+  import fcntl
+  grant = _turn_grant()
+  if grant is None:
+    return False
+  lifecycle_dir = os.environ["BRAIN_LIFECYCLE_DIR"]
+  patience, descriptor = _Patience(), None
+  try:
+    descriptor = _open_grant_lock(lifecycle_dir)
+  except OSError:
+    pass
+  if descriptor is None:
+    # Nothing could stop a claim made without this lock from following a revocation.
+    _write_refusal(lifecycle_dir, grant["launch_nonce"], session_id, "unavailable")
+    return False
+  patience.take_turn(lifecycle_dir)
+  try:
+    while True:
+      fcntl.flock(descriptor, fcntl.LOCK_EX)
+      try:
+        return patience.attempt(_protect_turn, session_id)
+      except _RecordBusy:
+        fcntl.flock(descriptor, fcntl.LOCK_UN)
+        time.sleep(_Patience.FREE)
+  finally:
+    patience.end_turn()
+    os.close(descriptor)
 
 
 def _protect_skill_turn() -> None:
@@ -720,7 +855,7 @@ def _protect_skill_turn() -> None:
   if not isinstance(payload, dict) or payload.get("parent_session_id") or payload.get("parentID") or payload.get("parent_id"):
     return
   session_id = payload.get("session_id") or payload.get("thread_id")
-  if isinstance(session_id, str) and session_id and not _protect_turn(session_id):
+  if isinstance(session_id, str) and session_id and not _protect_skill_session(session_id):
     _hook_log("session-stop", "ownership-refused")
 
 
@@ -871,6 +1006,7 @@ def main() -> None:
       _protect_skill_turn()
     _hook_log("session-stop", "missing-env")
     return
+  patience = None
   conn = None
   temporary = None
   target = None
@@ -890,28 +1026,35 @@ def main() -> None:
     message = resolve_final_message(payload, launch["BRAIN_AGENT_KIND"])
     pid_raw = os.environ.get("BRAIN_PID", "")
     pid = int(pid_raw) if pid_raw.isdigit() else None
-    try:
-      conn = sqlite3.connect(
-        launch["BRAIN_STATE_DB"],
-        timeout=5,
-        isolation_level=None,
-      )
-      conn.execute("PRAGMA foreign_keys = ON;")
-      conn.execute("PRAGMA busy_timeout = 5000;")
-      conn.execute("BEGIN IMMEDIATE")
-    except sqlite3.Error:
-      # Opening, setup and locking can all fail before workspace authority.
-      # Close first so independent missed-Start protection cannot reverse locks.
-      if conn is not None:
-        conn.close()
-      conn = None
-      if session_id and not _protect_turn(session_id):
-        _hook_log("session-stop", "ownership-refused")
-      raise
-    # Reconcile committed pending proof before lost-record protection needs it.
-    # The workspace transaction remains first in the ownership lock order.
-    grant_current = _grant_is_current(launch, pid, response_id, session_id, conn=conn)
-    if session_id and not _protect_turn(session_id):
+    patience = _Patience()
+    patience.take_turn(os.environ.get("BRAIN_LIFECYCLE_DIR") or "")
+    protected = None
+    while protected is None:
+      try:
+        if conn is None:
+          conn = sqlite3.connect(launch["BRAIN_STATE_DB"], timeout=5, isolation_level=None)
+          conn.execute("PRAGMA foreign_keys = ON;")
+        patience.begin(conn)
+      except sqlite3.Error:
+        # Opening, setup and locking can all fail before workspace authority.
+        # Close first so independent missed-Start protection cannot reverse locks.
+        if conn is not None:
+          conn.close()
+        conn = None
+        if session_id and not _protect_without_workspace(patience, session_id):
+          _hook_log("session-stop", "ownership-refused")
+        raise
+      # Reconcile committed pending proof before lost-record protection needs it.
+      # The workspace transaction remains first in the ownership lock order.
+      grant_current = _grant_is_current(launch, pid, response_id, session_id, conn=conn)
+      try:
+        protected = not session_id or patience.attempt(_protect_turn, session_id)
+      except _RecordBusy:
+        conn.rollback()
+        time.sleep(_Patience.FREE)
+    # From here the workspace writer itself keeps later hooks in order.
+    patience.end_turn()
+    if not protected:
       _hook_log("session-stop", "ownership-refused")
       return
     if not grant_current:
@@ -991,6 +1134,8 @@ def main() -> None:
       except Exception:
         pass
   finally:
+    if patience is not None:
+      patience.end_turn()
     if conn is not None:
       try:
         conn.close()

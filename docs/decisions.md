@@ -8839,3 +8839,40 @@ fails and that transition is busy, returning only pending contention would
 hide the earlier failure and authorize a later reopen. The controller keeps
 the grant error after marking cleanup pending, preserving the same bundle and
 lease for retry. Only a stop with no genuine error may defer the request.
+
+## Why a hook lets go of its lock while the machine record is busy (F58)
+
+The lock order is `state.db` or `grant.lock` first, then the ownership record. A
+hook that waited for the record in that order kept the first lock for up to five
+seconds. Revoking a grant needs the same lock, so one slow writer elsewhere on
+the machine could stall a tab close or the receiver tick. Reversing the order
+would only move the wait to the record, which every TUI shares.
+
+The hook therefore treats a busy record as a reason to start over. Anything it
+read under the lock may be stale once the lock is free, so the next try checks
+the grant, registration and saved rows again. The first grant is remembered only
+to notice a replacement. Without that comparison, a hook from an earlier
+generation could adopt the authority of a later one.
+
+The gap is 120 ms because a rival waiting in SQLite may sleep 100 ms between
+polls. A shorter gap could pass unnoticed every time. A rival that does not wait
+at all can still land on a 25 ms try, so the revoking side needs a short retry.
+
+Holding the lock used to keep one launch's hooks in order as well. A separate
+turn on the lifecycle directory now does that. It is a courtesy between hooks and
+not a fence: losing it costs order, and the claim revision and pending attempt
+still reject a stale Start. For that reason a hook that cannot take the turn goes
+ahead without it. Start keeps the turn between its two transactions, where no
+lock was ever held. A Stop that claimed there advanced the revision, so the
+binding no longer matched and the previous conversation stayed held.
+
+The final binding is different, because the conversation is already claimed and
+the workspace already saved. Refusing a running agent at that point would be
+wrong, and holding back its readiness would make a busy record look like a failed
+launch. The receipt is published first and the binding retried. A crash there was
+already a supported state.
+
+A commit can also be followed at once by another writer. The check that the
+connection is still on the record then finds it busy. That is no evidence of a
+replaced file, and the claim is already saved, so the hook reports the claim it
+made. Trying again would report it as held by an earlier event.

@@ -13,6 +13,8 @@ TABLES = ('brain_sessions', 'manual_sessions', 'receiver_session_registrations')
 def after_commit(later_session, fail_receipt=False):
   return f"""
 import pathlib, subprocess, sys
+# The attempt fence must hold on its own, so this older Start takes no turn.
+hook._Patience.take_turn = lambda *_: None
 real_connect = sqlite3.connect
 class Interleaved(sqlite3.Connection):
   committed = False

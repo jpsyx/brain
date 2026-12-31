@@ -17,6 +17,7 @@ CREATE = re.search(r'const CREATE: &str = "(.*?)";', (REPO / "src/ownership/sche
 SHARED = (
   "_unique_json_object", "_read_private_json",
   "_witness_names_record", "_is_the_record", "_without_record", "_open_ownership", "_claim_native", "_bind_native", "_drop_new_claim",
+  "_RecordBusy", "_Patience", "_is_busy", "_raise_if_busy", "_open_grant_lock",
   "_refusal_identity", "_update_refusal", "_ownership_parent_ok", "_write_refusal", "_binding_proof", "_pending_binding", "_close_ownership", "_usable_record",
 )
 FRONTENDS = ("claude", "codex", "pi")
@@ -298,7 +299,7 @@ class Hooks(unittest.TestCase):
   def test_both_hooks_carry_the_same_ownership_code(self):
     def functions(name):
       source = (REPO / "scripts" / name).read_text()
-      return [re.search(rf"^def {shared}\(.*?(?=^\S)", source, re.S | re.M).group(0).rstrip() for shared in SHARED]
+      return [re.search(rf"^(?:def|class) {shared}\b.*?(?=^\S)", source, re.S | re.M).group(0).rstrip() for shared in SHARED]
 
     self.assertEqual(functions("agent_session_start_hook.py"), functions("agent_session_stop_hook.py"))
 

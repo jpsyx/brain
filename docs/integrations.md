@@ -3193,6 +3193,35 @@ For manual and ordinary/recovery receiver starts, the order is:
    remove only the exact refusal observed before this attempt. An older Start
    cannot publish over or compensate a newer successful binding.
 
+A hook never waits for the machine ownership record while it holds a lock that
+Brain needs to revoke the launch, which is `state.db`'s writer or a skill's
+`grant.lock`. This applies to Start and Stop on every frontend:
+
+- **Short tries.** With either lock held, each try waits about 25 ms for the
+  record, for reads, the write lock and the commit alike. If the record is busy,
+  the hook rolls back, releases the lock for 120 ms, and takes it again.
+  SQLite's own busy wait polls at most 100 ms apart, so a waiting revocation gets
+  a poll in each gap.
+- **Nothing carries over.** Every try starts from the grant, which must equal the
+  one the first try read. It also rereads the owner lock, receipt, exact PID,
+  saved mapping or receiver registration, and target row. After a revocation or a
+  new grant generation, the hook writes nothing.
+- **Same total wait.** A transaction still waits up to 5 seconds for its own lock
+  and up to 5 seconds for the record. A record that stays busy ends as before: an
+  `unavailable` refusal, or the exact-receipt fallback.
+- **Hooks keep their order.** While no lock is held, a later hook of the same
+  launch could overtake. Waiting hooks therefore take turns with a `flock` on the
+  lifecycle directory itself. Start keeps its turn through both transactions, so a
+  Stop cannot claim between them and advance the revision. The turn is best
+  effort, limited by the same wait, and authorizes nothing. Rust never takes it,
+  so it cannot delay a revocation.
+- **A busy binding follows publication.** The conversation is already claimed by
+  step 4. If the record is busy there, Start publishes the receipt and readiness,
+  commits, and releases the lock. It then retries only the binding, under the lock
+  again, while the grant, receipt and registration are still the ones it
+  published. If it never gets in, the state is the same as after a crash between
+  publication and binding, which the receipt settles.
+
 Each successful claim, including a retry of an already-held ID, advances the
 launch revision inside the claim transaction. Receipt schema 1 captures that
 revision together with the exact TUI, nonce, frontend, and native ID. A pending
@@ -3216,7 +3245,8 @@ closes any connection before separately protecting the turn's conversation. A mi
 free ID or publishes a conflict for another owner. This path never promotes
 pending proof, changes the saved tab, releases a claim, or publishes completion;
 it uses the existing exact-receipt fallback if the ownership record is lost or
-damaged. No workspace and ownership transactions overlap on this path.
+damaged. No workspace and ownership transactions overlap on this path. It uses
+the same short tries, rereading the grant before each one.
 
 Refusal publication and compare-and-clear share a private `binding-refused.lock`
 file. The lock covers only refusal filesystem operations and never acquires a
@@ -3228,7 +3258,10 @@ The textless Stop protects ownership without publishing an answer; repeated
 settlement events for that turn remain suppressed.
 
 Skill starts use the private grant lock, claim before readiness, then bind
-before publishing the receipt. A rotation invalidates an older receipt before
+before publishing the receipt, unless the record is busy at the binding. A Skill
+Stop protects its turn under the same lock, so a claim cannot follow a
+revocation. If `grant.lock` cannot be opened or is not private, that Stop reports
+`unavailable` and claims nothing. A rotation invalidates an older receipt before
 releasing its claim, so a crash cannot reuse that receipt after record loss.
 This intentionally differs from the manual
 receipt-before-bind order. A crash in either order leaves the running
@@ -3256,9 +3289,10 @@ bundles. It requires a private, single-link regular file of at most 8192 bytes
 and the hook's schema-1 proof: exact `tui_id`, `launch_nonce`, `frontend`,
 nonempty `session_id`, and positive integer `revision`. The revision is the
 claim transaction's value, including for interrupted manual publication before
-binding or skill publication after binding. `Ownership::maintain` snapshots
-before the callback and atomically validates that proof before releasing any
-previous claim. Claude, Codex and pi use this same reader and service path.
+binding, skill publication after binding, or a skill whose binding found the
+record busy and followed publication. `Ownership::maintain` snapshots before
+the callback and atomically validates that proof before releasing any previous
+claim. Claude, Codex and pi use this same reader and service path.
 
 After successful machine maintenance, the worker reopens the selected
 workspace database with the current TUI's ownership handle and reaps eligible
