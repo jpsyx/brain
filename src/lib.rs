@@ -34,6 +34,7 @@ pub mod pty_pane;
 pub mod reindex;
 pub mod render;
 pub mod response_policy;
+mod screen_text;
 pub mod search;
 pub mod server;
 pub mod session;

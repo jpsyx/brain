@@ -1,5 +1,6 @@
 use super::{SharePhase, ShareState};
 use crate::render::{ACCENT_CYAN, ACCENT_RED, TEXT_DIM, TEXT_PRIMARY};
+use crate::screen_text;
 use crate::tui::draw::layout::centered_rect;
 use ratatui::{
     Frame,
@@ -81,14 +82,14 @@ pub(crate) fn draw(frame: &mut Frame, state: &ShareState, area: Rect) {
         ),
     };
     frame.render_widget(
-        Paragraph::new(lines)
+        Paragraph::new(screen_text::lines(lines))
             .style(Style::default().fg(TEXT_PRIMARY))
             .wrap(Wrap { trim: false }),
         rows[0],
     );
     if let Some(error) = &state.error {
         frame.render_widget(
-            Paragraph::new(error.as_str())
+            Paragraph::new(screen_text::text(error.as_str()))
                 .style(Style::default().fg(ACCENT_RED))
                 .wrap(Wrap { trim: false }),
             rows[1],

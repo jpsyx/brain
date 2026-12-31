@@ -2,6 +2,7 @@
 //! bordered sub-rect the search panel uses so the two sub-views are visually
 //! interchangeable.
 
+use crate::screen_text;
 use std::path::Path;
 
 use ratatui::{
@@ -33,7 +34,10 @@ pub(crate) fn draw_into(f: &mut Frame, view: &mut TreeView, area: Rect) {
 
     let header = header_text(view.root(), view.brain_root());
     f.render_widget(
-        Paragraph::new(render::tree_header_line(&header, view.items().len())),
+        Paragraph::new(screen_text::line(render::tree_header_line(
+            &header,
+            view.items().len(),
+        ))),
         chunks[0],
     );
     f.render_widget(

@@ -5989,13 +5989,48 @@ are upgraded in one change: ratatui 0.30, crossterm 0.29, tui-term 0.3,
 tui-tree-widget 0.24 and vt100 0.16. Both manifests declare Rust 1.88, the
 oldest version that builds that set.
 
-Three corrections came with them, all in the agent panel:
+Three corrections came with them in the agent panel:
 
 - Text an agent prints as faint is drawn faint. The older emulator dropped it.
 - The block that marks the agent's cursor scrolls away with its line. It used
   to stay on the same row over the history.
 - A pane scrolled back further than its own height reports one screen of rows.
   It used to report every row from there to the live end.
+
+The upgrade also changed some things that brain puts back:
+
+- vt100 0.16 draws nothing for U+FFFD, or for a sequence cut short, so the rest
+  of the row moved left. `pty_pane/replacement.rs` hands the emulator a
+  noncharacter it does draw, and the frame and the text snapshot map it back. A
+  byte that cannot start a sequence is still not drawn, as before. The bytes
+  that follow a cut sequence are now kept.
+- ratatui 0.30 drops control characters, so a tab joined the words on either
+  side. `screen_text` draws each tab as one space as text becomes spans. Stored
+  text and text sent elsewhere are not touched.
+- ratatui 0.30 counts the half-width katakana marks U+FF9E and U+FF9F twice,
+  which left a column unwritten and, in the agent panel, hid the next
+  character. `screen_text` draws them through a stand-in and gives the cell
+  holding one a forced width of one column.
+- In the panel, vt100 gives U+17D8 two columns and ratatui counts three, which
+  hid the next character. `screen_text` forces the emulator's width on that
+  cell. Text brain lays out itself keeps ratatui's count, as it did before.
+
+These differences are accepted:
+
+- Bold and faint are now exclusive in the panel: bold plus faint keeps only
+  faint, bold after faint ends faint, and an underline-color sequence can turn
+  text faint.
+- The tasks scrollbar thumb is rounded differently.
+- CSI E and CSI F now move the cursor.
+- A wrapped line that is only whitespace, or that has text and long trailing
+  spaces, can take one row fewer.
+- Some character widths changed with newer Unicode tables. A mark that those
+  tables treat as combining (U+1715 and U+A953, for example) is no longer drawn
+  when it starts a row with nothing before it.
+- On brain's own surfaces, wrapping or clipping at the edge can separate a
+  half-width katakana sound mark (U+FF9E, U+FF9F) from its kana, because the
+  stand-in is its own character to ratatui. A row can start with the bare mark,
+  or the mark can be clipped.
 
 ## Why the tree widens only when Explore's target is outside the scope
 

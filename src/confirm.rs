@@ -14,6 +14,7 @@
 //! the highlighted button, `←`/`→`/`Tab`/`h`/`l` swap buttons, `y`/`n` answer
 //! directly, and `Esc` / `Ctrl-c` cancel.
 
+use crate::screen_text;
 use std::path::{Path, PathBuf};
 
 use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
@@ -184,7 +185,7 @@ pub fn draw_modal(f: &mut Frame, c: &Confirm, area: Rect) {
 
     f.render_widget(
         Paragraph::new(Line::from(Span::styled(
-            question,
+            screen_text::text(question),
             Style::new().fg(render::TEXT_PRIMARY),
         ))),
         chunks[0],

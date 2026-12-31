@@ -1,6 +1,7 @@
 //! The capture-note input modal: one line to name the note, with the hint
 //! naming the timestamp an empty submission would title it with.
 
+use crate::screen_text;
 use ratatui::{
     Frame,
     layout::{Constraint, Layout, Rect},
@@ -44,7 +45,7 @@ pub(crate) fn draw_capture_note(f: &mut Frame, state: &CaptureNoteState, area: R
         chunks[1],
     );
 
-    let text = Line::from(state.buffer());
+    let text = screen_text::line(Line::from(state.buffer()));
     let width = usize::from(chunks[2].width.saturating_sub(3));
     let scroll =
         u16::try_from(text.width().saturating_sub(width.saturating_sub(1))).unwrap_or(u16::MAX);
@@ -62,7 +63,7 @@ pub(crate) fn draw_capture_note(f: &mut Frame, state: &CaptureNoteState, area: R
         input,
     );
     if input.width > 0 && input.height > 0 {
-        let cursor = u16::try_from(Line::from(state.buffer()).width())
+        let cursor = u16::try_from(screen_text::line(Line::from(state.buffer())).width())
             .unwrap_or(u16::MAX)
             .saturating_sub(scroll)
             .min(input.width - 1);
@@ -70,14 +71,15 @@ pub(crate) fn draw_capture_note(f: &mut Frame, state: &CaptureNoteState, area: R
     }
 
     f.render_widget(
-        Paragraph::new(format!(" {}", state.helper_text()))
+        Paragraph::new(screen_text::text(format!(" {}", state.helper_text())))
             .style(Style::default().fg(TEXT_DIM))
             .wrap(Wrap { trim: false }),
         chunks[3],
     );
     if let Some(error) = state.error() {
         f.render_widget(
-            Paragraph::new(format!(" {error}")).style(Style::default().fg(ACCENT_RED)),
+            Paragraph::new(screen_text::text(format!(" {error}")))
+                .style(Style::default().fg(ACCENT_RED)),
             chunks[4],
         );
     }

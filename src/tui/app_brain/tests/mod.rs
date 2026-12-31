@@ -127,6 +127,7 @@ mod receiver_recovery_tabbed_cleanup;
 mod receiver_sync;
 mod receiver_sync_engine;
 mod receiver_tab;
+mod screen_surfaces;
 mod share;
 mod skill_session;
 mod sync_conflicts;

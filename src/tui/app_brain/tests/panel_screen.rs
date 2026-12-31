@@ -164,3 +164,37 @@ fn the_cursor_block_leaves_with_its_row_and_comes_back() {
     assert_eq!(screen.cursor_blocks(), block);
     assert_eq!(screen.real_cursor(), real_cursor);
 }
+
+#[test]
+fn a_replacement_character_keeps_its_column() {
+    let mut screen = Screen::showing(
+        r"printf 'a\357\277\275b c\342\202d \303'; sleep 0.1; printf '\251 end'",
+        "end",
+    );
+    let drawn = "a\u{fffd}b c\u{fffd}d \u{e9} end";
+
+    assert!(screen.find(drawn).is_some(), "{}", screen.row(1));
+    let snapshot = screen.agent().snapshot().expect("a snapshot");
+    assert!(snapshot.contains(drawn), "{snapshot}");
+}
+
+#[test]
+fn the_character_after_a_half_width_mark_is_drawn() {
+    let screen = Screen::showing("printf '\u{ff8a}\u{ff9e}LMN \u{ff76}\u{ff9f}X end'", "end");
+
+    let drawn = "\u{ff8a}\u{ff9e}LMN \u{ff76}\u{ff9f}X end";
+    assert!(screen.find(drawn).is_some(), "{}", screen.row(1));
+}
+
+/// The emulator gives U+17D8 two columns and ratatui counts three.
+#[test]
+fn the_character_after_khmer_sign_beyyal_is_drawn() {
+    let screen = Screen::showing("printf 'a\\341\\237\\230XY end'", "end");
+    let start = screen.find("a\u{17d8}").expect("the line is drawn");
+    let buffer = screen.terminal.backend().buffer();
+    let after: String = (3..9)
+        .map(|offset| buffer[(start.x + offset, start.y)].symbol())
+        .collect();
+
+    assert_eq!(after, "XY end", "{}", screen.row(1));
+}

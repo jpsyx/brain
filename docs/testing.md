@@ -1240,6 +1240,19 @@ first move is a failing test that reproduces it, *then* the fix.
   descendants in the PTY process group that ignore `SIGHUP`). These
   spawn tiny real PTYs; this is the one place we let a child
   process in because it is deterministic and sub-second.
+- **Text on the screen** (`pty_pane/replacement.rs`, `screen_text/tests.rs`,
+  `tui/app_brain/tests/panel_screen.rs`,
+  `tui/app_brain/tests/screen_surfaces.rs`). The panel's byte filter is tested
+  as bytes in and bytes out: U+FFFD and a UTF-8 sequence cut short take a
+  placeholder, a character split across reads arrives whole, and stray bytes
+  and escape sequences pass through unchanged. `screen_text` tests cover the
+  tab substitution and draw a second frame over a full row, so they prove what
+  the backend is actually sent for half-width katakana sound marks and U+17D8.
+  `panel_screen` runs a small shell script in a real PTY as the agent panel and
+  reads the drawn frame: faint text and its reset, scrollback a few rows up,
+  the cursor block leaving with its row and returning, and the columns around
+  U+FFFD, the sound marks and U+17D8. `screen_surfaces` draws tabbed outside
+  text on brain's views and overlays and checks that each tab keeps its column.
 
 - **The agenda sync** (`tasks/agenda/tests/`, `tests/agenda_sync_cli.rs`). The
   decision is pure — `sync_markdown` over agenda text, CSV rows, and a fixed
@@ -1318,7 +1331,9 @@ first move is a failing test that reproduces it, *then* the fix.
 - **Exhaustive Ratatui frame snapshots.** We normally assert on the `Line`s we
   build. Narrow App/render regressions additionally prove modal containment and
   cross-view failure visibility, since testing a styled line alone cannot
-  catch a message sent to a surface the active view never renders.
+  catch a message sent to a surface the active view never renders. Drawn-frame
+  tests also cover the display rules under "Text on the screen", which a built
+  `Line` cannot show.
 - **`std::process::Command` / system `open` / `osascript`.** Spawning
   Finder, the editor tab, or the agent CLI is not a unit. We test the pure builders
   (`finder_target`, `edit_shell_command`, `iterm_new_tab_applescript`,

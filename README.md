@@ -12,8 +12,8 @@ resources, tasks, habits, agenda, triage — goes through `brain`.
 # Installation
 
 `brain` isn't published to npm or crates.io — you build it from source. It's a
-single Rust binary, so all you need is a [Rust toolchain](https://rustup.rs) and
-a clone:
+single Rust binary, so all you need is a [Rust toolchain](https://rustup.rs),
+version 1.88 or newer (`rustup update` gets it), and a clone:
 
 ```sh
 git clone https://github.com/jpsyx/brain.git

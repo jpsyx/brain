@@ -1680,6 +1680,19 @@ chroma axes alone so the hue survives. Non-`Color::Rgb` variants come back
 untouched, so it is total without guessing at a terminal's own palette. See
 `docs/decisions.md` for why the cursor brightens rather than only bolds.
 
+### `screen_text.rs`
+Pure functions between brain's text and ratatui: `text`, `line` and `lines`
+turn each tab into one space and put a stand-in of one column for each
+half-width katakana sound mark, and `restore` maps the stand-ins (and the agent
+panel's U+FFFD placeholder) back in the drawn frame. `match_panel_widths`
+forces the agent panel emulator's width on a character ratatui counts
+differently. Every surface that can show outside text routes it through the
+first three, and each of the three terminals (the shell, the checklist and the
+log browser) calls `restore` at the end of its frame. A new surface does the
+same; `docs/decisions.md` says why. Add the new surface to
+`src/tui/app_brain/tests/screen_surfaces.rs`, which checks that a tab in outside
+text keeps its column there.
+
 ### `open_target.rs`
 Pure decisions about acting on a picked path: `is_textlike` (extension
 allowlist; extensionless files count as text) and `finder_target` (a file
@@ -2580,6 +2593,13 @@ selected workspace/actor values, hook metadata, narrow frontend necessities,
 and a fixed `TERM`. The command string runs through fixed `/bin/sh -c`, which
 preserves configured command parsing without sourcing login or interactive
 profiles that could recreate filtered environment values.
+`src/pty_pane/replacement.rs` filters the byte stream on its way to the
+emulator, across reads, so that U+FFFD and a sequence cut short keep their
+column: the emulator gets a placeholder, and the drawn frame and the text
+snapshot show U+FFFD. The filter does not track escape sequences, so a U+FFFD or
+a cut sequence inside one (in a window title, say) is substituted too. Every
+other byte passes unchanged, and the capability query replies read the
+unfiltered bytes.
 Real-PTY transport and shutdown/pinning regressions live in the owned
 `pty_pane/tests.rs` and `pty_pane/shutdown_tests.rs` children so
 the production modules remain focused on transport and teardown behavior.

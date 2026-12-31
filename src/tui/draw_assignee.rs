@@ -1,5 +1,6 @@
 //! Drawing the shared-workspace assignee filter picker.
 
+use crate::screen_text;
 use ratatui::{
     Frame,
     layout::{Constraint, Direction, Layout, Rect},
@@ -79,7 +80,7 @@ pub(crate) fn draw_assignee_filter(f: &mut Frame, state: &AssigneeFilterState, a
             ])
         })
         .collect();
-    f.render_widget(Paragraph::new(list), chunks[2]);
+    f.render_widget(Paragraph::new(screen_text::lines(list)), chunks[2]);
 
     let dim = Style::default().fg(Color::Rgb(122, 134, 173));
     let key = Style::default()

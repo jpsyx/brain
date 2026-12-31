@@ -154,3 +154,21 @@ fn waiting_preview_is_explicitly_read_only() {
     assert!(text.contains("Nothing has been deleted"));
     assert!(!text.contains("Work already started"));
 }
+
+#[test]
+fn a_tab_keeps_its_column_in_the_deletion_modal() {
+    let mut state = preview_state();
+    state.notice = "note\there".into();
+    let mut terminal = ratatui::Terminal::new(ratatui::backend::TestBackend::new(100, 30)).unwrap();
+    terminal
+        .draw(|frame| super::draw(frame, &mut state, frame.area()))
+        .unwrap();
+    let screen: String = terminal
+        .backend()
+        .buffer()
+        .content
+        .iter()
+        .map(ratatui::buffer::Cell::symbol)
+        .collect();
+    assert!(screen.contains("note here"), "{screen}");
+}
