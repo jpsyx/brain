@@ -49,6 +49,41 @@ impl App {
         self.reconcile_brain_after_change(&old_handles);
     }
 
+    /// Fence the job of a launch that never reached its tab. `false` means that
+    /// it may still need a fence, so a later tick must ask again.
+    ///
+    /// The fence records the session that the launch bound last, so it waits for
+    /// a revocation that found the grant's lock held. The next stop retries that.
+    pub(super) fn fence_launch_cleanup(
+        &self,
+        pending: &mut LaunchCleanupPendingReceiverRun,
+        boundary: &'static str,
+    ) -> bool {
+        if pending.fenced_session_id.is_some() {
+            return true;
+        }
+        if pending.controller.grant_lock_was_busy() {
+            return false;
+        }
+        let claim = &pending.claimed.claim;
+        match self.services.fence_uncertain_ordinary_launch(
+            claim.job().id(),
+            claim.job().token(),
+            claim.claim().owner(),
+            &pending.attribution,
+            self.receiver_now_unix_ms(),
+        ) {
+            Ok(session) => {
+                pending.fenced_session_id = session;
+                true
+            }
+            Err(error) => {
+                super::diag::failed(boundary, error.as_ref());
+                false
+            }
+        }
+    }
+
     pub(super) fn collect_receiver_for_shutdown(&mut self, issued: IssuedReceiverRun) {
         let old_handles = self.brain.projected_handles();
         drop(issued.join(self));
@@ -251,17 +286,8 @@ impl ReadyReceiverSpawn<'_> {
                 && !pending.controller.has_pending_cleanup();
             pending.defer_once = !pending.shutdown_complete;
         }
-        let claim = &pending.claimed.claim;
-        match self.app.services.fence_uncertain_ordinary_launch(
-            claim.job().id(),
-            claim.job().token(),
-            claim.claim().owner(),
-            &pending.attribution,
-            self.app.receiver_now_unix_ms(),
-        ) {
-            Ok(session) => pending.fenced_session_id = session,
-            Err(error) => super::diag::failed("launch-effects-fence", error.as_ref()),
-        }
+        self.app
+            .fence_launch_cleanup(pending, "launch-effects-fence");
     }
 }
 

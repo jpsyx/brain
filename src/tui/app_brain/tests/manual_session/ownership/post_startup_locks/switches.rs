@@ -1,6 +1,3 @@
-use std::io::Write as _;
-use std::process::{Command, Stdio};
-
 use super::*;
 use crate::tui::state::AdmissionPhase;
 
@@ -151,34 +148,5 @@ fn assert_switch_bound(
 }
 
 pub(super) fn run_start(spec: &crate::agent::LaunchSpec, kind: AgentKind, session: &str) {
-    let payload = if kind == AgentKind::Codex {
-        serde_json::json!({"thread_id":session,"source":"resume"})
-    } else {
-        serde_json::json!({"session_id":session,"source":"resume"})
-    };
-    let mut child = Command::new("python3")
-        .arg(Path::new(env!("CARGO_MANIFEST_DIR")).join("scripts/agent_session_start_hook.py"))
-        .envs(
-            spec.environment
-                .iter()
-                .chain(spec.hooks.values())
-                .map(|(key, value)| (key, value)),
-        )
-        .stdin(Stdio::piped())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
-        .spawn()
-        .unwrap();
-    child
-        .stdin
-        .take()
-        .unwrap()
-        .write_all(payload.to_string().as_bytes())
-        .unwrap();
-    let output = child.wait_with_output().unwrap();
-    assert!(
-        output.status.success(),
-        "{}",
-        String::from_utf8_lossy(&output.stderr)
-    );
+    StartHook::start(spec, kind, session).finish();
 }

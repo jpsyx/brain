@@ -6,6 +6,7 @@ use super::*;
 const PROMPT: &str = "preserve this explicit Main request exactly once";
 
 mod cancellation;
+mod grant_contention;
 mod grant_failure;
 
 #[test]
@@ -177,15 +178,6 @@ fn contention_after_transport_exit_reopens_once_when_the_lease_settles() {
         assert!(app.shutdown_agent_controllers().is_empty());
         assert!(mine.leave().unwrap().is_empty());
     }
-}
-
-fn next_search_key(app: &mut App) {
-    app.focus_tasks();
-    crate::tui::event_loop::update_application(
-        app,
-        &Event::Key(KeyEvent::new(KeyCode::Char('/'), KeyModifiers::NONE)),
-    );
-    assert!(app.tasks.is_searching());
 }
 
 fn settle(app: &mut App) {

@@ -2639,6 +2639,23 @@ sidecar bytes after restoration. Every frontend must expose the error, retain
 the exact cleanup identity, complete cleanup after restoration, and start no
 replacement.
 
+The `grant_contention` suites hold the lock that revoking a grant needs, at the
+first revocation or from inside the transport's stop, which is just before the
+second. `controller::tests::ownership::grant_contention` checks custody, the
+single stop, a broken `state.db` that must be reported, and a quit that waits.
+`close_responsiveness`, `reopen_pending::grant_contention` and
+`receiver_issued_spawn::custody::grant_contention` repeat it through the App with
+the next key, for Close, bulk close, a deferred Main open and receiver ticks.
+`tab_exhaustion` covers an agent that finds no free tab. `HeldLock` frees the lock
+after a second at most, so a stop that waits fails the test and cannot hang it.
+The receiver suite also checks that an old launch is not queued again while its
+revocation is still outstanding. The receiver architecture guard accepts each
+private stop step only from its own caller and with that caller's mode.
+
+`hook_between_tries` and `ticks_revoke_between_the_tries_of_a_waiting_start_hook`
+run the real Start hook against a busy machine record. The grant must be gone
+while the hook still waits, and the hook must then bind nothing.
+
 ### M3 Task 8 hook recovery
 
 `tests/ownership_hooks.rs` runs the real Python hooks against temporary SQLite

@@ -11,6 +11,7 @@ pub(crate) mod readiness;
 pub(crate) mod refusal;
 #[cfg(test)]
 mod refusal_tests;
+pub(crate) mod stop;
 pub(crate) mod watch;
 
 pub use exit::ChildExitObservation;
@@ -100,7 +101,8 @@ pub struct AgentController {
     active_bundle: Option<bundle::LaunchBundle>,
     ownership: Option<Ownership>,
     active_lease: Option<LaunchLease>,
-    shutdown: bool,
+    stop: stop::StopState,
+    grant_lock_busy: bool,
 }
 
 impl AgentController {
@@ -170,7 +172,8 @@ impl AgentController {
             active_bundle: None,
             ownership: None,
             active_lease: None,
-            shutdown: false,
+            stop: stop::StopState::Running,
+            grant_lock_busy: false,
         }
     }
 
@@ -233,18 +236,14 @@ impl AgentController {
         &mut self,
         prepared: preparation::PreparedLaunch,
     ) -> Result<(), AgentError> {
-        let result = preparation::Preparation::spawn(
+        preparation::Preparation::spawn(
             prepared,
             &*self.frontend,
             &mut *self.transport,
             &mut self.active_bundle,
             &mut self.active_lease,
-            &mut self.shutdown,
-        );
-        if result.is_ok() || self.active_bundle.is_some() || self.active_lease.is_some() {
-            self.shutdown = false;
-        }
-        result
+            &mut self.stop,
+        )
     }
 
     /// Build a frontend launch spec and start it through the transport.

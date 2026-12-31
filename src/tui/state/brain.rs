@@ -897,8 +897,8 @@ impl BrainPanelState {
                 .admissions
                 .admit_session(kind, record.name.as_str().to_owned())
             else {
-                let shutdown_failed = controller.shutdown().is_err();
-                if shutdown_failed || controller.has_pending_cleanup() {
+                let stopped = controller.shutdown_interactive() == Ok(true);
+                if !stopped || controller.has_pending_cleanup() {
                     self.pending_launches
                         .retain_failed(RetainedFailedController {
                             target: pending::PendingLaunchTarget::Additional(target_key),

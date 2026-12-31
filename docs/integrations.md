@@ -3061,6 +3061,16 @@ transport exit. Lost or damaged records keep the existing transport-stop behavio
 Final ordered quit still waits and drains retained controllers before releasing
 workspace locks.
 
+The same stops revoke the grant without waiting. `shutdown_interactive` tries
+`state.db`'s writer, or a skill's `grant.lock`, once at each of its two
+revocations. A held lock returns `Ok(false)` and keeps the bundle, lease and
+workspace registration. At the first revocation the agent is left running; at the
+second it is already stopped, and a retry does not stop it again. Any other
+revocation failure is still returned as an error. Receiver ticks, failed launches
+and recoveries use the same call for every frontend, and an ordinary launch is
+fenced only after its grant is revoked. `shutdown`, used by quit and by launch
+workers, still waits up to 5 seconds for each lock.
+
 An explicit open that finds Main's attached child already gone can wait
 through a busy ownership stop. The controller exposes the retained lease's
 nonce even after transport exit and bundle removal. The TUI checks it against

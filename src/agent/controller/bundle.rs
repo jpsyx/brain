@@ -4,6 +4,7 @@ mod cleanup;
 mod fd;
 pub(crate) mod grant;
 pub(crate) mod owner;
+mod retire;
 
 use std::{
     ffi::{OsStr, OsString},
@@ -280,16 +281,6 @@ impl LaunchBundle {
         grant::write_grant_serialized(state_db, &self.grant_target(), grant)
     }
 
-    /// Atomically unlink `lifecycle/grant.json` inside `state_db`'s SQLite
-    /// `BEGIN IMMEDIATE` boundary before bundle cleanup or reuse.
-    pub(crate) fn revoke_grant(&self) -> Result<(), AgentError> {
-        grant::revoke_grant_serialized(self.state_db.as_deref(), &self.grant_target())?;
-        if let Some(capture) = &self.binding_capture {
-            capture.capture();
-        }
-        Ok(())
-    }
-
     /// Record entry into the uncertain spawn window before calling `transport.spawn`.
     pub(crate) fn mark_spawning(&mut self) -> Result<(), AgentError> {
         self.record.spawn = SpawnState::Spawning;
@@ -313,32 +304,6 @@ impl LaunchBundle {
             ));
         }
         Ok(())
-    }
-
-    /// Revoke the grant, mark the child as confirmed exited, and remove the
-    /// bundle safely. On any failure, returns `Err((self, error))` so the caller
-    /// retains `owner.lock` and cleanup ownership.
-    pub(crate) fn confirm_exit_and_cleanup(mut self) -> Result<(), Box<(Self, AgentError)>> {
-        if let Err(error) = self.revoke_grant() {
-            return Err(Box::new((self, error)));
-        }
-        self.record.spawn = SpawnState::Exited;
-        match write_owner_record_verified(&self.root, self.bundle_id, &self.record) {
-            Ok(true) => {}
-            // Externally removed bundle_root converges cleanly (PROD-N1).
-            Ok(false) => return Ok(()),
-            Err(error) => return Err(Box::new((self, error))),
-        }
-        if let Err(error) = remove_bundle_safely(&self.root, self.bundle_id) {
-            return Err(Box::new((self, error)));
-        }
-        Ok(())
-    }
-
-    /// Clean up a bundle that never entered spawn (e.g., pre-spawn failure/cancel).
-    pub(crate) fn cleanup_before_spawn(self) -> Result<(), AgentError> {
-        let _ = self.revoke_grant();
-        remove_bundle_safely(&self.root, self.bundle_id)
     }
 }
 

@@ -3527,14 +3527,15 @@ the stop and finish cleanup. A late result cannot reopen the tab or resend
 the initial message.
 
 Closing a manual or Skill session remains responsive while another Brain window
-uses the conversation ownership record. Brain retains pending cleanup and
+uses the conversation ownership record, or while the agent's own hook or another
+process is writing to the workspace database. Brain retains pending cleanup and
 finishes it automatically after contention clears; a second close or restart is
 unnecessary. Bulk manual close follows the same rule. Actual close failures still
 appear in the shared error banner.
 
 If Main's agent has just exited, `Ctrl+M`, **Message brain** or an action
 that sends Main a prompt can arrive before Brain has closed the tab. When
-the ownership record is busy, Brain remembers that request and opens Main
+the ownership record or workspace database is busy, Brain remembers that request and opens Main
 once cleanup succeeds. You can move elsewhere without losing focus when
 Main opens. Closing Main, closing all manual sessions or quitting cancels
 the request. A tab already marked **Closing** accepts no further requests.
@@ -3544,7 +3545,7 @@ the failure does not automatically open a replacement conversation.
 
 Active Email/SMS cancellation, committed-answer cleanup, child-exit cleanup, and
 already-retained launch failure or recovery cleanup also continue on later ticks
-when the ownership record is busy. Navigation remains available. A canceled
+when the ownership record or the launch's grant lock is busy. Navigation remains available. A canceled
 notice stays gated until exact cleanup completes, while an already-committed
 answer keeps its independent delivery. Final quit waits for ordered cleanup.
 

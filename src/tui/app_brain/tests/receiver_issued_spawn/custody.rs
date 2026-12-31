@@ -313,4 +313,5 @@ fn changed_phase_blocks_adoption_and_does_not_remove_the_new_destination() {
 }
 
 mod authority;
+mod grant_contention;
 mod teardown;

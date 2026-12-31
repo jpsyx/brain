@@ -3,10 +3,12 @@ use crate::ownership::model::{LaunchState, SessionRole};
 
 mod claim_storage;
 mod close_responsiveness;
+mod hook_between_tries;
 mod pending_rename;
 mod post_startup_locks;
 mod reopen_pending;
 mod reservation_responsiveness;
+mod tab_exhaustion;
 mod title_responsiveness;
 
 #[test]

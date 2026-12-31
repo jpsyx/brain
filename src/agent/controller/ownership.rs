@@ -1,6 +1,6 @@
 //! The controller's side of the ownership record.
 
-use super::{AgentController, bundle};
+use super::AgentController;
 
 use std::io::{self, ErrorKind, Read, Write};
 use std::time::{Duration, Instant};
@@ -176,107 +176,5 @@ impl AgentController {
             frontend: self.frontend.kind(),
             lifecycle_dir: bundle.lifecycle_dir().to_path_buf(),
         })
-    }
-
-    /// Whether this controller still holds an unstopped post-spawn failed-shutdown
-    /// bundle that blocks duplicate launches and DB release until `shutdown()` succeeds.
-    #[must_use]
-    pub(crate) fn has_pending_cleanup(&self) -> bool {
-        self.active_bundle
-            .as_ref()
-            .is_some_and(bundle::LaunchBundle::is_cleanup_pending)
-            || (self.active_lease.is_some() && self.active_bundle.is_none())
-    }
-
-    /// Shut down the active child through its transport.
-    pub fn shutdown(&mut self) -> Result<(), AgentError> {
-        self.shutdown_with(false).map(|_| ())
-    }
-
-    /// Try an interactive stop. `false` retains custody for an automatic retry.
-    pub(crate) fn shutdown_interactive(&mut self) -> Result<bool, AgentError> {
-        self.shutdown_with(true)
-    }
-
-    fn shutdown_with(&mut self, immediate: bool) -> Result<bool, AgentError> {
-        if self.shutdown {
-            if !immediate && let Some(ownership) = &self.ownership {
-                ownership.retry_abandoned()?;
-            }
-            return Ok(true);
-        }
-        let revoke_err = self
-            .active_bundle
-            .as_ref()
-            .and_then(|bundle| bundle.revoke_grant().err());
-        let frontend = self.frontend.kind().as_str();
-        let started = std::time::Instant::now();
-        if let Some(lease) = self.active_lease.as_ref() {
-            let stopping = if immediate {
-                lease.try_mark_stopping()
-            } else {
-                lease.mark_stopping()
-            };
-            if let Err(error) = stopping {
-                if immediate && matches!(error, RecordError::Busy) {
-                    if let Some(bundle) = self.active_bundle.as_mut() {
-                        bundle.mark_cleanup_pending();
-                    }
-                    return revoke_err.map_or(Ok(false), Err);
-                }
-                crate::logging::log(format!("ownership record missed a stop: {error:?}"));
-            }
-        }
-        let transport_result = self.transport.shutdown();
-        let elapsed_ms = started.elapsed().as_millis();
-        match &transport_result {
-            Ok(()) => crate::logging::log(format!(
-                "agent shutdown ok frontend={frontend} elapsed_ms={elapsed_ms}"
-            )),
-            Err(error) => crate::logging::log(format!(
-                "agent shutdown failed frontend={frontend} elapsed_ms={elapsed_ms} error={error}"
-            )),
-        }
-        if let Err(error) = transport_result {
-            if let Some(bundle) = self.active_bundle.as_mut() {
-                bundle.mark_cleanup_pending();
-            }
-            return Err(error);
-        }
-        if let Some(error) = revoke_err {
-            if let Some(bundle) = self.active_bundle.as_mut() {
-                bundle.mark_cleanup_pending();
-            }
-            return Err(error);
-        }
-        if let Some(bundle) = self.active_bundle.take()
-            && let Err(boxed) = bundle.confirm_exit_and_cleanup()
-        {
-            let (mut retained, error) = *boxed;
-            retained.mark_cleanup_pending();
-            self.active_bundle = Some(retained);
-            return Err(error);
-        }
-        if let Some(lease) = self.active_lease.as_mut() {
-            let confirmed = if immediate {
-                lease.try_confirm_exit()
-            } else {
-                lease.confirm_exit()
-            };
-            match confirmed {
-                Err(RecordError::Busy) if immediate => return Ok(false),
-                Ok(())
-                | Err(
-                    crate::ownership::schema::RecordError::Damaged(_)
-                    | crate::ownership::schema::RecordError::Lost,
-                ) => self.active_lease = None,
-                Err(error) => return Err(error.into()),
-            }
-        }
-        if !immediate && let Some(ownership) = &self.ownership {
-            ownership.retry_abandoned()?;
-        }
-        self.shutdown = true;
-        Ok(true)
     }
 }

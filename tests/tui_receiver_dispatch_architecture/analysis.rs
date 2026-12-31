@@ -157,6 +157,7 @@ fn classify_single_operation(owner: &TypeFact, method: &str) -> Option<&'static 
             | "ensure_available_with"
             | "ensure_available_for_mode_with"
             | "exit_observation"
+            | "grant_lock_was_busy"
             | "has_pending_cleanup"
             | "kind"
             | "launch"

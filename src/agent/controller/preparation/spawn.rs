@@ -3,7 +3,7 @@
 use super::{Preparation, PreparedLaunch, ensure_preparation_active};
 use crate::agent::{
     AgentError, AgentFrontend, AgentTransport,
-    controller::{bundle::LaunchBundle, ownership},
+    controller::{bundle::LaunchBundle, ownership, stop::StopState},
 };
 use crate::ownership::lease::LaunchLease;
 
@@ -17,7 +17,7 @@ impl Preparation {
         transport: &mut dyn AgentTransport,
         active_bundle: &mut Option<LaunchBundle>,
         active_lease: &mut Option<LaunchLease>,
-        shutdown: &mut bool,
+        stop: &mut StopState,
     ) -> Result<(), AgentError> {
         if active_lease.is_some()
             || active_bundle
@@ -138,7 +138,7 @@ impl Preparation {
         // before entry so PreparedLaunch::drop cannot erase a live bundle.
         *active_lease = prepared.lease.take();
         *active_bundle = prepared.bundle.take();
-        *shutdown = false;
+        *stop = StopState::Running;
         if let Err(spawn_error) = transport.spawn(&prepared.spec) {
             if active_lease.is_none() {
                 // Unowned callers decide whether failed launches need durable

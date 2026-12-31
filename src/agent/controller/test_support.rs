@@ -77,7 +77,7 @@ impl AgentFrontend for RecordingFrontend {
         Ok(LaunchSpec::new(
             self.command.clone(),
             request.workspace().root().to_path_buf(),
-            Vec::new(),
+            request.hook_metadata().values().to_vec(),
             HookMetadata::none(),
         ))
     }

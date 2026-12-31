@@ -50,6 +50,76 @@ fn shutdown_wrappers_select_their_own_mode_and_keep_their_bodies_audited() {
     );
 }
 
+fn stop_step_violations(dispatch: &str, stop: &str, release: &str, retain: &str) -> Vec<String> {
+    let receiver = format!(
+        "pub fn cleanup(controller: &mut crate::agent::controller::AgentController) {{ {dispatch} }}"
+    );
+    let controller = format!(
+        "pub struct AgentController;
+         impl AgentController {{
+             pub fn shutdown_interactive(&mut self) {{ self.shutdown_with(true); }}
+             fn shutdown_with(&mut self, immediate: bool) {{
+                 {stop}
+                 self.release_custody(immediate);
+             }}
+             fn stop_agent(&mut self, immediate: bool) {{ self.retain_bundle(immediate); }}
+             fn release_custody(&mut self, immediate: bool) {{ {release} }}
+             fn retain_bundle(&mut self, immediate: bool) {{ {retain} }}
+             fn mark_bundle_pending(&mut self) {{}}
+         }}"
+    );
+    let fixture = rust_fixture(&[
+        ("lib.rs", "mod receiver; mod agent { pub mod controller; }"),
+        ("receiver.rs", &receiver),
+        ("agent/controller.rs", &controller),
+    ]);
+    fixture_receiver_violations(fixture.path())
+}
+
+#[test]
+fn stop_steps_run_only_in_their_place_and_keep_their_bodies_audited() {
+    let call = "controller.shutdown_interactive(); controller.grant_lock_was_busy();";
+    let stop = "self.stop_agent(immediate);";
+    let release = "self.retain_bundle(immediate);";
+    let retain = "self.mark_bundle_pending();";
+    assert_eq!(
+        stop_step_violations(call, stop, release, retain),
+        Vec::<String>::new()
+    );
+    for (reason, violations) in [
+        (
+            "a receiver skipped the revocation",
+            stop_step_violations("controller.release_custody(true);", stop, release, retain),
+        ),
+        (
+            "a step chose its own mode",
+            stop_step_violations(call, "self.stop_agent(false);", release, retain),
+        ),
+        (
+            "a step ran out of its place",
+            stop_step_violations(call, stop, "self.stop_agent(immediate);", retain),
+        ),
+        (
+            "an unknown step was accepted",
+            stop_step_violations(call, stop, release, "self.other_step(immediate);"),
+        ),
+    ] {
+        assert!(
+            violations
+                .iter()
+                .any(|v| v.contains("unclassified AgentController")),
+            "{reason}: {violations:?}"
+        );
+    }
+    let violations = stop_step_violations(call, stop, release, "self.submit_now();");
+    assert!(
+        violations
+            .iter()
+            .any(|v| v.contains("AgentController submit_now")),
+        "{violations:?}"
+    );
+}
+
 fn spawn_violations(gate: &str, extra: &str, receiver: &str) -> Vec<String> {
     let spawn = format!(
         "pub struct Preparation;

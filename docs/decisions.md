@@ -8856,7 +8856,8 @@ generation could adopt the authority of a later one.
 
 The gap is 120 ms because a rival waiting in SQLite may sleep 100 ms between
 polls. A shorter gap could pass unnoticed every time. A rival that does not wait
-at all can still land on a 25 ms try, so the revoking side needs a short retry.
+at all can still land on a 25 ms try, so the revoking side retries, as the next
+section describes.
 
 Holding the lock used to keep one launch's hooks in order as well. A separate
 turn on the lifecycle directory now does that. It is a courtesy between hooks and
@@ -8876,3 +8877,32 @@ A commit can also be followed at once by another writer. The check that the
 connection is still on the record then finds it busy. That is no evidence of a
 replaced file, and the claim is already saved, so the hook reports the claim it
 made. Trying again would report it as held by an earlier event.
+
+## Why a stop on the event loop tries the grant's lock only once (F58)
+
+Short tries in the hooks bound the usual wait, but the event loop should not
+depend on them. Any writer can hold `state.db`, and a stop revokes the grant
+twice: before it stops the agent and again before it removes the bundle. Each
+could freeze the keyboard for five seconds. Both now try once, and the retained
+controller is tried again on a later tick.
+
+A held lock at the first revocation leaves the agent running. Stopping it with a
+valid grant would let its last hook publish for a launch that Brain already
+treats as closed. At the second, the agent is already gone. The controller
+remembers that, so the retry finishes the cleanup without stopping it again.
+
+A held lock has its own error type because the two outcomes need opposite
+treatment. It clears without help, so it stays silent and may defer an explicit
+Main open. A missing or unreadable workspace does not, so it is still reported
+and still cancels that open. Comparing error text would have tied this to
+SQLite's wording.
+
+The receiver fence waits for the revocation too. It records the session that the
+launch bound last, and a hook with a valid grant can still change that. It also
+writes to `state.db`, so trying it at once would wait on the same lock. While the
+fence is outstanding, the job is not reconciled either, or it could be queued
+again while its agent runs.
+
+Quitting still waits for both locks. Nothing is left to stay responsive for, and
+the workspace must not be released before cleanup ends. Launch workers wait too,
+because they run off the event loop.

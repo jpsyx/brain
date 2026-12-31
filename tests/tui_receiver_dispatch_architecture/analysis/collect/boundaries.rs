@@ -58,8 +58,32 @@ impl BodyVisitor<'_, '_> {
                     && call.args.len() == 1
                     && matches!(call.args.first(), Some(syn::Expr::Lit(syn::ExprLit { lit: syn::Lit::Bool(mode), .. })) if mode.value == immediate)
             }
-            _ => false,
+            Some(step) => self.is_controller_stop_step(step, call),
+            None => false,
         }
+    }
+
+    // Each private step has one place in the stop and must pass on the stop's own mode.
+    fn is_controller_stop_step(&self, step: &str, call: &syn::ExprMethodCall) -> bool {
+        let operation = |path: &str| {
+            path.strip_prefix("crate::agent::controller::AgentController::")
+                .map(str::to_owned)
+        };
+        let (Some(caller), Some(step)) = (operation(&self.caller), operation(step)) else {
+            return false;
+        };
+        let passes_mode = match (caller.as_str(), step.as_str()) {
+            ("shutdown_with", "stop_agent" | "release_custody")
+            | ("stop_agent" | "release_custody", "retain_bundle") => true,
+            ("stop_agent" | "retain_bundle", "mark_bundle_pending") => false,
+            _ => return false,
+        };
+        matches!(call.receiver.as_ref(), syn::Expr::Path(path) if path.path.is_ident("self"))
+            && if passes_mode {
+                matches!(call.args.last(), Some(syn::Expr::Path(path)) if path.path.is_ident("immediate"))
+            } else {
+                call.args.is_empty()
+            }
     }
 
     // The crash harness can pause a recorded start. Production supplies no socket.

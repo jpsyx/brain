@@ -8,20 +8,19 @@
 //! observe or publish past a revocation boundary and symlinked bundle/lifecycle
 //! paths can never be traversed.
 
+mod boundary;
+
+pub(crate) use boundary::{GrantError, GrantWait};
+
 use std::{
-    fs,
     path::{Path, PathBuf},
     sync::atomic::{AtomicU64, Ordering},
-    time::Duration,
 };
 
 use nix::{
     errno::Errno,
-    fcntl::{OFlag, openat},
-    sys::stat::{Mode, fstat},
     unistd::{UnlinkatFlags, fsync, unlinkat},
 };
-use rusqlite::Connection;
 use serde::Serialize;
 
 use crate::{agent::AgentError, ownership::handle::Ownership};
@@ -29,14 +28,13 @@ use crate::{agent::AgentError, ownership::handle::Ownership};
 use super::{
     LIFECYCLE_SUBDIR,
     fd::{
-        DirIdentity, OwnedFd, OwnedLockedFd, current_euid, has_group_or_other_perms,
-        is_regular_mode, open_verified_bundle_path, open_verified_dir_at,
+        DirIdentity, OwnedFd, open_verified_bundle_path, open_verified_dir_at,
         write_private_file_in_dir,
     },
 };
+use boundary::with_grant_boundary;
 
 pub(super) const GRANT_FILE_NAME: &str = "grant.json";
-const UNTRACKED_GUARD_NAME: &str = "grant.lock";
 const GRANT_SCHEMA_VERSION: u32 = 2;
 static NEXT_GRANT_GENERATION: AtomicU64 = AtomicU64::new(1);
 
@@ -175,9 +173,10 @@ pub(super) fn write_grant_serialized(
     let lifecycle_fd = open_verified_lifecycle_dir(target)?.ok_or_else(|| {
         AgentError::Frontend("lifecycle directory missing for launch grant write".to_owned())
     })?;
-    with_grant_boundary(state_db, &lifecycle_fd, || {
+    with_grant_boundary(state_db, &lifecycle_fd, GrantWait::Waiting, || {
         write_grant_exclusive(target, &lifecycle_fd, grant)
     })
+    .map_err(AgentError::from)
 }
 
 /// Atomically unlink `grant.json`, serialized under `state_db`'s SQLite
@@ -186,14 +185,15 @@ pub(super) fn write_grant_serialized(
 pub(super) fn revoke_grant_serialized(
     state_db: Option<&Path>,
     target: &BundleGrantTarget<'_>,
-) -> Result<(), AgentError> {
+    wait: GrantWait,
+) -> Result<(), GrantError> {
     // Verify bundle_root and lifecycle_dir identities via openat(O_NOFOLLOW).
     // Returns Ok(None) ONLY when bundle_root or lifecycle/ is genuinely absent
     // (ENOENT), while failing closed on any symlink swap or identity change.
     let Some(lifecycle_fd) = open_verified_lifecycle_dir(target)? else {
         return Ok(());
     };
-    with_grant_boundary(state_db, &lifecycle_fd, || {
+    with_grant_boundary(state_db, &lifecycle_fd, wait, || {
         revoke_grant_atomic(target, &lifecycle_fd)
     })
 }
@@ -212,79 +212,6 @@ fn open_verified_lifecycle_dir(
         target.lifecycle_id,
         "launch lifecycle dir",
     )
-}
-
-fn with_grant_boundary<T>(
-    state_db: Option<&Path>,
-    lifecycle_fd: &OwnedFd,
-    operation: impl FnOnce() -> Result<T, AgentError>,
-) -> Result<T, AgentError> {
-    if let Some(db_path) = state_db {
-        let meta = fs::symlink_metadata(db_path).map_err(|error| {
-            AgentError::Frontend(format!(
-                "inspect state db {} for grant boundary: {error}",
-                db_path.display()
-            ))
-        })?;
-        if !meta.file_type().is_file() {
-            return Err(AgentError::Frontend(format!(
-                "refusing non-regular state db {} for grant boundary",
-                db_path.display()
-            )));
-        }
-        let conn = Connection::open(db_path).map_err(|error| {
-            AgentError::Frontend(format!("open state db for grant boundary: {error}"))
-        })?;
-        conn.busy_timeout(Duration::from_secs(5)).map_err(|error| {
-            AgentError::Frontend(format!("configure grant db timeout: {error}"))
-        })?;
-        conn.execute_batch("BEGIN IMMEDIATE").map_err(|error| {
-            AgentError::Frontend(format!("acquire grant db write lock: {error}"))
-        })?;
-        let result = operation();
-        return match result {
-            Ok(value) => {
-                if let Err(error) = conn.execute_batch("COMMIT") {
-                    let _ = conn.execute_batch("ROLLBACK");
-                    return Err(AgentError::Frontend(format!(
-                        "commit grant db boundary: {error}"
-                    )));
-                }
-                Ok(value)
-            }
-            Err(error) => {
-                let _ = conn.execute_batch("ROLLBACK");
-                Err(error)
-            }
-        };
-    }
-
-    // Untracked skill launches have no `BRAIN_STATE_DB`: serialize grant
-    // write/revoke against `agent_session_start_hook.py`'s `ready` publication
-    // using a private `0600` `grant.lock` flock opened relative to `lifecycle_fd`.
-    let lock_flags = OFlag::O_RDWR | OFlag::O_CREAT | OFlag::O_NOFOLLOW | OFlag::O_CLOEXEC;
-    let lock_fd = openat(
-        Some(lifecycle_fd.raw()),
-        Path::new(UNTRACKED_GUARD_NAME),
-        lock_flags,
-        Mode::from_bits_truncate(0o600),
-    )
-    .map(OwnedFd::from_raw)
-    .map_err(|error| AgentError::Frontend(format!("open untracked grant lock: {error}")))?;
-    let lock_stat = fstat(lock_fd.raw())
-        .map_err(|error| AgentError::Frontend(format!("inspect untracked grant lock: {error}")))?;
-    if !is_regular_mode(lock_stat.st_mode)
-        || lock_stat.st_uid != current_euid()
-        || u64::from(lock_stat.st_nlink) != 1
-        || has_group_or_other_perms(lock_stat.st_mode)
-    {
-        return Err(AgentError::Frontend(
-            "refusing untrusted untracked grant lock".to_owned(),
-        ));
-    }
-    let _guard = OwnedLockedFd::lock_exclusive(lock_fd)
-        .map_err(|(_fd, error)| AgentError::Frontend(format!("lock untracked grant: {error}")))?;
-    operation()
 }
 
 fn write_grant_exclusive(
