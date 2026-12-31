@@ -243,7 +243,7 @@ fn damaged_claim_storage_after_snapshot_authorizes_no_guard_stop() {
         Caller::Bulk,
         Caller::Claim,
     ] {
-        for (_, sql) in super::claim_storage_tests::DAMAGE {
+        for (_, sql) in super::claim_storage_tests::damage() {
             exercise(caller, Change::Damage(sql));
         }
     }

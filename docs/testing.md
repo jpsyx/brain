@@ -2517,11 +2517,13 @@ grant revocation, preserved foreign custody, and exact cleanup after restoration
 The `ownership::claim_storage_tests` cases check primary-key and index damage at
 registration, unknown-ID claiming, and both forms of final spawn validation.
 The operational matrix adds missing tables and indexes, invalid claim values,
-and orphaned claims or launches across snapshots, targeted reads, maintenance,
-protection, and twelve mutation paths. Status, server registration, and receiver
-worker tests use the same damage cases. Stop-boundary fixtures introduce damage
-after a valid snapshot during a process probe, require no stop request or database
-mutation, and use a zero-wait writer to verify probes run outside transactions.
+orphaned claims or launches, and recorded conversations whose exact claim is
+missing, renamed, moved, or under another frontend across snapshots, targeted reads,
+maintenance, protection, and twelve mutation paths. Status, server registration, and
+receiver worker tests use the same damage cases. Stop-boundary fixtures introduce
+damage after a valid snapshot during a process probe, require no stop request or
+database mutation, and use a zero-wait writer to verify probes run outside
+transactions.
 These cases use isolated short homes under `/tmp`; no provider is launched.
 Historically, the partial F49 responsiveness fixtures gate a status reader and hold an exclusive
 ownership writer while dispatching the next real search key. They cover stale
@@ -2639,12 +2641,23 @@ owner lock, target PID/instance, manual mapping, receiver registration, and
 binding proof. Claude, Codex, pi, and ordinary/recovery email/SMS launches share
 the recovery cases; skill bind-before-receipt crashes remain fail-closed.
 
-`test_damaged_record.py` removes or corrupts claim indexes and primary keys.
-Both hooks continue only with an exact versioned receipt, refuse foreign or
-missing proof and new IDs, and leave ownership bytes unchanged. A manual crash
-after receipt publication but before binding and direct bind/cleanup cases
-verify that even matching revision proof cannot mutate damaged storage. Existing
-receipt-order, hook integration, receiver, frontend, and migration fixtures run
+`tests/fixtures/ownership/damage.json` holds named SQL changes that both the Rust
+ownership tests and `test_damaged_record.py` apply: `integrity` damage that every
+Rust boundary refuses, unreadable `rows` that a full Rust read refuses, and
+`intact` variations (extra claims, no conversation yet, preparing, spawning,
+reserved Main, abandoned) that both must accept. Add a case there, not in one
+language. Each damaged case calls both hooks' claim, binding, and cleanup code
+and compares the record byte for byte. Controller tests that delete or move a
+claim require maintenance to refuse the record, and clean up only after the claim
+is restored.
+
+`test_damaged_record.py` also runs the hooks as processes with changed claim
+indexes and primary keys and with a missing backing claim. Both hooks continue
+only with an exact versioned receipt, refuse foreign or missing proof and new
+IDs, and leave ownership bytes unchanged. A manual crash after receipt
+publication but before binding and direct bind/cleanup cases verify that even
+matching revision proof cannot mutate damaged storage. Existing receipt-order,
+hook integration, receiver, frontend, and migration fixtures run
 with these regressions. All fixture homes are isolated under `/tmp`.
 
 `test_workspace_busy.py` holds a real competing `IMMEDIATE` or `EXCLUSIVE`

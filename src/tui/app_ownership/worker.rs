@@ -560,7 +560,7 @@ mod tests {
 
     #[test]
     fn damaged_claim_storage_stops_receiver_admission_after_maintenance() {
-        for (name, sql) in crate::ownership::claim_storage_tests::DAMAGE {
+        for (name, sql) in crate::ownership::claim_storage_tests::damage() {
             let home = tempfile::tempdir().unwrap();
             let mine = owned::ownership(home.path(), "brain", true, std::process::id());
             let _lease = mine

@@ -1,6 +1,6 @@
 //! Every operational boundary refuses ordinary damaged claim storage.
 
-use super::DAMAGE;
+use super::{damage, vectors};
 use crate::agent::AgentKind;
 use crate::ownership::handle::ClaimRefusal;
 use crate::ownership::model::{BindingReceipt, LaunchState, NativeConversation, SessionRole};
@@ -27,7 +27,7 @@ fn conversation() -> NativeConversation {
 
 #[test]
 fn snapshots_and_targeted_reads_validate_claims_without_mutation() {
-    for (name, sql) in DAMAGE {
+    for (name, sql) in damage() {
         let home = tempfile::tempdir().unwrap();
         let mine = ownership(home.path(), "brain", true, std::process::id());
         let _lease = mine
@@ -50,8 +50,69 @@ fn snapshots_and_targeted_reads_validate_claims_without_mutation() {
 }
 
 #[test]
+fn snapshots_refuse_every_unreadable_row() {
+    for (name, sql) in vectors().rows {
+        let home = tempfile::tempdir().unwrap();
+        let mine = ownership(home.path(), "brain", true, std::process::id());
+        let _lease = mine
+            .claim(identity("original", "conversation", SessionRole::Main))
+            .unwrap();
+        let record = Record::open(home.path(), BOOT).unwrap();
+        let conn = rusqlite::Connection::open(&record.file.path).unwrap();
+        conn.execute_batch(sql).unwrap();
+        damaged(record.contents(), name);
+    }
+}
+
+#[test]
+fn a_recorded_conversation_needs_its_exact_claim_in_every_launch_state() {
+    for state in ["claimed", "spawning", "running", "stopping", "reserved"] {
+        let home = tempfile::tempdir().unwrap();
+        let mine = ownership(home.path(), "brain", true, std::process::id());
+        let _lease = mine
+            .claim(identity("original", "conversation", SessionRole::Main))
+            .unwrap();
+        let conn = rusqlite::Connection::open(&mine.record_file().path).unwrap();
+        conn.execute("UPDATE launches SET state = ?1", [state])
+            .unwrap();
+        let record = Record::open(home.path(), BOOT).unwrap();
+        assert!(record.contents().is_ok(), "{state}");
+        conn.execute_batch(
+            "CREATE TEMP TABLE saved AS SELECT * FROM claims; DELETE FROM main.claims",
+        )
+        .unwrap();
+        damaged(record.contents(), state);
+        damaged(record.launch("original"), state);
+        damaged(mine.maintain(|_| None), state);
+        damaged(mine.leave(), state);
+        conn.execute_batch("INSERT INTO claims SELECT * FROM saved")
+            .unwrap();
+        assert_eq!(record.contents().unwrap().owners.len(), 1, "{state}");
+    }
+}
+
+#[test]
+fn extra_claims_and_unknown_conversations_stay_usable() {
+    for (name, sql) in vectors().intact {
+        let home = tempfile::tempdir().unwrap();
+        let mine = ownership(home.path(), "brain", true, std::process::id());
+        let _lease = mine
+            .claim(identity("original", "conversation", SessionRole::Main))
+            .unwrap();
+        let record = Record::open(home.path(), BOOT).unwrap();
+        let conn = rusqlite::Connection::open(&record.file.path).unwrap();
+        conn.execute_batch(sql).unwrap();
+        record.contents().expect(name);
+        record.launch("original").expect(name);
+        record.rename(mine.tui_id(), "tab", "renamed").expect(name);
+        mine.claim(identity("next", "next", SessionRole::Additional))
+            .expect(name);
+    }
+}
+
+#[test]
 fn maintenance_protection_and_release_refuse_damaged_claims() {
-    for (name, sql) in DAMAGE {
+    for (name, sql) in damage() {
         let home = tempfile::tempdir().unwrap();
         let mine = ownership(home.path(), "brain", true, std::process::id());
         let _lease = mine
@@ -88,7 +149,7 @@ fn maintenance_protection_and_release_refuse_damaged_claims() {
 
 #[test]
 fn ownership_mutations_validate_claims_before_changing_any_row() {
-    for (name, sql) in DAMAGE {
+    for (name, sql) in damage() {
         for operation in [
             "claim", "add", "clear", "release", "prepared", "rotation", "idle", "advance",
             "spawning", "agent", "started", "rename",

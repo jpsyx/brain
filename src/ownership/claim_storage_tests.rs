@@ -1,42 +1,32 @@
+use std::collections::BTreeMap;
+
 use super::handle::Ownership;
 use super::model::SessionRole;
 use super::test_support::{computer, identity, ownership, tui};
 
 mod operational;
 
-const WITHOUT_KEY: &str = "
-ALTER TABLE claims RENAME TO old_claims;
-CREATE TABLE claims (frontend TEXT NOT NULL, native_id TEXT NOT NULL,
-                     launch_nonce TEXT NOT NULL REFERENCES launches(launch_nonce),
-                     claimed_at INTEGER NOT NULL);
-INSERT INTO claims SELECT * FROM old_claims;
-DROP TABLE old_claims;
-CREATE INDEX claims_by_launch ON claims(launch_nonce);
-";
-const WRONG_INDEX: &str = "
-DROP INDEX claims_by_launch;
-CREATE INDEX claims_by_launch ON claims(native_id);
-";
+#[derive(serde::Deserialize)]
+struct Vectors {
+    #[serde(borrow)]
+    integrity: BTreeMap<&'static str, &'static str>,
+    rows: BTreeMap<&'static str, &'static str>,
+    intact: BTreeMap<&'static str, &'static str>,
+}
 
-pub(crate) const DAMAGE: [(&str, &str); 8] = [
-    ("missing table", "DROP TABLE claims"),
-    ("missing primary key", WITHOUT_KEY),
-    ("missing index", "DROP INDEX claims_by_launch"),
-    ("wrong index", WRONG_INDEX),
-    ("unknown frontend", "UPDATE claims SET frontend = 'unknown'"),
-    (
-        "invalid timestamp",
-        "UPDATE claims SET claimed_at = 'invalid'",
-    ),
-    (
-        "orphan claim",
-        "PRAGMA foreign_keys = OFF; UPDATE claims SET launch_nonce = 'missing-launch'",
-    ),
-    (
-        "orphan launch",
-        "PRAGMA foreign_keys = OFF; UPDATE launches SET tui_id = 'missing-tui'",
-    ),
-];
+/// The Python hook tests apply the same file, so both sides refuse the same records.
+fn vectors() -> Vectors {
+    serde_json::from_str(include_str!("../../tests/fixtures/ownership/damage.json")).unwrap()
+}
+
+/// Damage that every operational boundary refuses, by name.
+pub(crate) fn damage() -> BTreeMap<&'static str, &'static str> {
+    vectors().integrity
+}
+
+fn changed_keys() -> [&'static str; 2] {
+    ["missing primary key", "wrong index"].map(|name| damage()[name])
+}
 
 #[test]
 fn registration_refuses_unrecognized_claim_content_without_mutation() {
@@ -73,7 +63,7 @@ fn registration_refuses_content(damage: &str) {
 
 #[test]
 fn registration_requires_the_claim_storage_keys() {
-    for damage in [WITHOUT_KEY, WRONG_INDEX] {
+    for damage in changed_keys() {
         let home = tempfile::tempdir_in("/tmp").unwrap();
         let mine = ownership(home.path(), "brain", true, std::process::id());
         let conn = rusqlite::Connection::open(&mine.record_file().path).unwrap();
@@ -94,7 +84,7 @@ fn registration_requires_the_claim_storage_keys() {
 
 #[test]
 fn unknown_launch_requires_the_claim_storage_keys() {
-    for damage in [WITHOUT_KEY, WRONG_INDEX] {
+    for damage in changed_keys() {
         let home = tempfile::tempdir_in("/tmp").unwrap();
         let mine = ownership(home.path(), "brain", true, std::process::id());
         let conn = rusqlite::Connection::open(&mine.record_file().path).unwrap();
@@ -115,7 +105,7 @@ fn unknown_launch_requires_the_claim_storage_keys() {
 #[test]
 fn spawn_barrier_requires_the_claim_storage_keys_for_known_and_unknown_ids() {
     for known in [false, true] {
-        for damage in [WITHOUT_KEY, WRONG_INDEX] {
+        for damage in changed_keys() {
             let home = tempfile::tempdir_in("/tmp").unwrap();
             let mine = ownership(home.path(), "brain", true, std::process::id());
             let mut launch = identity("new", "conversation", SessionRole::Main);

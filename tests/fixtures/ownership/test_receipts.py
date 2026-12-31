@@ -5,7 +5,7 @@ import os
 import pathlib
 import unittest
 
-from test_hooks import FRONTENDS, Launch
+from test_hooks import FRONTENDS, Launch, OTHER_TUI, TUI
 
 
 class Receipts(unittest.TestCase):
@@ -28,7 +28,7 @@ class Receipts(unittest.TestCase):
           launch.start("old")
           receipt = self.receipt(launch)
           self.assertEqual(receipt, {
-            "schema_version": 1, "tui_id": "t1", "launch_nonce": "n1",
+            "schema_version": 1, "tui_id": TUI, "launch_nonce": "n1",
             "frontend": frontend, "session_id": "old", "revision": 2,
           })
           self.assertEqual(self.revision(launch), 3)
@@ -147,7 +147,7 @@ hook.{boundary} = swapped
       self.assertEqual(launch.refusal["reason"], "unavailable")
 
   def test_lost_record_fallback_requires_the_same_versioned_owner_tuple(self):
-    for field, value in (("schema_version", None), ("tui_id", "t2"), ("frontend", "pi"), ("revision", True)):
+    for field, value in (("schema_version", None), ("tui_id", OTHER_TUI), ("frontend", "pi"), ("revision", True)):
       launch = self.launch()
       launch.start("old")
       receipt = self.receipt(launch)

@@ -3583,7 +3583,14 @@ conversation across all workspaces on this computer (schema `PRAGMA user_version
   storage once: required columns, the `(frontend, native_id)` primary key, the
   `claims_by_launch` index columns, decoded claim values, and references from
   every claim to its launch and every launch to its TUI. Explicit orphan checks
-  still work when a damaged database lacks a foreign-key declaration. TUI
+  still work when a damaged database lacks a foreign-key declaration. A launch
+  with a non-null `native_id` must also have the claim with the same `frontend`,
+  `native_id`, and `launch_nonce`, in every launch state. Otherwise the record is
+  damaged and nothing is claimed, cleared, or released until that claim is
+  restored or the computer restarts. The reverse is not required: a launch may
+  hold further claims during a rotation or after a missed Start, and a null
+  `native_id` needs none. Both hooks apply the same checks and decode all TUI,
+  launch, and claim rows before writing. TUI
   insertion additionally decodes all TUI and launch rows before writing.
   Final guard-stop authorization and clearing each validate their own transaction;
   an earlier valid snapshot cannot authorize operations after damage. These checks
@@ -3792,8 +3799,9 @@ versioned receipt naming this exact TUI, launch, frontend, and conversation.
 After a workspace commit but before receipt publication, Stop can recover the
 original pending `binding` only through current grant and exact workspace
 authority reconciliation. Pre-commit intent and a skill's unpublished binding
-cannot supply lost-record authority. Damaged claim metadata allows the same
-receipt fallback but grants no claim creation, final binding, or cleanup rights.
+cannot supply lost-record authority. Damaged claim keys, stored values, or
+references allow the same receipt fallback but grant no claim creation, final
+binding, or cleanup rights.
 An unsafe immediate parent or record file permits only that exact receipt
 fallback, with no machine-record writes. When workspace open, setup, or transaction
 start fails, Stop may still protect the turn's ID or publish a refusal, but cannot promote pending proof or publish completion.

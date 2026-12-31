@@ -6,7 +6,7 @@ import os
 import pathlib
 import unittest
 
-from test_hooks import FRONTENDS, Launch
+from test_hooks import FRONTENDS, Launch, OTHER_TUI
 
 
 class PendingRecovery(unittest.TestCase):
@@ -102,7 +102,7 @@ sqlite3.connect = connect
         self.assertTrue(pathlib.Path(launch.lifecycle, "binding-receipt.pending.json").exists())
 
   def test_foreign_pending_proof_cannot_recover_after_record_loss(self):
-    for field, value in (("schema_version", None), ("tui_id", "t2"), ("launch_nonce", "n2"),
+    for field, value in (("schema_version", None), ("tui_id", OTHER_TUI), ("launch_nonce", "n2"),
                          ("frontend", "pi"), ("session_id", "foreign"), ("revision", True)):
       with self.subTest(field=field):
         launch = self.launch()

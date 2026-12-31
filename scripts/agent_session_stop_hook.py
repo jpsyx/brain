@@ -5,6 +5,7 @@ from __future__ import annotations
 import json
 import os
 import pathlib
+import re
 import sqlite3
 import stat
 import subprocess
@@ -468,12 +469,61 @@ def _close_ownership(opened: tuple) -> None:
     os.close(descriptor)
 
 
-def _usable_claims(conn: sqlite3.Connection) -> bool:
-  """Match the Rust storage boundary before claiming, binding or cleanup."""
+def _usable_record(conn: sqlite3.Connection) -> bool:
+  """Refuse every record that Rust would: changed keys, unreadable values or broken references."""
   conn.execute("SELECT frontend, native_id, launch_nonce, claimed_at FROM claims INDEXED BY claims_by_launch LIMIT 0")
   keys = [r[0] for r in conn.execute("SELECT name FROM pragma_table_info('claims') WHERE pk > 0 ORDER BY pk")]
   index = [r[0] for r in conn.execute("SELECT name FROM pragma_index_info('claims_by_launch') ORDER BY seqno")]
-  return keys == ["frontend", "native_id"] and index == ["launch_nonce"]
+  if keys != ["frontend", "native_id"] or index != ["launch_nonce"]:
+    return False
+
+  def text(value):
+    return type(value) is str
+
+  def number(value):
+    return type(value) is int
+
+  def process(value):
+    return number(value) and 0 <= value <= 0xFFFFFFFF
+
+  def tui(value):
+    return text(value) and re.fullmatch(r"[0-9a-fA-F]{8}(-[0-9a-fA-F]{4}){3}-[0-9a-fA-F]{12}", value) is not None
+
+  def optional(check):
+    return lambda value: value is None or check(value)
+
+  def one_of(*names):
+    return lambda value: value in names
+
+  frontend = one_of("claude", "codex", "pi")
+  columns = {
+    "claims": {"frontend": frontend, "native_id": text, "launch_nonce": text, "claimed_at": number},
+    "tuis": {
+      "tui_id": tui, "workspace_id": text, "workspace_name": text, "brain_version": text, "pid": process,
+      "process_started": optional(text), "live_lock": text, "started_at": number,
+    },
+    "launches": {
+      "launch_nonce": text, "tui_id": tui, "workspace_id": text, "instance_id": optional(text), "tab_title": text,
+      "role": one_of("main", "additional", "skill", "email", "sms"), "frontend": frontend, "native_id": optional(text),
+      "state": one_of("claimed", "spawning", "running", "stopping", "reserved"),
+      "agent_pid": optional(process), "agent_started": optional(text), "revision": number,
+    },
+  }
+  for table, checks in columns.items():
+    for row in conn.execute(f"SELECT {', '.join(checks)} FROM {table}"):
+      if not all(check(value) for check, value in zip(checks.values(), row)):
+        return False
+  # A launch's own conversation needs its exact claim. More claims, or no conversation yet, are ordinary.
+  return conn.execute(
+    """SELECT EXISTS (SELECT 1 FROM pragma_foreign_key_check)
+           OR EXISTS (SELECT 1 FROM launches WHERE NOT EXISTS
+                      (SELECT 1 FROM tuis WHERE tuis.tui_id = launches.tui_id))
+           OR EXISTS (SELECT 1 FROM claims WHERE NOT EXISTS
+                      (SELECT 1 FROM launches WHERE launches.launch_nonce = claims.launch_nonce))
+           OR EXISTS (SELECT 1 FROM launches WHERE native_id IS NOT NULL AND NOT EXISTS
+                      (SELECT 1 FROM claims WHERE claims.frontend = launches.frontend
+                       AND claims.native_id = launches.native_id AND claims.launch_nonce = launches.launch_nonce))"""
+  ).fetchone() == (0,)
 
 
 def _claim_native(grant: dict, session_id: str) -> tuple[str, dict | None]:
@@ -487,7 +537,7 @@ def _claim_native(grant: dict, session_id: str) -> tuple[str, dict | None]:
     conn.execute("BEGIN IMMEDIATE")
     if not _is_the_record(grant, opened):
       return _without_record(grant, session_id)
-    if not _usable_claims(conn):
+    if not _usable_record(conn):
       return _without_record(grant, session_id)
     launch = conn.execute(
       "SELECT state, revision FROM launches WHERE launch_nonce = ? AND tui_id = ? AND frontend = ? AND workspace_id = ?",
@@ -533,7 +583,7 @@ def _bind_native(grant: dict, session_id: str, previous: str | None, receipt: di
   frontend, nonce = grant["frontend"], grant["launch_nonce"]
   try:
     conn.execute("BEGIN IMMEDIATE")
-    if not _is_the_record(grant, opened) or not _usable_claims(conn):
+    if not _is_the_record(grant, opened) or not _usable_record(conn):
       return
     current = conn.execute(
       "SELECT native_id FROM launches WHERE launch_nonce = ? AND tui_id = ? AND frontend = ? "
@@ -570,7 +620,7 @@ def _drop_new_claim(grant: dict, session_id: str, receipt: dict) -> None:
   conn, _ = opened
   try:
     conn.execute("BEGIN IMMEDIATE")
-    if not _is_the_record(grant, opened) or not _usable_claims(conn):
+    if not _is_the_record(grant, opened) or not _usable_record(conn):
       return
     removed = conn.execute(
       "DELETE FROM claims WHERE frontend = ? AND native_id = ? AND launch_nonce = ? "

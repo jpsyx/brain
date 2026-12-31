@@ -1,13 +1,25 @@
-"""Damaged claim metadata permits exact receipt continuation, never record writes."""
+"""A damaged record permits exact receipt continuation, never record writes."""
 
+import importlib.util
 import json
+import os
 import pathlib
 import unittest
+from unittest import mock
 
-from test_hooks import FRONTENDS, Launch
+from test_hooks import FRONTENDS, Launch, OTHER_TUI, REPO
 
+# The Rust ownership tests apply the same file, so both sides refuse the same records.
+VECTORS = json.loads((REPO / "tests/fixtures/ownership/damage.json").read_text())
 
 HOOKS = ("agent_session_start_hook.py", "agent_session_stop_hook.py")
+
+
+def load(hook):
+  spec = importlib.util.spec_from_file_location("hook", REPO / "scripts" / hook)
+  module = importlib.util.module_from_spec(spec)
+  spec.loader.exec_module(module)
+  return module
 
 
 class DamagedRecord(unittest.TestCase):
@@ -20,6 +32,9 @@ class DamagedRecord(unittest.TestCase):
     return json.loads(pathlib.Path(launch.lifecycle, "binding-receipt.json").read_text())
 
   def damage(self, launch, kind):
+    if kind in VECTORS["integrity"]:
+      launch.record.executescript(VECTORS["integrity"][kind])
+      return
     launch.record.execute("DROP INDEX claims_by_launch")
     if kind == "index":
       launch.record.execute("CREATE INDEX claims_by_launch ON claims(native_id)")
@@ -37,7 +52,7 @@ class DamagedRecord(unittest.TestCase):
     for frontend in FRONTENDS:
       for role, channel in (("manual", "interactive"), ("skill", "interactive"), ("receiver", "email"), ("receiver", "sms")):
         for hook in HOOKS:
-          for damage in ("missing_index", "index", "primary_key"):
+          for damage in ("missing_index", "index", "primary_key", "missing backing claim"):
             with self.subTest(frontend=frontend, role=role, channel=channel, hook=hook, damage=damage):
               launch = self.launch(frontend=frontend, role=role, channel=channel)
               launch.start("old")
@@ -55,7 +70,7 @@ class DamagedRecord(unittest.TestCase):
 
   def test_damaged_metadata_does_not_admit_missing_or_foreign_receipts(self):
     for hook in HOOKS:
-      for control, value in (("missing", None), ("schema_version", None), ("tui_id", "t2"),
+      for control, value in (("missing", None), ("schema_version", None), ("tui_id", OTHER_TUI),
                              ("launch_nonce", "n2"), ("frontend", "pi"), ("session_id", "foreign"), ("revision", True)):
         with self.subTest(hook=hook, control=control):
           launch = self.launch(role="skill")
@@ -110,6 +125,68 @@ os._exit(0)
 """)
           self.assertEqual(self.record(launch), before)
           self.assertEqual((launch.claims, launch.current), (["new", "old"], "old"))
+
+  def interrupted(self):
+    """A launch whose move to `new` is proven by its receipt but not yet bound."""
+    launch = self.launch()
+    launch.start("old")
+    launch._run("agent_session_start_hook.py", "new", source="startup",
+                instrument="hook._bind_native = lambda *args: os._exit(0)")
+    return launch, self.receipt(launch)
+
+  def test_neither_hook_writes_to_a_record_that_rust_refuses(self):
+    hooks = {name: load(name) for name in HOOKS}
+    for name, damage in {**VECTORS["integrity"], **VECTORS["rows"]}.items():
+      launch, receipt = self.interrupted()
+      launch.record.executescript(damage)
+      before = self.record(launch)
+      for script, hook in hooks.items():
+        with self.subTest(damage=name, hook=script), mock.patch.dict(os.environ, BRAIN_LIFECYCLE_DIR=launch.lifecycle):
+          self.assertEqual(hook._claim_native(launch.grant, "new"), ("held", receipt))
+          self.assertEqual(hook._claim_native(launch.grant, "fresh"), ("unavailable", None))
+          hook._drop_new_claim(launch.grant, "new", receipt)
+          hook._bind_native(launch.grant, "new", "old", receipt)
+          self.assertEqual(self.record(launch), before)
+
+  def test_a_restored_claim_makes_the_record_usable_again(self):
+    for script in HOOKS:
+      with self.subTest(hook=script):
+        launch = self.launch()
+        launch.start("old")
+        claim = launch.record.execute("SELECT * FROM claims").fetchone()
+        launch.record.execute("DELETE FROM claims")
+        before = self.record(launch)
+        launch._run(script, "new", source="startup", last_assistant_message="hi", turn_id="t")
+        self.assertEqual(launch.refusal["reason"], "unavailable")
+        self.assertEqual(self.record(launch), before)
+        launch.record.execute("INSERT INTO claims VALUES (?, ?, ?, ?)", claim)
+        launch.start("new")
+        self.assertIsNone(launch.refusal)
+        self.assertEqual((launch.claims, launch.current), (["new"], "new"))
+
+  def test_both_hooks_accept_every_record_that_rust_accepts(self):
+    for script in HOOKS:
+      hook = load(script)
+      for name, change in VECTORS["intact"].items():
+        with self.subTest(record=name, hook=script):
+          launch = self.launch()
+          launch.record.execute("UPDATE launches SET native_id = 'old' WHERE launch_nonce = 'n1'")
+          launch.record.execute("INSERT INTO claims VALUES (?, 'old', 'n1', 1)", (launch.frontend,))
+          launch.record.executescript(change)
+          self.assertTrue(hook._usable_record(launch.record))
+
+  def test_intact_storage_still_binds_and_undoes_an_exact_attempt(self):
+    for script in HOOKS:
+      hook = load(script)
+      for undo in (False, True):
+        with self.subTest(hook=script, undo=undo):
+          launch, receipt = self.interrupted()
+          if undo:
+            hook._drop_new_claim(launch.grant, "new", receipt)
+            self.assertEqual((launch.claims, launch.current), (["old"], "old"))
+          else:
+            hook._bind_native(launch.grant, "new", "old", receipt)
+            self.assertEqual((launch.claims, launch.current), (["new"], "new"))
 
 
 if __name__ == "__main__":

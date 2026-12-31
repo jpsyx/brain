@@ -149,7 +149,7 @@ fn a_registration_refused_over_a_damaged_record_logs_what_is_wrong_with_it() {
 
 #[test]
 fn damaged_claim_storage_refuses_server_registration_without_mutation() {
-    for (name, sql) in crate::ownership::claim_storage_tests::DAMAGE {
+    for (name, sql) in crate::ownership::claim_storage_tests::damage() {
         let mut refused = Refused::new();
         let (_live, ownership) = refused.own_tui();
         let _lease = ownership

@@ -8551,6 +8551,21 @@ and no process or guard probe runs inside the transaction. This preserves exact
 revision checks, rollback of unsuccessful claims, and post-commit spawn cleanup
 custody without changing the schema or lifecycle grant.
 
+A launch's `native_id` and its claim are written in the same transaction, so one
+without the other is damage and not a state to recover from. Recovery must not
+clean it up: the missing claim makes a possibly running conversation look free,
+and a claim moved to another launch names the wrong owner. Everything stays
+protected until the exact claim is restored or a restart begins a new record.
+Extra claims stay legal because rotation and missed Starts add a claim before the
+launch names it.
+
+The standalone hooks cannot call Rust, so they repeat the checks. Checking only
+the claim keys let a hook write to a record that every TUI already refused. The
+hooks decode all rows, not only the launch they change, because maintenance
+refuses the whole record on any unreadable row and a hook must not extend it.
+One file of damage cases drives both the Rust and Python tests, and the parity
+test keeps the two hook copies equal.
+
 ## Defer status and abandonment without retargeting authority (partial F49)
 
 Palette status now uses `tui/app_ownership/status.rs` and tick polling, preserving

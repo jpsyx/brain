@@ -3454,9 +3454,10 @@ A lost or damaged original record refuses TUI startup and further agent launches
 until the original authority is restored or the computer restarts; Brain never
 creates a replacement for that boot.
 This includes unreadable ownership rows and missing or malformed claim storage.
-Status reports damaged claim storage as damaged, and server registration refuses
-it. An open TUI detects it during maintenance, holds new receiver work, and keeps
-existing conversations protected. Release and recovery recheck the storage before
+Status reports damaged claim storage, or a recorded conversation whose claim is
+missing, as damaged, and server registration refuses it. An open TUI detects it
+during maintenance, holds new receiver work, and keeps existing conversations
+protected. Release and recovery recheck the storage before
 requesting a leftover-agent stop or clearing rows; damage leaves both untouched.
 Fresh Codex and receiver runs require usable claim storage even before their native
 conversation ID is known. If a prepared launch loses its exact claim before spawn,

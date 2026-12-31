@@ -9,7 +9,7 @@ use crate::theme::Theme;
 
 #[test]
 fn damaged_claim_storage_is_unknown_to_status_and_receiver_projection() {
-    for (name, sql) in super::claim_storage_tests::DAMAGE {
+    for (name, sql) in super::claim_storage_tests::damage() {
         let home = tempfile::tempdir().unwrap();
         let mine = ownership(home.path(), "brain", true, std::process::id());
         let _lease = mine

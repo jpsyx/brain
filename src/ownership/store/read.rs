@@ -95,6 +95,20 @@ pub(super) fn validate_integrity(conn: &Connection) -> Result<(), RecordError> {
     if orphaned {
         return Err(RecordError::Damaged("orphaned ownership row".to_owned()));
     }
+    // Without its claim, a recorded conversation would look free to the next launch.
+    let unclaimed: bool = conn.query_row(
+        "SELECT EXISTS (SELECT 1 FROM launches WHERE native_id IS NOT NULL AND NOT EXISTS
+                        (SELECT 1 FROM claims WHERE claims.frontend = launches.frontend
+                         AND claims.native_id = launches.native_id
+                         AND claims.launch_nonce = launches.launch_nonce))",
+        [],
+        |row| row.get(0),
+    )?;
+    if unclaimed {
+        return Err(RecordError::Damaged(
+            "launch conversation without its claim".to_owned(),
+        ));
+    }
     Ok(())
 }
 

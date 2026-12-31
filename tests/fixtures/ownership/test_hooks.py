@@ -17,13 +17,15 @@ CREATE = re.search(r'const CREATE: &str = "(.*?)";', (REPO / "src/ownership/sche
 SHARED = (
   "_unique_json_object", "_read_private_json",
   "_witness_names_record", "_is_the_record", "_without_record", "_open_ownership", "_claim_native", "_bind_native", "_drop_new_claim",
-  "_refusal_identity", "_update_refusal", "_ownership_parent_ok", "_write_refusal", "_binding_proof", "_pending_binding", "_close_ownership", "_usable_claims",
+  "_refusal_identity", "_update_refusal", "_ownership_parent_ok", "_write_refusal", "_binding_proof", "_pending_binding", "_close_ownership", "_usable_record",
 )
 FRONTENDS = ("claude", "codex", "pi")
+# Rust reads a TUI only under a UUID, so an intact record holds nothing else.
+TUI, OTHER_TUI = "7f3a5c21-0000-4000-8000-000000000001", "7f3a5c21-0000-4000-8000-000000000002"
 
 
 class Launch:
-  """One launch `n1` of TUI `t1`, and another TUI's launch `n2`."""
+  """One launch `n1` of `TUI`, and `OTHER_TUI`'s launch `n2`."""
 
   def __init__(self, role="manual", frontend="claude", channel="interactive", expected_native="old"):
     self.dir = os.path.realpath(tempfile.mkdtemp(dir="/tmp", prefix="brain-hook-"))
@@ -39,7 +41,7 @@ class Launch:
     self.record = sqlite3.connect(self.record_path, isolation_level=None)
     self.record.executescript(CREATE)
     self.record.execute("INSERT INTO meta VALUES ('record-1')")
-    for tui, nonce in (("t1", "n1"), ("t2", "n2")):
+    for tui, nonce in ((TUI, "n1"), (OTHER_TUI, "n2")):
       self.record.execute("INSERT INTO tuis VALUES (?, 'w', 'brain', '0', 99, 'x', 'l', 1)", (tui,))
       self.record.execute(
         "INSERT INTO launches VALUES (?, ?, 'w', NULL, 'T', 'main', ?, NULL, 'running', NULL, NULL, 1, 1, 1)",
@@ -58,7 +60,7 @@ class Launch:
     self.grant = {
       "schema_version": 2, "launch_nonce": "n1", "generation": 1, "role": role, "workspace_id": "w", "actor_id": "a",
       "channel": channel, "frontend": frontend, "owner_lock_id": f"{owner.st_dev}:{owner.st_ino}",
-      "tui_id": "t1", "ownership_db": self.record_path,
+      "tui_id": TUI, "ownership_db": self.record_path,
       "ownership_id": f"record-1:{os.stat(self.record_path).st_ino}",
     }
     self.witness_path = pathlib.Path(self.dir, ".config/brain/ownership/test-boot.json")

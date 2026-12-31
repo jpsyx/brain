@@ -401,10 +401,11 @@ running continue, but no other one can start until you restart this computer."
 When the original file and its matching private note are both present again,
 this boot's record can be reused. Restoring only one does not restore authority.
 
-**A damaged record.** If the file is still there but cannot be read, the same rules
-apply. An open TUI finds out with its next launch or its 30 second check. The
-message is: "Brain's ownership record is damaged. Restart this computer to start a
-new one."
+**A damaged record.** If the file is still there but cannot be read, or a launch
+names a conversation without holding its exact claim, the same rules apply. Hooks and
+TUIs check this alike. Restoring the claim makes the record usable again. An open TUI
+finds out with its next launch or its 30 second check. The message is: "Brain's
+ownership record is damaged. Restart this computer to start a new one."
 
 ### What can stay stuck
 

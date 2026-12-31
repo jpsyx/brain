@@ -3092,7 +3092,8 @@ answer keeps its independent delivery and controller cleanup.
 
 The same storage validation applies to status, server re-registration, receiver
 maintenance, protection checks, recovery, and all ownership mutations. Each read
-or write transaction checks claim keys, values, and orphan references once. Final
+or write transaction checks claim keys, values, orphan references, and the exact
+claim behind each recorded launch conversation once. Final
 stop authorization and clearing revalidate after process probes, which remain
 outside SQLite transactions. Damaged storage cannot authorize a new server lease,
 guard-stop request, or ownership write.
@@ -3166,7 +3167,13 @@ and require its exact `ownership_id`. Hooks derive the note from the captured
 `XDG_CONFIG_HOME` cannot substitute another note. The grant remains schema 2
 with no new field. Missing, unreadable, malformed, or mismatched notes allow only
 the existing exact already-bound receipt fallback, never a new claim, binding,
-or cleanup write. Claim storage keys are validated before use.
+or cleanup write.
+
+Inside each claim, binding, and failed-attempt cleanup transaction, before any
+write, both hooks check the claim keys and index, decode every TUI, launch, and
+claim row as Rust does, and reject orphaned rows. A launch that names a
+conversation must hold the claim with that exact frontend, native ID, and nonce.
+Further claims and a launch without a conversation are ordinary.
 
 For manual and ordinary/recovery receiver starts, the order is:
 
@@ -3230,9 +3237,10 @@ Python connection `.commit()` as the existing workspace crash-test boundary.
 
 If the record is missing, replaced, damaged, or unavailable, only the same
 conversation named by a valid versioned receipt for this exact launch may
-continue. Missing or malformed claim keys/indexes use this same restricted
-fallback; binding and failed-attempt cleanup also validate the metadata inside
-their ownership transaction and cannot mutate damaged storage. A new
+continue. Changed claim keys or indexes, unreadable stored values, orphaned rows,
+and a recorded conversation without its claim use this same restricted fallback;
+binding and failed-attempt cleanup also validate the record inside their
+ownership transaction and cannot mutate damaged storage. A new
 conversation is refused. Stop events conservatively claim a
 previously unseen turn without changing the saved tab or current native ID;
 normal workspace and receiver completion authorization still controls answer

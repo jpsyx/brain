@@ -1,0 +1,44 @@
+{
+  "integrity": {
+    "missing table": "DROP TABLE claims",
+    "missing primary key": "ALTER TABLE claims RENAME TO old_claims; CREATE TABLE claims (frontend TEXT NOT NULL, native_id TEXT NOT NULL, launch_nonce TEXT NOT NULL REFERENCES launches(launch_nonce), claimed_at INTEGER NOT NULL); INSERT INTO claims SELECT * FROM old_claims; DROP TABLE old_claims; CREATE INDEX claims_by_launch ON claims(launch_nonce)",
+    "missing index": "DROP INDEX claims_by_launch",
+    "wrong index": "DROP INDEX claims_by_launch; CREATE INDEX claims_by_launch ON claims(native_id)",
+    "unknown frontend": "UPDATE claims SET frontend = 'unknown'",
+    "invalid timestamp": "UPDATE claims SET claimed_at = 'invalid'",
+    "orphan claim": "PRAGMA foreign_keys = OFF; UPDATE claims SET launch_nonce = 'missing-launch'",
+    "orphan launch": "PRAGMA foreign_keys = OFF; UPDATE launches SET tui_id = 'missing-tui'",
+    "missing backing claim": "DELETE FROM claims WHERE (frontend, native_id) IN (SELECT frontend, native_id FROM launches)",
+    "backing claim for another conversation": "UPDATE claims SET native_id = 'another-id' WHERE (frontend, native_id) IN (SELECT frontend, native_id FROM launches)",
+    "backing claim under another frontend": "UPDATE claims SET frontend = CASE frontend WHEN 'pi' THEN 'claude' ELSE 'pi' END",
+    "launch under another frontend": "UPDATE launches SET frontend = CASE frontend WHEN 'pi' THEN 'claude' ELSE 'pi' END",
+    "backing claim held by another launch": "INSERT INTO launches SELECT 'other-launch', tui_id, workspace_id, NULL, tab_title, role, frontend, NULL, state, NULL, NULL, 1, 1, 1 FROM launches WHERE native_id IS NOT NULL LIMIT 1; UPDATE claims SET launch_nonce = 'other-launch' WHERE (frontend, native_id) IN (SELECT frontend, native_id FROM launches)",
+    "unreadable conversation": "UPDATE launches SET native_id = x'00'"
+  },
+  "rows": {
+    "invalid TUI id": "PRAGMA foreign_keys = OFF; UPDATE launches SET tui_id = tui_id || '-invalid'; UPDATE tuis SET tui_id = tui_id || '-invalid'",
+    "unreadable TUI process": "UPDATE tuis SET pid = 'unreadable'",
+    "impossible TUI process": "UPDATE tuis SET pid = 4294967296",
+    "unreadable TUI start": "UPDATE tuis SET started_at = 'unreadable'",
+    "unreadable TUI process start": "UPDATE tuis SET process_started = x'00'",
+    "unreadable workspace name": "UPDATE tuis SET workspace_name = x'00'",
+    "unknown role": "PRAGMA ignore_check_constraints = ON; UPDATE launches SET role = 'unknown'",
+    "unknown state": "PRAGMA ignore_check_constraints = ON; UPDATE launches SET state = 'unknown'",
+    "unknown launch frontend": "INSERT INTO launches SELECT 'other-launch', tui_id, workspace_id, NULL, tab_title, role, 'unknown', NULL, state, NULL, NULL, 1, 1, 1 FROM launches LIMIT 1",
+    "unreadable title": "UPDATE launches SET tab_title = x'00'",
+    "unreadable instance": "UPDATE launches SET instance_id = x'00'",
+    "impossible agent process": "UPDATE launches SET agent_pid = 4294967296",
+    "unreadable agent start": "UPDATE launches SET agent_started = x'00'",
+    "unreadable revision": "UPDATE launches SET revision = 'unreadable'"
+  },
+  "intact": {
+    "unchanged": "SELECT 1",
+    "extra claim": "INSERT INTO claims SELECT frontend, 'extra-id', launch_nonce, 1 FROM launches WHERE native_id IS NOT NULL LIMIT 1",
+    "unknown conversation with a claim": "UPDATE launches SET native_id = NULL",
+    "unknown conversation without a claim": "DELETE FROM claims; UPDATE launches SET native_id = NULL",
+    "preparing launch": "UPDATE launches SET state = 'claimed', agent_pid = NULL, agent_started = NULL",
+    "spawning launch": "UPDATE launches SET state = 'spawning', agent_pid = NULL, agent_started = NULL",
+    "reserved Main": "UPDATE launches SET role = 'main', state = 'reserved', agent_pid = NULL, agent_started = NULL",
+    "abandoned launch": "DELETE FROM claims; DELETE FROM launches"
+  }
+}
