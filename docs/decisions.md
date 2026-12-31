@@ -8909,15 +8909,18 @@ because they run off the event loop.
 
 ## Historical qualifier for the partial F49 entries (2026-12-31)
 
-The entries above marked partial F49 describe the tree at the time each was
-written. Since then, deferred status and abandonment cleanup, title and
-reservation updates, interactive manual and Skill close, receiver cleanup, the
-final spawn custody for manual, ordinary receiver and recovery launches, a
-pending local stop and an explicit Main reopen have been completed. The hooks
-now make short tries, and a stop on the event loop tries the grant's lock once.
+The entries above that name F49, including the change-log lines marked partial
+F49, describe the tree at the time each was written. Since then, deferred status
+and abandonment cleanup, title and reservation updates, interactive manual and
+Skill close, receiver cleanup, the final spawn custody for manual, Skill,
+ordinary receiver and recovery launches, a pending local stop and an explicit
+Main reopen have been completed. The hooks now make short tries, and a stop on
+the event loop tries the grant's lock once.
 
-These baseline paths are still synchronous or dormant. Retrying or replacing a
-manual session (`retry_manual_session`) waits for the old controller to shut
-down. The final ordered quit waits. Ordinary receiver and cancellation writes to
-`state.db`, such as `reconcile_receiver_delivery_state` called from
+Some baseline paths are unchanged. The final ordered quit waits, on purpose.
+Ordinary receiver and cancellation writes to `state.db`, such as
+`reconcile_receiver_delivery_state` called from
 `src/tui/app_brain/receiver/dispatch.rs`, can still wait up to 5 seconds.
+Retrying or replacing a manual session (`retry_manual_session`) still waits for
+the old controller to shut down, but that path is dormant: production never
+supplies the refusal proof that starts it.

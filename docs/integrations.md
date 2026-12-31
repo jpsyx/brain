@@ -3217,10 +3217,11 @@ Brain needs to revoke the launch, which is `state.db`'s writer or a skill's
   one the hook read first, in Start and in Stop. It also rereads the owner lock,
   receipt, exact PID, saved mapping or receiver registration, and target row.
   After a revocation or a new grant generation, the hook writes nothing.
-- **Same total wait.** The turn and the hook's own lock share one wait of up to 5
-  seconds, so a hook that used it all on the turn has only about 120 ms left for
-  `state.db`. The record then gets up to 5 seconds of its own. A record that stays busy ends as before: an
-  `unavailable` refusal, or the exact-receipt fallback.
+- **Same total wait.** The turn and `state.db` share one wait of up to 5 seconds,
+  so a hook that used it all on the turn has only about 120 ms left for
+  `state.db`. A skill's `grant.lock` is a blocking `flock` with no timeout. The
+  record then gets up to 5 seconds of its own. A record that stays busy ends as
+  before: an `unavailable` refusal, or the exact-receipt fallback.
 - **Hooks keep their order.** While no lock is held, a later hook of the same
   launch could overtake. Waiting hooks therefore take turns with a `flock` on the
   lifecycle directory itself. Start keeps its turn through both transactions, so a

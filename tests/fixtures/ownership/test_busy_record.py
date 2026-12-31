@@ -361,6 +361,30 @@ class BusyRecord(unittest.TestCase):
         running.result()
     self.assertEqual(self.gave_up(launch), ["binding-workspace-busy"])
 
+  def test_a_record_too_busy_to_open_for_the_last_try_is_reported(self):
+    launch = self.launch()
+    with self.waiting(launch, START, "_bind_native", mode="EXCLUSIVE", setup="hook._Patience.WAIT = 0.5\n") as running:
+      running.result()
+    self.assertEqual(self.gave_up(launch), ["binding-record-busy"])
+
+  def test_a_workspace_failure_is_not_reported_as_a_busy_writer(self):
+    broken = """
+hook._Patience.WAIT = 0.5
+real_bind, real_begin, bound = hook._bind_native, hook._Patience.begin, []
+def bind(*args):
+  bound.append(True)
+  return real_bind(*args)
+def begin(self, conn):
+  if bound:
+    raise sqlite3.OperationalError('disk I/O error')
+  return real_begin(self, conn)
+hook._bind_native, hook._Patience.begin = bind, begin
+"""
+    launch = self.launch()
+    with self.waiting(launch, START, "_bind_native", setup=broken) as running:
+      running.result()
+    self.assertEqual(self.gave_up(launch), [])
+
   def test_a_writer_that_follows_the_claim_cannot_make_it_look_older(self):
     # The workspace refuses `busy`, so this Start must drop the claim it just
     # made. A try that forgot that its commit succeeded would keep it.

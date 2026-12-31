@@ -35,7 +35,8 @@ fn missing_claim_storage_revokes_grant_and_retains_exact_cleanup_until_restored(
         &home,
         &mine,
         &damaged,
-        "ALTER TABLE saved_claims RENAME TO claims");
+        "ALTER TABLE saved_claims RENAME TO claims",
+    );
     assert_eq!(
         states(&home),
         [(Some("a".to_owned()), LaunchState::Spawning)]

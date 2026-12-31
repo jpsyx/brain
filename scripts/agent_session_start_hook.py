@@ -388,7 +388,7 @@ def _without_record(grant: dict, session_id: str) -> tuple[str, dict | None]:
   return ("held", receipt) if _binding_proof(grant, session_id, receipt) else ("unavailable", None)
 
 
-def _open_ownership(grant: dict) -> tuple | None:
+def _open_ownership(grant: dict, busy: bool | None = None) -> tuple | bool | None:
   path = grant.get("ownership_db")
   if not isinstance(path, str) or not os.path.isabs(path) or not _ownership_parent_ok(path):
     return None
@@ -411,7 +411,7 @@ def _open_ownership(grant: dict) -> tuple | None:
     return result
   except (OSError, sqlite3.Error) as error:
     _raise_if_busy(error)
-    return None
+    return busy if _is_busy(error) else None
   finally:
     if conn is not None:
       conn.close()
@@ -532,12 +532,16 @@ def _claim_native(grant: dict, session_id: str) -> tuple[str, dict | None]:
 
 
 def _bind_native(grant: dict, session_id: str, previous: str | None, receipt: dict) -> bool | None:
-  """A stale receipt cannot change the current ID or release any old claim."""
+  """A stale receipt cannot change the current ID or release any old claim.
+
+  False means a busy machine record stopped it, so nothing was decided. None
+  covers every other end, including a completed binding.
+  """
   if not _binding_proof(grant, session_id, receipt):
     return
-  opened = _open_ownership(grant)
-  if opened is None:
-    return
+  opened = _open_ownership(grant, False)
+  if not opened:
+    return opened
   conn, _ = opened
   frontend, nonce = grant["frontend"], grant["launch_nonce"]
   try:
@@ -946,8 +950,9 @@ def _finish_binding(patience, bind, acquire, release, authorized) -> None:
     time.sleep(_Patience.FREE)
     try:
       acquire()
-    except sqlite3.Error:
-      _hook_log("session-start", "binding-workspace-busy")
+    except sqlite3.Error as error:
+      if _is_busy(error):
+        _hook_log("session-start", "binding-workspace-busy")
       return
     try:
       bound = not authorized() or _try_to_bind(patience, bind)
