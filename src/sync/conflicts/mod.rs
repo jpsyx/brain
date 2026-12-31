@@ -182,23 +182,23 @@ pub fn rename_markers(root: &Path, host: &str, date: &str) -> usize {
             }
         };
         let p = entry.path();
-        if is_marker(p) {
-            if let Some(dest) = friendly_from_marker(p, host, date) {
-                match fs::rename(p, &dest) {
-                    Ok(()) => {
-                        crate::logging::log(format!(
-                            "sync conflicts: renamed {} to {}",
-                            p.display(),
-                            dest.display()
-                        ));
-                        n += 1;
-                    }
-                    Err(error) => crate::logging::log(format!(
-                        "sync conflicts: renaming {} to {} failed: {error}",
+        if is_marker(p)
+            && let Some(dest) = friendly_from_marker(p, host, date)
+        {
+            match fs::rename(p, &dest) {
+                Ok(()) => {
+                    crate::logging::log(format!(
+                        "sync conflicts: renamed {} to {}",
                         p.display(),
                         dest.display()
-                    )),
+                    ));
+                    n += 1;
                 }
+                Err(error) => crate::logging::log(format!(
+                    "sync conflicts: renaming {} to {} failed: {error}",
+                    p.display(),
+                    dest.display()
+                )),
             }
         }
     }

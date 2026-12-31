@@ -40,34 +40,35 @@ fn inline_spans(text: &str, base: Style) -> Vec<Span<'static>> {
     };
 
     while i < chars.len() {
-        if chars[i] == '*' && chars.get(i + 1) == Some(&'*') {
-            if let Some(close) = find_double_star(&chars, i + 2) {
-                flush(&mut spans, &mut buf);
-                let content: String = chars[i + 2..close].iter().collect();
-                spans.push(Span::styled(content, base.add_modifier(Modifier::BOLD)));
-                i = close + 2;
-                continue;
-            }
+        if chars[i] == '*'
+            && chars.get(i + 1) == Some(&'*')
+            && let Some(close) = find_double_star(&chars, i + 2)
+        {
+            flush(&mut spans, &mut buf);
+            let content: String = chars[i + 2..close].iter().collect();
+            spans.push(Span::styled(content, base.add_modifier(Modifier::BOLD)));
+            i = close + 2;
+            continue;
         }
-        if chars[i] == '`' {
-            if let Some(close) = find_char(&chars, i + 1, '`') {
-                flush(&mut spans, &mut buf);
-                let content: String = chars[i + 1..close].iter().collect();
-                spans.push(Span::styled(content, Style::new().fg(NOTE_CODE)));
-                i = close + 1;
-                continue;
-            }
+        if chars[i] == '`'
+            && let Some(close) = find_char(&chars, i + 1, '`')
+        {
+            flush(&mut spans, &mut buf);
+            let content: String = chars[i + 1..close].iter().collect();
+            spans.push(Span::styled(content, Style::new().fg(NOTE_CODE)));
+            i = close + 1;
+            continue;
         }
         if chars[i] == '*' || chars[i] == '_' {
             let marker = chars[i];
-            if let Some(close) = find_char(&chars, i + 1, marker) {
-                if close > i + 1 {
-                    flush(&mut spans, &mut buf);
-                    let content: String = chars[i + 1..close].iter().collect();
-                    spans.push(Span::styled(content, base.add_modifier(Modifier::ITALIC)));
-                    i = close + 1;
-                    continue;
-                }
+            if let Some(close) = find_char(&chars, i + 1, marker)
+                && close > i + 1
+            {
+                flush(&mut spans, &mut buf);
+                let content: String = chars[i + 1..close].iter().collect();
+                spans.push(Span::styled(content, base.add_modifier(Modifier::ITALIC)));
+                i = close + 1;
+                continue;
             }
         }
         buf.push(chars[i]);

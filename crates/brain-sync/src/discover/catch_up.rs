@@ -165,11 +165,11 @@ pub(super) fn take_ready(
         return None;
     };
     // A slice of none would never end its stream's phase.
-    if let Some(slice) = slice.map(|slice| slice.max(1)) {
-        if slice < fetches.len() {
-            let rest = fetches.split_off(slice);
-            return Some((mem::replace(fetches, rest), Then::Deferred));
-        }
+    if let Some(slice) = slice.map(|slice| slice.max(1))
+        && slice < fetches.len()
+    {
+        let rest = fetches.split_off(slice);
+        return Some((mem::replace(fetches, rest), Then::Deferred));
     }
     let fetches = mem::take(fetches);
     remove(catch_ups, transfers, stream);
@@ -194,10 +194,10 @@ pub(super) fn pump(
             CatchUpState::Listing(job) => Some((*stream, job)),
             CatchUpState::Queued | CatchUpState::Ready(_) => None,
         });
-    if let Some((stream, job)) = running {
-        if let Some(why) = harvest(catch_ups, failures, ctx, stream, job)? {
-            report = failed(catch_ups, failures, ctx, contacted, stream, why);
-        }
+    if let Some((stream, job)) = running
+        && let Some(why) = harvest(catch_ups, failures, ctx, stream, job)?
+    {
+        report = failed(catch_ups, failures, ctx, contacted, stream, why);
     }
     let queued = |catch_up: &CatchUp| matches!(catch_up.state, CatchUpState::Queued);
     for (stream, _) in catch_ups.iter().filter(|(_, catch_up)| queued(catch_up)) {

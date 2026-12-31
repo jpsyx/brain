@@ -212,10 +212,10 @@ impl App {
             resume_session,
         ) else {
             super::super::diag::note("launch", "planning-failed");
-            if let Some(registration) = resume_registration {
-                if let Err(error) = registration.cleanup() {
-                    super::super::diag::failed("launch-cleanup", error.as_ref());
-                }
+            if let Some(registration) = resume_registration
+                && let Err(error) = registration.cleanup()
+            {
+                super::super::diag::failed("launch-cleanup", error.as_ref());
             }
             cleanup_unregistered(&mut controller);
             if let Err(error) =

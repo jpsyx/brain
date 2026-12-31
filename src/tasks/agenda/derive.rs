@@ -14,7 +14,7 @@ use crate::tasks::complete::{Row, field};
 /// headings keep their spacing.
 fn table(cells: &[String]) -> Vec<String> {
     let mut padded = cells.to_vec();
-    if padded.len() % 2 != 0 {
+    if !padded.len().is_multiple_of(2) {
         padded.push(String::new());
     }
     let mut body = vec![String::new(), "|  |  |".to_owned(), "|---|---|".to_owned()];

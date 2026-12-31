@@ -251,11 +251,11 @@ pub fn print_status(
     // Surface a sync happening right now (in a detached background process or
     // another shell) above the last completed run, so status always answers
     // "is anything syncing?" first.
-    if let Some(state) = crate::sync::current::read_state(paths) {
-        if crate::server::lifecycle::pid_alive(state.pid) {
-            crate::logging::log("sync status in-progress");
-            println!("{}", format_in_progress(&state, theme));
-        }
+    if let Some(state) = crate::sync::current::read_state(paths)
+        && crate::server::lifecycle::pid_alive(state.pid)
+    {
+        crate::logging::log("sync status in-progress");
+        println!("{}", format_in_progress(&state, theme));
     }
     let recent = Journal::recent_read_only(&paths.sync_journal(), 1)?;
     println!("{}", format_last_run(recent.first(), theme));

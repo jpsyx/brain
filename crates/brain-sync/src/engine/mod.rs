@@ -304,12 +304,14 @@ impl Engine {
             }
         }
 
-        if ready && contacted && !self.want_reconcile {
-            if let Some(repair) = self.repair.as_mut() {
-                report.repaired = repair.pump(&mut ctx, &mut self.publisher)?;
-                if report.repaired.is_some() {
-                    self.repair = None;
-                }
+        if ready
+            && contacted
+            && !self.want_reconcile
+            && let Some(repair) = self.repair.as_mut()
+        {
+            report.repaired = repair.pump(&mut ctx, &mut self.publisher)?;
+            if report.repaired.is_some() {
+                self.repair = None;
             }
         }
 
@@ -328,10 +330,10 @@ impl Engine {
             applied.append(&mut report.applied);
             report.applied = applied;
         }
-        if !report.applied.is_empty() {
-            if let Some(callback) = self.on_applied.as_mut() {
-                callback(&report.applied);
-            }
+        if !report.applied.is_empty()
+            && let Some(callback) = self.on_applied.as_mut()
+        {
+            callback(&report.applied);
         }
 
         report.in_flight = self.transfers.in_flight();
@@ -361,10 +363,10 @@ impl Engine {
             self.join
                 .finish(&mut self.ledger, quiet, self.clock.now_ms())?;
         }
-        if report.settled {
-            if let Some(callback) = self.on_settled.as_mut() {
-                callback();
-            }
+        if report.settled
+            && let Some(callback) = self.on_settled.as_mut()
+        {
+            callback();
         }
         Ok(report)
     }

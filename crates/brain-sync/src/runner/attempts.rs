@@ -37,10 +37,11 @@ impl Loop<'_> {
             {
                 pass.joined_publish = Some((start.wall_ms, start.remote, report.captured));
             }
-            if !report.settled && report.published > 0 {
-                if let Some((started, before, captured)) = pass.joined_publish.take() {
-                    joined_published = Some((started, before, captured, report.published));
-                }
+            if !report.settled
+                && report.published > 0
+                && let Some((started, before, captured)) = pass.joined_publish.take()
+            {
+                joined_published = Some((started, before, captured, report.published));
             }
         } else if self.poll_started.is_some() {
             self.poll_counts.note(report);

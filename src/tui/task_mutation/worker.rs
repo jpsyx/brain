@@ -100,14 +100,14 @@ impl WorkerLane {
                     "task mutation worker disconnected generation={generation}"
                 ));
             }
-            if let Some((context, request, false)) = self.active.take() {
-                if matches!(response, Response::Disconnected) {
-                    crate::logging::log(
-                        "task mutation worker relaunching for reconciliation after disconnect",
-                    );
-                    self.launch(context, generation, request, true);
-                    return None;
-                }
+            if let Some((context, request, false)) = self.active.take()
+                && matches!(response, Response::Disconnected)
+            {
+                crate::logging::log(
+                    "task mutation worker relaunching for reconciliation after disconnect",
+                );
+                self.launch(context, generation, request, true);
+                return None;
             }
             if let Some((context, next_generation, request)) = self.queued.pop_front() {
                 self.start(context, next_generation, request);

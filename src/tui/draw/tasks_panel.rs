@@ -61,11 +61,12 @@ pub(crate) fn draw_tasks(
     // border together signal "tasks is not the active panel" — Alt+H
     // restores both to color. Mirrors the brain panel title, which grays
     // when it loses focus.
-    if context.split_pane_open && !context.focused {
-        if let Some(line) = header.first_mut() {
-            for span in &mut line.spans {
-                span.style = span.style.fg(Color::Rgb(78, 92, 122));
-            }
+    if context.split_pane_open
+        && !context.focused
+        && let Some(line) = header.first_mut()
+    {
+        for span in &mut line.spans {
+            span.style = span.style.fg(Color::Rgb(78, 92, 122));
         }
     }
     f.render_widget(Paragraph::new(header), chunks[0]);

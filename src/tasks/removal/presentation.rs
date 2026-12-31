@@ -82,15 +82,15 @@ pub(crate) fn project(plan: &RemovalPlan) -> Projection {
                 {
                     let previous = edges(&field(original, column), &names);
                     let next = edges(&field(&row, column), &names);
-                    if previous != next {
-                        if let Some(task) = named(&id, &names) {
-                            output.tasks.push(Relationship {
-                                task,
-                                field: label.into(),
-                                previous,
-                                next,
-                            });
-                        }
+                    if previous != next
+                        && let Some(task) = named(&id, &names)
+                    {
+                        output.tasks.push(Relationship {
+                            task,
+                            field: label.into(),
+                            previous,
+                            next,
+                        });
                     }
                 }
             }
@@ -229,16 +229,16 @@ pub(super) fn capture_labels(snapshot: &super::snapshot::Snapshot, plan: &mut Re
         .chain(&snapshot.habits.parsed.rows)
     {
         let id = field(row, "task_id");
-        if let Ok(key) = normalize_id(&id) {
-            if required.contains(&key) {
-                plan.presentation_labels.insert(
-                    key,
-                    Task {
-                        task_id: id,
-                        task_name: field(row, "task_name"),
-                    },
-                );
-            }
+        if let Ok(key) = normalize_id(&id)
+            && required.contains(&key)
+        {
+            plan.presentation_labels.insert(
+                key,
+                Task {
+                    task_id: id,
+                    task_name: field(row, "task_name"),
+                },
+            );
         }
     }
 }
@@ -252,13 +252,12 @@ pub(super) fn enrich_dependency(
             ("task_id", "task_name"),
             ("prerequisite", "prerequisite_name"),
         ] {
-            if let Some(id) = problem.details[id_field].as_str() {
-                if let Some(row) = originals
+            if let Some(id) = problem.details[id_field].as_str()
+                && let Some(row) = originals
                     .iter()
                     .find(|row| super::plan::key(&field(row, "task_id")) == id)
-                {
-                    problem.details[name_field] = serde_json::json!(field(row, "task_name"));
-                }
+            {
+                problem.details[name_field] = serde_json::json!(field(row, "task_name"));
             }
         }
         problem.message = format!(

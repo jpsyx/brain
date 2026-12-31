@@ -152,12 +152,12 @@ fn canonical_middle_removal_tui_matches_cli_after_images_without_agent_prompt() 
         if app.services.pending_task_changes() == 0 {
             break;
         }
-        if let Some(Overlay::TaskRemoval(state)) = &app.overlay {
-            if let RemovalScreen::Finished(receipt) = &state.screen {
-                assert!(receipt.committed);
-                assert!(!receipt.warnings.is_empty() || !state.notice.is_empty());
-                break;
-            }
+        if let Some(Overlay::TaskRemoval(state)) = &app.overlay
+            && let RemovalScreen::Finished(receipt) = &state.screen
+        {
+            assert!(receipt.committed);
+            assert!(!receipt.warnings.is_empty() || !state.notice.is_empty());
+            break;
         }
         assert!(Instant::now() < deadline, "apply timed out");
         std::thread::sleep(Duration::from_millis(1));

@@ -389,10 +389,10 @@ impl SharedReceiverFixture {
 
 impl Drop for SharedReceiverFixture {
     fn drop(&mut self) {
-        if self.target_registered {
-            if let Some(heartbeat) = self.heartbeat.as_mut() {
-                let _ = heartbeat.shutdown();
-            }
+        if self.target_registered
+            && let Some(heartbeat) = self.heartbeat.as_mut()
+        {
+            let _ = heartbeat.shutdown();
         }
         if let Some(anchor) = self.anchor.take() {
             let mut heartbeat = anchor.heartbeat;

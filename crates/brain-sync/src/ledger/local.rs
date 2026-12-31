@@ -61,10 +61,10 @@ impl Ledger {
         })?;
         let mut out = Vec::new();
         for row in rows {
-            if let (Target::File(path), value) = row? {
-                if value != Value::Deleted {
-                    out.push(path);
-                }
+            if let (Target::File(path), value) = row?
+                && value != Value::Deleted
+            {
+                out.push(path);
             }
         }
         Ok(out)

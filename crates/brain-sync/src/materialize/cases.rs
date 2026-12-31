@@ -67,10 +67,10 @@ impl Listings {
     pub fn added(&mut self, root: &Path, path: &RelPath) {
         let mut dir = root.to_path_buf();
         for name in path.as_str().split('/') {
-            if let Some(names) = self.dirs.get_mut(&dir) {
-                if !names.iter().any(|(other, _)| other == name) {
-                    names.push((name.to_owned(), name.to_lowercase()));
-                }
+            if let Some(names) = self.dirs.get_mut(&dir)
+                && !names.iter().any(|(other, _)| other == name)
+            {
+                names.push((name.to_owned(), name.to_lowercase()));
             }
             dir.push(name);
         }

@@ -86,15 +86,14 @@ impl TasksState {
             .effects
             .project(CsvKind::Habits, &self.authoritative_habits);
         self.rematerialize_active_view();
-        if let Some((uuid, id)) = selected {
-            if let Some(index) = self
+        if let Some((uuid, id)) = selected
+            && let Some(index) = self
                 .visible_tasks
                 .iter()
                 .position(|row| uuid.map_or(row.id == id, |uuid| row.task_uuid == Some(uuid)))
-            {
-                self.selected_task = Some(index);
-                self.ensure_selected_visible();
-            }
+        {
+            self.selected_task = Some(index);
+            self.ensure_selected_visible();
         }
     }
 }

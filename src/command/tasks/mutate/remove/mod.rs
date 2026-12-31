@@ -156,14 +156,14 @@ fn targets_with_clock(
             emit(&report::preview(&plan), false).map_err(|_| prompt_failed())?;
         }
     }
-    if let Some(expected) = &args.expect_plan {
-        if expected != &plan.fingerprint {
-            return Err(Problem::new(
-                "stale_plan",
-                "the expected fingerprint does not match the fresh removal preview",
-                json!({"expected": expected, "actual": plan.fingerprint}),
-            ));
-        }
+    if let Some(expected) = &args.expect_plan
+        && expected != &plan.fingerprint
+    {
+        return Err(Problem::new(
+            "stale_plan",
+            "the expected fingerprint does not match the fresh removal preview",
+            json!({"expected": expected, "actual": plan.fingerprint}),
+        ));
     }
     if !args.yes && !interactive {
         return Err(confirmation_required());

@@ -41,17 +41,17 @@ impl Package {
             .as_ref()
             .and_then(|manifest| manifest.package.as_ref());
         let ownership = metadata.and_then(|metadata| metadata.instructions.as_ref());
-        if ownership.is_none() {
-            if let Some(document) = sources.files.get("AGENTS.md") {
-                ensure!(
-                    !crate::workspace::instructions::has_managed_region(document)?,
-                    Diagnostic::new(
-                        Category::InstructionOwnershipRequired,
-                        "prepare_legacy_package",
-                        Some("AGENTS.md"),
-                    )
-                );
-            }
+        if ownership.is_none()
+            && let Some(document) = sources.files.get("AGENTS.md")
+        {
+            ensure!(
+                !crate::workspace::instructions::has_managed_region(document)?,
+                Diagnostic::new(
+                    Category::InstructionOwnershipRequired,
+                    "prepare_legacy_package",
+                    Some("AGENTS.md"),
+                )
+            );
         }
         let instructions = ownership
             .map(|owned| {

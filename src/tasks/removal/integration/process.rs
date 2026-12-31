@@ -152,10 +152,11 @@ fn communicate(
                 Err(_) => break Err(AdapterError::new(ErrorKind::Io)),
             }
         }
-        if let Some(status) = status {
-            if capture.is_some() && stdin.is_none() {
-                break Ok((status, capture.take().expect("completed output exists")));
-            }
+        if let Some(status) = status
+            && capture.is_some()
+            && stdin.is_none()
+        {
+            break Ok((status, capture.take().expect("completed output exists")));
         }
         thread::sleep(Duration::from_millis(1));
     };

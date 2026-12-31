@@ -106,10 +106,11 @@ pub(crate) fn draw_brain(f: &mut Frame, context: &mut BrainPanelContext<'_>, are
 
     // Resize the active PTY + parser to match the inner terminal area. No-op
     // when dimensions match, so this is safe to call every frame.
-    if let Some(controller) = context.controller.as_mut() {
-        if term_area.height > 0 && term_area.width > 0 {
-            let _ = controller.resize(term_area.height, term_area.width);
-        }
+    if let Some(controller) = context.controller.as_mut()
+        && term_area.height > 0
+        && term_area.width > 0
+    {
+        let _ = controller.resize(term_area.height, term_area.width);
     }
 
     if let Some(screen) = context

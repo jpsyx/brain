@@ -227,11 +227,11 @@ impl Materializer {
                 return Ok(());
             }
         };
-        if let Value::Blob { sha256, len } = plan.winner.value {
-            if !staged(ctx, &sha256)? {
-                self.fetch_for(ctx, plan, sha256, len, pass)?;
-                return Ok(());
-            }
+        if let Value::Blob { sha256, len } = plan.winner.value
+            && !staged(ctx, &sha256)?
+        {
+            self.fetch_for(ctx, plan, sha256, len, pass)?;
+            return Ok(());
         }
         // Another name equal under case to this one is refused this pump.
         pass.names.added(&ctx.paths.root, &plan.path);

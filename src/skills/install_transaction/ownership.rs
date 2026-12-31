@@ -133,16 +133,16 @@ pub(super) fn plan(
                 remove_owned(&mut after, path);
             }
         }
-        if legacy.contains_key(&name) {
-            if let Some(content) = rendered.get(&name) {
-                for path in content.keys() {
-                    ensure!(
-                        super::validation::at(&after, path)
-                            .is_none_or(|value| matches!(value, Snapshot::File { .. })),
-                        "legacy generated path collides with non-file: {path}"
-                    );
-                    remove_owned(&mut after, path);
-                }
+        if legacy.contains_key(&name)
+            && let Some(content) = rendered.get(&name)
+        {
+            for path in content.keys() {
+                ensure!(
+                    super::validation::at(&after, path)
+                        .is_none_or(|value| matches!(value, Snapshot::File { .. })),
+                    "legacy generated path collides with non-file: {path}"
+                );
+                remove_owned(&mut after, path);
             }
         }
         if let Some(content) = rendered.get(&name) {

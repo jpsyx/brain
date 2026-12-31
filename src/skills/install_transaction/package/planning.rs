@@ -9,10 +9,10 @@ pub(super) fn plan(
     package: ManagedWorkspacePackage,
     version: &InstallVersion,
 ) -> Result<Plan> {
-    if package.instructions.is_none() {
-        if let Some(previous) = previous {
-            check_owned(identity, previous)?;
-        }
+    if package.instructions.is_none()
+        && let Some(previous) = previous
+    {
+        check_owned(identity, previous)?;
     }
     let mut plan = ownership::plan(identity, previous, package.skills, version)?;
 

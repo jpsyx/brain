@@ -69,13 +69,13 @@ pub fn run(args: &ContactsArgs, context: &CommandContext) -> Result<()> {
             list.pretty,
         ),
         Some(ContactsAction::Find(find)) => {
-            if let Some(field) = &find.field {
-                if !crate::contacts::model::SEARCH_FIELDS.contains(&field.as_str()) {
-                    bail!(
-                        "--field must be one of {}",
-                        crate::contacts::model::SEARCH_FIELDS.join(", ")
-                    );
-                }
+            if let Some(field) = &find.field
+                && !crate::contacts::model::SEARCH_FIELDS.contains(&field.as_str())
+            {
+                bail!(
+                    "--field must be one of {}",
+                    crate::contacts::model::SEARCH_FIELDS.join(", ")
+                );
             }
             emit(
                 &contacts::search(root, &find.query, find.field.as_deref())?,

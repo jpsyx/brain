@@ -69,13 +69,13 @@ pub fn create_archive(directory: &Path) -> Result<PathBuf> {
         .and_then(|name| name.to_str())
         .ok_or_else(|| anyhow::anyhow!("The directory needs a UTF-8 name"))?;
     let destination = directory.join(format!("{name}.zip"));
-    if let Ok(metadata) = fs::symlink_metadata(&destination) {
-        if !metadata.is_file() {
-            bail!(
-                "ZIP destination is not a regular file: {}",
-                destination.display()
-            );
-        }
+    if let Ok(metadata) = fs::symlink_metadata(&destination)
+        && !metadata.is_file()
+    {
+        bail!(
+            "ZIP destination is not a regular file: {}",
+            destination.display()
+        );
     }
     let pending = Pending(directory.join(format!(".brain-share-{}.tmp", uuid::Uuid::new_v4())));
     let file = OpenOptions::new()

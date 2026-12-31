@@ -136,10 +136,10 @@ impl Ledger {
             })?;
             for row in rows {
                 let (path, name) = row?;
-                if let Some(kind) = PendingKind::parse(&name).filter(|kind| kinds.contains(kind)) {
-                    if !found.contains_key(&(path.clone(), kind)) {
-                        stale.push((path, name));
-                    }
+                if let Some(kind) = PendingKind::parse(&name).filter(|kind| kinds.contains(kind))
+                    && !found.contains_key(&(path.clone(), kind))
+                {
+                    stale.push((path, name));
                 }
             }
         }

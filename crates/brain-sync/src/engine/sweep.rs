@@ -110,10 +110,10 @@ pub(super) fn sweep(ledger: &mut Ledger, paths: &Paths) -> anyhow::Result<()> {
 fn needed(ledger: &Ledger) -> anyhow::Result<(BTreeSet<Digest>, BTreeSet<Digest>)> {
     let mut install = BTreeSet::new();
     for target in ledger.dirty()? {
-        if let Some(best) = winner(&ledger.candidates(&target)?) {
-            if let Value::Blob { sha256, .. } = best.value {
-                install.insert(sha256);
-            }
+        if let Some(best) = winner(&ledger.candidates(&target)?)
+            && let Value::Blob { sha256, .. } = best.value
+        {
+            install.insert(sha256);
         }
     }
     let mut upload = BTreeSet::new();

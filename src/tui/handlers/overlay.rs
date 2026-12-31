@@ -337,10 +337,10 @@ pub(crate) fn handle_link_picker_key(app: &mut App, k: &crossterm::event::KeyEve
         // A bare digit is a direct jump-and-open on that numbered row,
         // mirroring the brain menu's numbered selection.
         KeyCode::Char(c) if !ctrl && c.is_ascii_digit() => {
-            if let Some(n) = c.to_digit(10) {
-                if picker.select_number(n as usize) {
-                    app.open_selected_link();
-                }
+            if let Some(n) = c.to_digit(10)
+                && picker.select_number(n as usize)
+            {
+                app.open_selected_link();
             }
         }
         KeyCode::Enter => app.open_selected_link(),

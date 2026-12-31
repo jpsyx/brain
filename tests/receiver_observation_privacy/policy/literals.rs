@@ -60,14 +60,12 @@ pub(super) fn source_privacy_violations(
         }) {
             violations.push("non-generic URL host");
         }
-        if reject_bare_hosts {
-            if let Some(host) = bare_host(&literal, &HOST) {
-                if !(is_reserved_host(host.value)
-                    || host.may_be_filename && looks_like_filename(host.value))
-                {
-                    violations.push("non-generic host");
-                }
-            }
+        if reject_bare_hosts
+            && let Some(host) = bare_host(&literal, &HOST)
+            && !(is_reserved_host(host.value)
+                || host.may_be_filename && looks_like_filename(host.value))
+        {
+            violations.push("non-generic host");
         }
         if IPV4
             .find_iter(&literal)
