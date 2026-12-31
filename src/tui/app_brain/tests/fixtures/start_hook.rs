@@ -57,10 +57,6 @@ impl StartHook {
         }
     }
 
-    pub(in crate::tui::app_brain::tests) fn is_running(&mut self) -> bool {
-        self.0.try_wait().unwrap().is_none()
-    }
-
     pub(in crate::tui::app_brain::tests) fn finish(self) {
         let output = self.0.wait_with_output().unwrap();
         assert!(

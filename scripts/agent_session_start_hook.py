@@ -531,7 +531,7 @@ def _claim_native(grant: dict, session_id: str) -> tuple[str, dict | None]:
     _close_ownership(opened)
 
 
-def _bind_native(grant: dict, session_id: str, previous: str | None, receipt: dict) -> None:
+def _bind_native(grant: dict, session_id: str, previous: str | None, receipt: dict) -> bool | None:
   """A stale receipt cannot change the current ID or release any old claim."""
   if not _binding_proof(grant, session_id, receipt):
     return
@@ -564,6 +564,8 @@ def _bind_native(grant: dict, session_id: str, previous: str | None, receipt: di
       conn.execute("COMMIT")
   except sqlite3.Error as error:
     _raise_if_busy(error)
+    if _is_busy(error):
+      return False
   finally:
     _close_ownership(opened)
 
@@ -926,7 +928,8 @@ def _start_skill(lock_fd, lifecycle_dir, launch, session_id, pid, attempt):
 def _try_to_bind(patience, bind) -> bool:
   """False only while another writer has the machine record and time is left."""
   try:
-    patience.attempt(_bind_native, *bind)
+    if patience.attempt(_bind_native, *bind) is False:
+      _hook_log("session-start", "binding-record-busy")
     return True
   except _RecordBusy:
     return False
@@ -944,6 +947,7 @@ def _finish_binding(patience, bind, acquire, release, authorized) -> None:
     try:
       acquire()
     except sqlite3.Error:
+      _hook_log("session-start", "binding-workspace-busy")
       return
     try:
       bound = not authorized() or _try_to_bind(patience, bind)

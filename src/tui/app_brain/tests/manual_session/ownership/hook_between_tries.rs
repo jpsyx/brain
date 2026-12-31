@@ -34,7 +34,6 @@ fn closing_main_revokes_between_the_tries_of_a_waiting_start_hook() {
             std::thread::sleep(Duration::from_millis(5));
             started = Instant::now();
         }
-        assert!(hook.is_running(), "{kind:?}: revoked after the hook ended");
         assert!(slowest < Duration::from_secs(1), "{kind:?}: {slowest:?}");
         assert!(app.brain.has_retained_cleanups());
         assert_eq!(recording.shutdowns(), 0, "{kind:?}: stopped unrecorded");

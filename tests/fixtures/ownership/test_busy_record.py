@@ -117,11 +117,11 @@ class BusyRecord(unittest.TestCase):
           check(self.launch(frontend=frontend, role=role, channel=channel))
 
   @contextlib.contextmanager
-  def waiting(self, launch, hook, step="_claim_native", session="new", mode="IMMEDIATE"):
+  def waiting(self, launch, hook, step="_claim_native", session="new", mode="IMMEDIATE", setup=""):
     """Yield while the real hook waits for a writer that this process holds."""
     for name in ("reached", "go"):
       pathlib.Path(launch.dir, name).unlink(missing_ok=True)
-    running = self.pool.submit(launch._run, hook, session, instrument=pause_at(step),
+    running = self.pool.submit(launch._run, hook, session, instrument=setup + pause_at(step),
                                source="startup", last_assistant_message="hi", turn_id="t")
     until(lambda: running.done() or pathlib.Path(launch.dir, "reached").exists())
     launch.record.execute(f"BEGIN {mode}")
@@ -341,6 +341,25 @@ class BusyRecord(unittest.TestCase):
     launch, waited = self.stay_busy(STOP, "old", "manual")
     self.assertEqual((launch.refusal, launch.answered), (None, True))
     self.assertTrue(4.5 < waited < 7.5, waited)
+
+  def gave_up(self, launch):
+    logs = pathlib.Path(launch.dir, ".cache/brain/logs")
+    lines = "".join(path.read_text() for path in logs.glob("*__hook__*"))
+    return [line.split("reason=")[1].split()[0] for line in lines.splitlines() if "reason=binding-" in line]
+
+  def test_a_start_that_gives_up_on_its_binding_says_which_lock_stayed_busy(self):
+    short = "hook._Patience.WAIT = 0.5\n"
+    for role in ("manual", "skill"):
+      with self.subTest(role=role, busy="record"):
+        launch = self.launch(role=role)
+        with self.waiting(launch, START, "_bind_native", setup=short) as running:
+          running.result()
+        self.assertEqual(self.gave_up(launch), ["binding-record-busy"])
+    launch = self.launch()
+    with self.waiting(launch, START, "_bind_native", setup=short) as running:
+      with self.boundary(launch):
+        running.result()
+    self.assertEqual(self.gave_up(launch), ["binding-workspace-busy"])
 
   def test_a_writer_that_follows_the_claim_cannot_make_it_look_older(self):
     # The workspace refuses `busy`, so this Start must drop the claim it just

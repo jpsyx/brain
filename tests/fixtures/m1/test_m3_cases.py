@@ -77,12 +77,12 @@ class CaseTests(unittest.TestCase):
     def test_only_what_names_the_case_may_be_killed(self) -> None:
         listing = """\
     1     1 /sbin/launchd
-   20    20 /x/brain __agent-guard /tmp/case-a/home/b.guards/n.lock /tmp/case-a/home/live /bin/sh -c claude
+   20    20 /x/brain __agent-guard /tmp/case-a/brain-home/b.guards/n.lock /tmp/case-a/brain-home/live /bin/sh -c claude
    21    20 claude --resume one
    30    30 somebody else, with a process ID that this case recorded
    31    30 their child
    40    39 /bin/sh /tmp/case-a/tools/open http://127.0.0.1
-   50    50 /x/brain __agent-guard /tmp/case-b/home/b.guards/n.lock /tmp/case-b/home/live /bin/sh -c claude
+   50    50 /x/brain __agent-guard /tmp/case-b/brain-home/b.guards/n.lock /tmp/case-b/brain-home/live /bin/sh -c claude
    51    50 claude
 """
         left = left_behind(listing, "case-a", {20, 30})

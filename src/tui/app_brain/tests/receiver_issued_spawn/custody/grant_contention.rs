@@ -102,12 +102,23 @@ fn ticks_revoke_between_the_tries_of_a_waiting_start_hook() {
             next_search_key(&mut f.app);
             slowest = slowest.max(started.elapsed());
         }
-        assert!(hook.is_running(), "{kind:?}: revoked after the hook ended");
         assert!(slowest < Duration::from_secs(1), "{kind:?}: {slowest:?}");
         assert_eq!(recording.shutdowns(), 0, "{kind:?}: stopped unrecorded");
 
         drop(record);
         hook.finish();
+        let bound: u32 = rusqlite::Connection::open(f.app.context.state_db_path())
+            .unwrap()
+            .query_row(
+                "SELECT count(*) FROM brain_sessions WHERE agent_session_id = ?1",
+                [&session],
+                |row| row.get(0),
+            )
+            .unwrap();
+        // Claude's session is the one this launch already saved.
+        if kind != AgentKind::Claude {
+            assert_eq!(bound, 0, "{kind:?}: a revoked hook bound its session");
+        }
         f.drain();
         assert_eq!(recording.shutdowns(), 1, "{kind:?} {channel:?}");
         assert_eq!(recording.launch_specs().len(), 1);

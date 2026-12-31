@@ -3,8 +3,12 @@ use super::*;
 use crate::ownership::schema::RecordError;
 
 /// Nothing may be cleaned up on the word of a record that contradicts itself.
-fn stays_protected_until_restored(home: &tempfile::TempDir, mine: &Ownership, restore: &str) {
-    let damaged = std::fs::read(&mine.record_file().path).unwrap();
+fn stays_protected_until_restored(
+    home: &tempfile::TempDir,
+    mine: &Ownership,
+    damaged: &[u8],
+    restore: &str,
+) {
     assert!(matches!(
         Record::open(home.path(), owned::BOOT).unwrap().contents(),
         Err(RecordError::Damaged(_))
@@ -20,12 +24,18 @@ fn stays_protected_until_restored(home: &tempfile::TempDir, mine: &Ownership, re
 
 #[test]
 fn missing_claim_storage_revokes_grant_and_retains_exact_cleanup_until_restored() {
+    let mut damaged = Vec::new();
     let (home, mine) = grant_wait(|_home, mine| {
         let conn = rusqlite::Connection::open(&mine.record_file().path).unwrap();
         conn.execute_batch("ALTER TABLE claims RENAME TO saved_claims")
             .unwrap();
+        damaged = std::fs::read(&mine.record_file().path).unwrap();
     });
-    stays_protected_until_restored(&home, &mine, "ALTER TABLE saved_claims RENAME TO claims");
+    stays_protected_until_restored(
+        &home,
+        &mine,
+        &damaged,
+        "ALTER TABLE saved_claims RENAME TO claims");
     assert_eq!(
         states(&home),
         [(Some("a".to_owned()), LaunchState::Spawning)]
@@ -36,6 +46,7 @@ fn missing_claim_storage_revokes_grant_and_retains_exact_cleanup_until_restored(
 
 #[test]
 fn missing_exact_claim_revokes_grant_and_retains_exact_cleanup_until_restored() {
+    let mut damaged = Vec::new();
     let (home, mine) = grant_wait(|_home, mine| {
         let conn = rusqlite::Connection::open(&mine.record_file().path).unwrap();
         conn.execute_batch(
@@ -43,10 +54,12 @@ fn missing_exact_claim_revokes_grant_and_retains_exact_cleanup_until_restored() 
              DELETE FROM claims WHERE native_id = 'a'",
         )
         .unwrap();
+        damaged = std::fs::read(&mine.record_file().path).unwrap();
     });
     stays_protected_until_restored(
         &home,
         &mine,
+        &damaged,
         "INSERT INTO claims SELECT * FROM saved_claims",
     );
     assert_eq!(
@@ -77,6 +90,7 @@ fn malformed_claim_revokes_grant_before_spawn() {
 
 #[test]
 fn a_claim_moved_to_another_launch_refuses_spawn_and_preserves_the_other_custody() {
+    let mut damaged = Vec::new();
     let (home, mine) = grant_wait(|_home, mine| {
         let mut other = mine
             .claim(owned::identity(
@@ -89,10 +103,12 @@ fn a_claim_moved_to_another_launch_refuses_spawn_and_preserves_the_other_custody
         let conn = rusqlite::Connection::open(&mine.record_file().path).unwrap();
         conn.execute_batch("UPDATE claims SET launch_nonce = 'other' WHERE native_id = 'a'")
             .unwrap();
+        damaged = std::fs::read(&mine.record_file().path).unwrap();
     });
     stays_protected_until_restored(
         &home,
         &mine,
+        &damaged,
         "UPDATE claims SET launch_nonce = (SELECT launch_nonce FROM launches WHERE native_id = 'a')
          WHERE native_id = 'a'",
     );

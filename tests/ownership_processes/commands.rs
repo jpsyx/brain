@@ -3,7 +3,7 @@
 use std::collections::BTreeMap;
 use std::fs;
 use std::path::{Path, PathBuf};
-use std::process::Command;
+use std::process::{Command, Stdio};
 use std::time::Instant;
 
 use super::{WAIT, helper::Tui, output};
@@ -14,6 +14,7 @@ fn brain(home: &Path, arguments: &[&str]) -> (i32, String) {
     let mut command = Command::new(env!("CARGO_BIN_EXE_brain"));
     command
         .args(arguments)
+        .stdin(Stdio::null())
         .env("HOME", home)
         .env_remove("XDG_CONFIG_HOME")
         .env_remove("BRAIN_WORKSPACE")

@@ -489,14 +489,18 @@ older TUI that finds a live newer server never starts its own.
 
 **After a server restart.** Every TUI elects or finds the new server, then
 registers with the same `lease_id`. A delayed heartbeat or unregister carries an
-old generation or lease ID and changes nothing. Running agents are not touched. A
+old generation or lease ID and changes nothing. Running agents are not touched,
+except receiver work issued but not yet adopted (see Receiver readiness). A
 TUI whose record is lost would be refused, so it neither starts nor joins a
 server. It takes no messages until the computer restarts.
 
 **Receiver readiness.** The receiver starts a new job, ordinary or recovery, only
 when its TUI is registered with the current server, startup recovery for the
 workspace has finished, **and** the ownership record is still this boot's one. A
-running job continues, and committed answers are still delivered.
+running job continues, and committed answers are still delivered. The exception
+is receiver work whose agent launch was issued but not yet adopted when
+registration was lost: it is stopped and, after cleanup, reports unavailable,
+even if registration returns at once.
 
 **Quitting.**
 

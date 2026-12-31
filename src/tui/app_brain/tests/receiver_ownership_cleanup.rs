@@ -47,7 +47,7 @@ fn final_quit_waits_for_receiver_cancellation_and_answer_cleanup() {
                     );
                 }
                 app.tick_receiver();
-                assert_eq!(app.receiver.pending_answer_controller_cleanups(), 1);
+                assert!(app.receiver.pending_answer_controller_cleanups() == 1);
             } else {
                 app.close_receiver_tab(app.brain.projected_handles()[0]);
                 assert!(app.receiver.is_cleanup_pending());
@@ -67,7 +67,7 @@ fn final_quit_waits_for_receiver_cancellation_and_answer_cleanup() {
                 "ordered quit returned while cleanup was blocked"
             );
             assert_eq!(transport.shutdowns(), 2);
-            assert_eq!(app.receiver.pending_answer_controller_cleanups(), 0);
+            assert!(app.receiver.pending_answer_controller_cleanups() == 0);
             assert!(owned_launches(&temporary).is_empty());
             assert!(mine.leave().unwrap().is_empty());
         }
@@ -126,17 +126,16 @@ fn responsive_cleanup(answer: bool) {
                 });
                 assert!(
                     pending,
-                    "{kind:?} {channel:?} maintenance={maintenance}: receiver cleanup lost custody; queue={} active={} shutdowns={} delivery={rows:?}",
-                    app.receiver.pending_answer_controller_cleanups(),
+                    "{kind:?} {channel:?} maintenance={maintenance}: receiver cleanup lost custody; active={} shutdowns={}",
                     app.receiver.active_durable_run().is_some(),
                     first.shutdowns()
                 );
-                assert_eq!(rows.len(), 1);
+                assert!(rows.len() == 1);
                 if answer {
                     assert!(matches!(rows[0].1.as_str(), "ready" | "delivering"));
                     assert!(rows[0].2.contains("durable answer"));
                 } else {
-                    assert_eq!(rows[0].1, "cleanup-gated");
+                    assert!(rows[0].1 == "cleanup-gated");
                 }
                 assert_eq!(owned_launches(&temporary)[0].launch_nonce, original);
                 if let Some(artifact) = artifact.as_ref() {
@@ -190,22 +189,20 @@ fn settle_cleanup(
         std::thread::yield_now();
     }
     assert_eq!(first.launch_specs().len(), 1);
-    assert_eq!(
-        db.receiver_job(job_id).unwrap().unwrap().state(),
-        if answer {
-            ReceiverJobState::Done
-        } else {
-            ReceiverJobState::AnswerReady
-        }
-    );
-    assert_eq!(delivery_rows(app, job_id).len(), 1);
+    let settled = if answer {
+        ReceiverJobState::Done
+    } else {
+        ReceiverJobState::AnswerReady
+    };
+    assert!(db.receiver_job(job_id).unwrap().unwrap().state() == settled);
+    assert!(delivery_rows(app, job_id).len() == 1);
     if !answer {
-        assert_eq!(delivery_rows(app, job_id)[0].1, "ready");
+        assert!(delivery_rows(app, job_id)[0].1 == "ready");
     }
     if let Some(artifact) = artifact {
         assert!(!artifact.exists());
     }
-    assert_eq!(app.receiver.pending_answer_controller_cleanups(), 0);
+    assert!(app.receiver.pending_answer_controller_cleanups() == 0);
     assert!(!app.receiver.is_cleanup_pending());
 }
 

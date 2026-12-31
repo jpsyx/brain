@@ -1731,7 +1731,11 @@ Each ready TUI registers a validated live lease, heartbeats it, recovers the
 shared process after a crash, and unregisters on orderly shutdown. A waiting
 message starts only while the shared server has this TUI registered. If the
 server disappears, the message waits until the TUI has registered again, and
-that wait costs it no attempt; an answer that is already running continues. Only
+that wait costs it no attempt; an answer that is already running continues. The
+exception is a job whose agent launch Brain had already issued but not yet
+adopted when registration was lost: Brain stops it and, after cleanup, reports
+it unavailable, even if registration returns at once. An adopted run and a
+committed reply continue. Only
 an interrupted answer that Brain is starting again cannot wait longer than its
 five-minute recovery window. A quit first stops new messages, then
 stops the agents, and unregisters last. Provider

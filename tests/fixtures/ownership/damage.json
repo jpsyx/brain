@@ -39,6 +39,11 @@
     "preparing launch": "UPDATE launches SET state = 'claimed', agent_pid = NULL, agent_started = NULL",
     "spawning launch": "UPDATE launches SET state = 'spawning', agent_pid = NULL, agent_started = NULL",
     "reserved Main": "UPDATE launches SET role = 'main', state = 'reserved', agent_pid = NULL, agent_started = NULL",
+    "main role": "UPDATE launches SET role = 'main'",
+    "additional role": "UPDATE launches SET role = 'additional'",
+    "skill role": "UPDATE launches SET role = 'skill'",
+    "email role": "UPDATE launches SET role = 'email'",
+    "sms role": "UPDATE launches SET role = 'sms'",
     "abandoned launch": "DELETE FROM claims; DELETE FROM launches"
   }
 }

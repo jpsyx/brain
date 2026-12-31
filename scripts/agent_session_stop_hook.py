@@ -651,7 +651,7 @@ def _claim_native(grant: dict, session_id: str) -> tuple[str, dict | None]:
     _close_ownership(opened)
 
 
-def _bind_native(grant: dict, session_id: str, previous: str | None, receipt: dict) -> None:
+def _bind_native(grant: dict, session_id: str, previous: str | None, receipt: dict) -> bool | None:
   """A stale receipt cannot change the current ID or release any old claim."""
   if not _binding_proof(grant, session_id, receipt):
     return
@@ -684,6 +684,8 @@ def _bind_native(grant: dict, session_id: str, previous: str | None, receipt: di
       conn.execute("COMMIT")
   except sqlite3.Error as error:
     _raise_if_busy(error)
+    if _is_busy(error):
+      return False
   finally:
     _close_ownership(opened)
 

@@ -1163,7 +1163,8 @@ record, stop the agent, revoke again and remove the bundle, then confirm the
 exit. `StopState` records whether the agent is already gone, so a retry resumes
 there. `shutdown_interactive` never waits for the grant's lock or the record;
 `shutdown` waits for both. The receiver's `fence_launch_cleanup` reads
-`grant_lock_was_busy` so that a fence always follows the revocation.
+`grant_lock_was_busy` so that a fence never runs while the grant's lock was held
+busy. After any other revocation error the launch can still be fenced.
 
 For Main and Additional tabs, `app_manual_session/issued.rs` checks the pending
 key, generation, and admitted tab before registering or claiming the workspace
@@ -3141,9 +3142,9 @@ without modifying or removing it.
 
 **TUI integration**
 
-`AppInit` and
-`AppContext` carry the shared optional `Ownership`; immutable config refresh
-preserves it, and production startup always supplies it. `controller_for_transport`
+`AppInit` and `AppContext` carry the shared optional `Ownership`; immutable
+config refresh preserves it, and production startup always supplies it.
+`controller_for_transport`
 and the separate recovery controller both receive it. Manual requests name Main
 (`Brain`) or the Additional title, skill requests name the configured title, and
 both receiver paths name `Email` or `SMS`. Recovery retains its persisted frontend,
@@ -3165,8 +3166,7 @@ final current-owner read before a guard-stop request and the later clearing
 transaction, so damage after an earlier snapshot cannot authorize either action. The
 shared validator scans claim content once per transaction; targeted reads do not
 decode every TUI or launch. Registration additionally decodes all TUI and launch
-rows
-before inserting its TUI in the same immediate transaction. The final spawn
+rows before inserting its TUI in the same immediate transaction. The final spawn
 barrier validates integrity and compares the published row, original preparation,
 and exact conversation claim in one read snapshot. Process and guard probes
 remain outside transactions.
@@ -4313,4 +4313,6 @@ pi and delegated receiver bridges accept the same grant version.
 
 - **Change log (2026-12-31, 0.128.41, F58 follow-up)** A Stop that waits for the machine record now remembers the first grant it read and stops if that grant is replaced, as Start does. Previously a new grant generation between two tries still let it claim, and a manual Stop also published its answer and receipt under the new grant.
 
-- **Change log (2026-12-31, 0.128.42, F58)** Stopping a launch from the event loop no longer waits for the lock its hooks share with grant revocation, at either of the two revocations. A held lock keeps the controller, bundle, lease and registration for a later tick, without stopping the agent early or twice. It has its own error type, so real workspace failures are still reported. An ordinary receiver launch is fenced only once its grant is revoked. Previously one busy `state.db` writer could stall a tab close, a deferred Main open or a receiver tick for five seconds. Added `controller/stop.rs`, `bundle/retire.rs` and `bundle/grant/boundary.rs`.
+- **Change log (2026-12-31, 0.128.42, F58)** Stopping a launch from the event loop no longer waits for the lock its hooks share with grant revocation, at either of the two revocations. A held lock keeps the controller, bundle, lease and registration for a later tick, without stopping the agent early or twice. It has its own error type, so real workspace failures are still reported. An ordinary receiver launch is not fenced while its grant's lock is held busy. Previously, at the grant revocation, one busy `state.db` writer could stall a tab close, a deferred Main open or a receiver tick for five seconds. Other `state.db` writes on those paths can still wait. Added `controller/stop.rs`, `bundle/retire.rs` and `bundle/grant/boundary.rs`.
+
+- **Change log (2026-12-31, 0.128.43, F58/F69)** A Start hook that gives up binding its session now logs which lock stayed busy. The description of receiver launches interrupted by a lost registration, and of the receiver fence, now matches the code.

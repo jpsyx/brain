@@ -3068,8 +3068,9 @@ workspace registration. At the first revocation the agent is left running; at th
 second it is already stopped, and a retry does not stop it again. Any other
 revocation failure is still returned as an error. Receiver ticks, failed launches
 and recoveries use the same call for every frontend, and an ordinary launch is
-fenced only after its grant is revoked. `shutdown`, used by quit and by launch
-workers, still waits up to 5 seconds for each lock.
+never fenced while its grant's lock was held busy. `shutdown`, used by quit and
+by launch workers, still waits: up to 5 seconds for `state.db`, and with no
+timeout for a skill's `grant.lock`, which is a blocking `flock`.
 
 An explicit open that finds Main's attached child already gone can wait
 through a busy ownership stop. The controller exposes the retained lease's
@@ -3216,8 +3217,9 @@ Brain needs to revoke the launch, which is `state.db`'s writer or a skill's
   one the hook read first, in Start and in Stop. It also rereads the owner lock,
   receipt, exact PID, saved mapping or receiver registration, and target row.
   After a revocation or a new grant generation, the hook writes nothing.
-- **Same total wait.** A transaction still waits up to 5 seconds for its own lock
-  and up to 5 seconds for the record. A record that stays busy ends as before: an
+- **Same total wait.** The turn and the hook's own lock share one wait of up to 5
+  seconds, so a hook that used it all on the turn has only about 120 ms left for
+  `state.db`. The record then gets up to 5 seconds of its own. A record that stays busy ends as before: an
   `unavailable` refusal, or the exact-receipt fallback.
 - **Hooks keep their order.** While no lock is held, a later hook of the same
   launch could overtake. Waiting hooks therefore take turns with a `flock` on the

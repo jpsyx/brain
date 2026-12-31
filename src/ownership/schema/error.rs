@@ -7,8 +7,9 @@ pub enum RecordError {
     Busy,
     /// Unsafe path, foreign owner, newer schema, or not a database.
     Damaged(String),
-    /// This boot had a record, and the file at its path is not that one. What
-    /// it protected is unknown, so nothing may be claimed until the next boot.
+    /// This boot had a record, and either its file or the private note naming
+    /// it no longer matches. Nothing may be claimed until the original pair is
+    /// back or the computer restarts.
     Lost,
     /// Anything that may pass, such as a busy file.
     Unavailable(String),

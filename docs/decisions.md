@@ -8856,8 +8856,8 @@ generation could adopt the authority of a later one.
 
 The gap is 120 ms because a rival waiting in SQLite may sleep 100 ms between
 polls. A shorter gap could pass unnoticed every time. A rival that does not wait
-at all can still land on a 25 ms try, so the revoking side retries, as the next
-section describes.
+at all can still land on a 25 ms try. Only such a caller needs to retry, as the
+next section describes; a caller that waits in SQLite gets in during a gap.
 
 Holding the lock used to keep one launch's hooks in order as well. A separate
 turn on the lifecycle directory now does that. It is a courtesy between hooks and
@@ -8906,3 +8906,18 @@ again while its agent runs.
 Quitting still waits for both locks. Nothing is left to stay responsive for, and
 the workspace must not be released before cleanup ends. Launch workers wait too,
 because they run off the event loop.
+
+## Historical qualifier for the partial F49 entries (2026-12-31)
+
+The entries above marked partial F49 describe the tree at the time each was
+written. Since then, deferred status and abandonment cleanup, title and
+reservation updates, interactive manual and Skill close, receiver cleanup, the
+final spawn custody for manual, ordinary receiver and recovery launches, a
+pending local stop and an explicit Main reopen have been completed. The hooks
+now make short tries, and a stop on the event loop tries the grant's lock once.
+
+These baseline paths are still synchronous or dormant. Retrying or replacing a
+manual session (`retry_manual_session`) waits for the old controller to shut
+down. The final ordered quit waits. Ordinary receiver and cancellation writes to
+`state.db`, such as `reconcile_receiver_delivery_state` called from
+`src/tui/app_brain/receiver/dispatch.rs`, can still wait up to 5 seconds.
