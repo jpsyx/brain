@@ -3452,8 +3452,11 @@ workspace and tab title so it can be closed there. Private tab titles and full
 release addresses are shown in the error UI but omitted from diagnostic logs.
 A lost or damaged original record refuses TUI startup and further agent launches
 until the original authority is restored or the computer restarts; Brain never
-creates a replacement for that boot.
-This includes unreadable ownership rows and missing or malformed claim storage.
+creates a replacement for that boot. A record whose own ID was changed, removed or
+duplicated is lost in the same way, also for a TUI that was already open. Agents
+that are running continue and can still be stopped from their tab.
+Startup and launches are also refused for unreadable ownership rows and missing or
+malformed claim storage.
 Status reports damaged claim storage, or a recorded conversation whose claim is
 missing, as damaged, and server registration refuses it. An open TUI detects it
 during maintenance, holds new receiver work, and keeps existing conversations

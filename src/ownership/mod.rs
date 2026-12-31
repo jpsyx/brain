@@ -28,6 +28,8 @@ mod decision_tests;
 #[cfg(test)]
 mod evidence_tests;
 #[cfg(test)]
+mod identity_tests;
+#[cfg(test)]
 mod lost_record_tests;
 #[cfg(test)]
 mod process_tests;

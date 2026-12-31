@@ -3549,7 +3549,9 @@ conversation across all workspaces on this computer (schema `PRAGMA user_version
   `(dev, ino)` so `RecordFile::require_current` (called before and after every
   short transaction) fails with `RecordError::Lost` once the path no longer
   names that exact file. A copy has another inode; a new file reusing an inode
-  has another `record_id`.
+  has another `record_id`. `meta` must hold exactly one row, with that ID. Opening
+  the record and every transaction on it check this and otherwise fail with
+  `RecordError::Lost`.
 - **The witness note:** `~/.config/brain/ownership/<boot-id>.json`, stored
   outside `~/.cache` and not moved by `XDG_CONFIG_HOME`, serialized by
   `~/.config/brain/ownership/lock`. It holds
@@ -3562,8 +3564,8 @@ conversation across all workspaces on this computer (schema `PRAGMA user_version
     first use.
   - `record: "<identity>"` matching that exact file: normal open.
   - Missing or replaced database file, missing/unreadable/symlinked/unrecognized
-    note, or mismatched `meta.record_id`: `RecordError::Lost` (never replaced
-    until the next boot).
+    note, or a `meta` table with no row, another `record_id` or more than one
+    row: `RecordError::Lost` (never replaced until the next boot).
 - **Permissions and safety:** `~/.cache/brain/ownership` and
   `~/.config/brain/ownership` are mode `0700` owned by the effective user; the
   database, witness note, and witness lock are mode `0600`, regular files with

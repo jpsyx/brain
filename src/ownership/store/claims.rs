@@ -30,8 +30,7 @@ impl Record {
         conversation: Option<&NativeConversation>,
         expected: Expected<'_>,
     ) -> Result<ClaimOutcome, RecordError> {
-        self.checked_mut(|conn| {
-            let transaction = super::write_transaction(conn)?;
+        self.transact(|transaction| {
             if let Expected::Replace(owner) = expected
                 && !delete_launch(
                     &transaction,
@@ -73,8 +72,7 @@ impl Record {
         conversation: &NativeConversation,
         nonce: &str,
     ) -> Result<ClaimOutcome, RecordError> {
-        self.checked_mut(|conn| {
-            let transaction = super::write_transaction(conn)?;
+        self.transact(|transaction| {
             let launch_exists: bool = transaction.query_row(
                 "SELECT EXISTS (SELECT 1 FROM launches WHERE launch_nonce = ?1)",
                 [nonce],
@@ -104,8 +102,7 @@ impl Record {
 
     /// Delete a launch and its claims, if it is still at `revision`.
     pub fn clear(&mut self, nonce: &str, revision: i64) -> Result<bool, RecordError> {
-        self.checked_mut(|conn| {
-            let transaction = super::write_transaction(conn)?;
+        self.transact(|transaction| {
             let cleared = delete_launch(&transaction, nonce, revision)?;
             transaction.commit()?;
             Ok(cleared)

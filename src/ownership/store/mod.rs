@@ -11,7 +11,7 @@ pub use read::Contents;
 
 use rusqlite::{Connection, Transaction, TransactionBehavior};
 
-use crate::ownership::schema::{Record, RecordError};
+use crate::ownership::schema::{Record, RecordError, RecordFile};
 
 impl Record {
     fn read_checked<T>(
@@ -19,8 +19,7 @@ impl Record {
         read: impl FnOnce(&Connection) -> Result<T, RecordError>,
     ) -> Result<T, RecordError> {
         self.checked(|conn| {
-            let transaction = conn.unchecked_transaction()?;
-            read::validate_integrity(&transaction)?;
+            let transaction = begin(conn, &self.file, TransactionBehavior::Deferred)?;
             let result = read(&transaction)?;
             transaction.commit()?;
             Ok(result)
@@ -32,16 +31,31 @@ impl Record {
         write: impl FnOnce(&Connection) -> Result<T, RecordError>,
     ) -> Result<T, RecordError> {
         self.checked(|conn| {
-            let transaction = write_transaction(conn)?;
+            let transaction = begin(conn, &self.file, TransactionBehavior::Immediate)?;
             let result = write(&transaction)?;
             transaction.commit()?;
             Ok(result)
         })
     }
+
+    /// For a write that decides itself whether and when to commit.
+    fn transact<T>(
+        &mut self,
+        write: impl FnOnce(Transaction<'_>) -> Result<T, RecordError>,
+    ) -> Result<T, RecordError> {
+        self.checked_mut(|conn, file| write(begin(conn, file, TransactionBehavior::Immediate)?))
+    }
 }
 
-fn write_transaction(conn: &Connection) -> Result<Transaction<'_>, RecordError> {
-    let transaction = Transaction::new_unchecked(conn, TransactionBehavior::Immediate)?;
+/// The only way into a transaction here. A connection outlives what it was opened
+/// on, so each one first proves that this is still the record, and an intact one.
+fn begin<'conn>(
+    conn: &'conn Connection,
+    file: &RecordFile,
+    behavior: TransactionBehavior,
+) -> Result<Transaction<'conn>, RecordError> {
+    let transaction = Transaction::new_unchecked(conn, behavior)?;
+    file.require_identity(&transaction)?;
     read::validate_integrity(&transaction)?;
     Ok(transaction)
 }

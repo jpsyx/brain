@@ -14,7 +14,9 @@ use super::recovery::{Reach, Settled};
 use super::release::{Released, Target};
 use super::schema::{Record, RecordError, record_path};
 use super::service::Scope;
-use super::test_support::{BOOT, WitnessLoss, computer, identity, ownership, run, tui};
+use super::test_support::{
+    BOOT, IdentityLoss, WitnessLoss, computer, identity, ownership, run, tui,
+};
 use crate::agent::AgentKind;
 
 const TUI_PID: u32 = 1_999_999_998;
@@ -26,6 +28,7 @@ enum Change {
     Replace,
     Advance,
     Witness(WitnessLoss),
+    Identity(IdentityLoss),
     Damage(&'static str),
 }
 
@@ -50,6 +53,10 @@ impl ProcessProbe for ChangeOnProbe {
                     *self.damaged.lock().unwrap() = Some(std::fs::read(path).unwrap());
                 }
                 Change::Witness(loss) => loss.apply(&self.home),
+                Change::Identity(loss) => {
+                    loss.apply(&self.home);
+                    *self.damaged.lock().unwrap() = Some(std::fs::read(path).unwrap());
+                }
                 Change::Remove => std::fs::remove_file(path).unwrap(),
                 Change::Replace => {
                     let copy = path.with_extension("replacement");
@@ -230,6 +237,21 @@ fn guard_stops_recheck_the_witness_after_the_final_probe() {
     ] {
         for loss in WitnessLoss::ALL {
             exercise(caller, Change::Witness(loss));
+        }
+    }
+}
+
+#[test]
+fn guard_stops_recheck_the_identity_in_the_record_after_the_final_probe() {
+    for caller in [
+        Caller::Release,
+        Caller::Refusal,
+        Caller::Recovery,
+        Caller::Bulk,
+        Caller::Claim,
+    ] {
+        for loss in IdentityLoss::ALL {
+            exercise(caller, Change::Identity(loss));
         }
     }
 }

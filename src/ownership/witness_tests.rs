@@ -60,6 +60,15 @@ fn a_used_record_is_never_replaced() {
             .execute("DELETE FROM meta", [])
             .unwrap();
     });
+    // Two IDs name no record, even if one or both are the right one.
+    for second in ["SELECT record_id FROM meta", "VALUES ('other')"] {
+        is_lost_after(|record, _| {
+            rusqlite::Connection::open(record)
+                .unwrap()
+                .execute(&format!("INSERT INTO meta (record_id) {second}"), [])
+                .unwrap();
+        });
+    }
 }
 
 #[test]

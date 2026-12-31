@@ -53,8 +53,7 @@ impl Record {
         nonce: &str,
         published: &mut Option<LaunchRow>,
     ) -> Result<(), RecordError> {
-        self.checked_mut(|conn| {
-            let transaction = super::write_transaction(conn)?;
+        self.transact(|transaction| {
             let missing =
                 || RecordError::Unavailable("this launch is no longer recorded".to_owned());
             if !advance(&transaction, tui, nonce, LaunchState::Spawning)? {
@@ -115,8 +114,7 @@ impl Record {
 
     /// Delete our own launch and everything it claims.
     pub fn release(&mut self, tui: TuiId, nonce: &str) -> Result<bool, RecordError> {
-        self.checked_mut(|conn| {
-            let transaction = super::write_transaction(conn)?;
+        self.transact(|transaction| {
             let revision = transaction.query_row(
                 "SELECT revision FROM launches WHERE launch_nonce = ?1 AND tui_id = ?2",
                 params![nonce, tui.to_string()],
@@ -139,8 +137,7 @@ impl Record {
         {
             return Ok(false);
         }
-        self.checked_mut(|conn| {
-            let transaction = super::write_transaction(conn)?;
+        self.transact(|transaction| {
             let matches = super::read::launch(&transaction, &expected.launch_nonce)?
                 .is_some_and(|owner| owner.launch == *expected);
             let cleared =
@@ -168,8 +165,7 @@ impl Record {
         }
         let nonce = &expected.launch_nonce;
         let bound = &receipt.conversation;
-        self.checked_mut(|conn| {
-            let transaction = super::write_transaction(conn)?;
+        self.transact(|transaction| {
             let settled = transaction.execute(
                 "DELETE FROM claims WHERE launch_nonce = ?1
                  AND frontend = ?3

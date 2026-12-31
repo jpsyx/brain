@@ -8535,6 +8535,25 @@ probe. No new authority is granted: the established exact binding-receipt
 exception still permits only the already-bound conversation to complete, while
 all ownership writes require the record and note together.
 
+## Why every ownership transaction reads the record's own ID (M3)
+
+The inode and the note prove which file a connection opened, not what is in it
+now. Opening a record compared the ID in `meta`, but a connection opened earlier
+never looked again. After `meta` was changed, emptied or duplicated, a fresh
+process reported `Lost` while an open TUI kept claiming, starting and settling
+agents in the same file.
+
+The check runs inside each transaction. A check before it could pass and then
+wait for another writer that changes the ID. It counts rows as well, because
+reading only the first row accepts a second identity. A lost ID is `Lost`, not
+damaged, since the record can no longer prove that it is this boot's record.
+
+`RecordFile::require_current` does not include it. The TUI calls that check on its
+own thread, where a query could wait for another process's lock. The TUI therefore
+learns of this loss from its next maintenance or ownership operation. Older rows
+restored into the same file under the same ID cannot be told apart this way, and
+Brain does not claim to detect them.
+
 ## Claim integrity belongs to every ownership boundary (M3)
 
 Registration and downgrade already validated claim keys, values, and references,

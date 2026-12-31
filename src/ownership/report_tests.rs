@@ -285,6 +285,17 @@ fn a_machine_without_a_record_or_with_an_unusable_one_is_reported_and_left_alone
     );
 
     let path = record_path(home.path(), BOOT);
+    for loss in super::test_support::IdentityLoss::ALL {
+        loss.apply(home.path());
+        let before = std::fs::read(&path).unwrap();
+        let (state, text) = shown();
+        assert_eq!(state, RecordState::Lost, "{loss:?}");
+        assert!(text.contains("no other one can start until you restart this computer"));
+        assert_eq!(std::fs::read(&path).unwrap(), before);
+        super::test_support::restore_identity(home.path());
+        assert_ne!(shown().0, RecordState::Lost, "{loss:?}");
+    }
+
     std::fs::write(
         &path,
         b"not a database, and long enough to be read as one....",

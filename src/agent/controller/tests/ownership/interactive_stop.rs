@@ -105,3 +105,31 @@ fn a_lost_or_damaged_record_still_stops_the_transport_without_becoming_contentio
         assert_eq!(std::fs::read(kept).unwrap(), before);
     }
 }
+
+#[test]
+fn a_record_that_lost_its_identity_still_lets_an_owned_agent_stop() {
+    for loss in owned::IdentityLoss::ALL {
+        let home = tempfile::tempdir().unwrap();
+        let mine = owner(&home, "brain");
+        let (controller, recording, workspace, actor) = controller();
+        let mut controller = controller.with_ownership(Some(mine.clone()));
+        controller
+            .launch(
+                &request(workspace, actor, resume("conversation"))
+                    .with_session_role(SessionRole::Additional, "Taxes"),
+            )
+            .unwrap();
+        loss.apply(home.path());
+        let before = std::fs::read(&mine.record_file().path).unwrap();
+
+        assert!(controller.shutdown_interactive().unwrap(), "{loss:?}");
+
+        assert!(recording.events().contains(&Event::Shutdown));
+        assert!(!controller.has_pending_cleanup());
+        assert_eq!(
+            std::fs::read(&mine.record_file().path).unwrap(),
+            before,
+            "{loss:?}"
+        );
+    }
+}

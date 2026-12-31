@@ -389,7 +389,9 @@ running continue, but no other one can start until you restart this computer."
   the original database file and a safe authority note naming its exact identity.
   A retained connection cannot keep granting authority after the note alone is
   lost. Final spawn, guard-stop, cleanup and server re-registration checks use
-  the same boundary, without a process probe or writer-lock wait.
+  the same boundary, without a process probe or writer-lock wait. Each transaction
+  also requires the record's own ID, exactly once, before it reads or writes an
+  owner. The UI's cached check reads only files.
 - **An agent's hook.** The launch grant carries the record's identity and fixed
   home/boot path. Hooks derive that boot's note from this captured path, never
   ambient home settings, and check it alongside the pinned record before and

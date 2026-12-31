@@ -2524,6 +2524,15 @@ receiver worker tests use the same damage cases. Stop-boundary fixtures introduc
 damage after a valid snapshot during a process probe, require no stop request or
 database mutation, and use a zero-wait writer to verify probes run outside
 transactions.
+`ownership::identity_tests` keeps the file and the note but changes, removes,
+repeats or adds to the ID inside the record. Every read and write of a connection
+opened earlier must then report `Lost` and leave the file's bytes alone. One case
+commits the loss from another connection while a claim waits for the lock, which a
+check before the transaction would miss. Controls write the same ID again and
+lose the note and the ID separately. The same losses are applied during every
+guard-stop probe and the grant wait, and to status, receiver admission and an
+interactive stop, which must still work. A TUI test holds an exclusive lock on the
+database to prove that the UI's own check reads only files.
 These cases use isolated short homes under `/tmp`; no provider is launched.
 Historically, the partial F49 responsiveness fixtures gate a status reader and hold an exclusive
 ownership writer while dispatching the next real search key. They cover stale
@@ -2747,7 +2756,7 @@ means that nothing was left behind.
 | Competing claims | `one_of_two_processes_wins_each_conversation`: both orders, then 40 races |
 | Late events | `late_writes_of_a_replaced_launch_change_nothing`. Late server requests in `tests/server_lifecycle/recovery.rs`. Late hook events in `tests/fixtures/ownership/{test_hooks,test_start_attempts}.py` |
 | Switching conversations | `ownership::rotation_tests`, and `tests/fixtures/ownership/{test_receipts,test_pending_recovery}.py`, which end the hook between its steps |
-| Lost record | `a_fresh_process_cannot_claim_after_the_record_was_lost`: the file deleted, replaced by its own copy, and gone with its folder, each with an owner, an uncertain launch, an open TUI and a new one. `a_lost_record_is_named_and_no_command_replaces_it`. In one process: `ownership::{witness_tests,lost_record_tests}` |
+| Lost record | `a_fresh_process_cannot_claim_after_the_record_was_lost`: the file deleted, replaced by its own copy, and gone with its folder, each with an owner, an uncertain launch, an open TUI and a new one. `a_lost_record_is_named_and_no_command_replaces_it`. In one process: `ownership::{witness_tests,lost_record_tests,identity_tests}` |
 | Process identity | `ownership::{process_tests,decision_tests,evidence_tests}`: another process with the ID, the same second, an unreadable answer, no guard |
 | The guard | `tests/agent_guard.rs` |
 | Crash points | `a_killed_tui_keeps_exactly_what_cannot_be_proven`: killed while claimed, spawning, running and stopping |

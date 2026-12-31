@@ -71,6 +71,54 @@ pub(crate) fn original_witness(home: &Path) -> Vec<u8> {
     std::fs::read(super::witness::witness_path(home, BOOT)).unwrap()
 }
 
+/// The record stops naming itself, while its file and note stay the same.
+#[derive(Clone, Copy, Debug)]
+pub(crate) enum IdentityLoss {
+    Changed,
+    Removed,
+    Repeated,
+    Ambiguous,
+}
+
+impl IdentityLoss {
+    pub(crate) const ALL: [Self; 4] = [
+        Self::Changed,
+        Self::Removed,
+        Self::Repeated,
+        Self::Ambiguous,
+    ];
+
+    pub(crate) const fn sql(self) -> &'static str {
+        match self {
+            Self::Changed => "UPDATE meta SET record_id = 'another'",
+            Self::Removed => "DELETE FROM meta",
+            Self::Repeated => "INSERT INTO meta SELECT record_id FROM meta",
+            Self::Ambiguous => "INSERT INTO meta (record_id) VALUES ('another')",
+        }
+    }
+
+    pub(crate) fn apply(self, home: &Path) {
+        edit_record(home, self.sql());
+    }
+}
+
+/// Put back the one ID that the note still names.
+pub(crate) fn restore_identity(home: &Path) {
+    let note: serde_json::Value = serde_json::from_slice(&original_witness(home)).unwrap();
+    let (id, _) = note["record"].as_str().unwrap().rsplit_once(':').unwrap();
+    edit_record(
+        home,
+        &format!("BEGIN; DELETE FROM meta; INSERT INTO meta (record_id) VALUES ('{id}'); COMMIT"),
+    );
+}
+
+pub(crate) fn edit_record(home: &Path, sql: &str) {
+    rusqlite::Connection::open(super::schema::record_path(home, BOOT))
+        .unwrap()
+        .execute_batch(sql)
+        .unwrap();
+}
+
 /// This computer as recovery, release and status see it.
 pub(crate) fn computer(home: &Path) -> Home {
     Home {

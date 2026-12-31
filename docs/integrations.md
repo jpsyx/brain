@@ -3092,7 +3092,8 @@ answer keeps its independent delivery and controller cleanup.
 
 The same storage validation applies to status, server re-registration, receiver
 maintenance, protection checks, recovery, and all ownership mutations. Each read
-or write transaction checks claim keys, values, orphan references, and the exact
+or write transaction first requires the record's own ID, exactly once, as both
+hooks do. It then checks claim keys, values, orphan references, and the exact
 claim behind each recorded launch conversation once. Final
 stop authorization and clearing revalidate after process probes, which remain
 outside SQLite transactions. Damaged storage cannot authorize a new server lease,

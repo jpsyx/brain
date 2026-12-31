@@ -11,8 +11,7 @@ impl Record {
         change: &Change,
         active: impl FnOnce() -> bool,
     ) -> Result<bool, RecordError> {
-        self.checked_mut(|conn| {
-            let transaction = super::write_transaction(conn)?;
+        self.transact(|transaction| {
             let current = super::read::launch(&transaction, &expected.launch_nonce)?;
             let completed = if !current.is_some_and(|owner| owner.launch == *expected) {
                 false

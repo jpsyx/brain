@@ -1,4 +1,5 @@
 use super::*;
+use crate::ownership::schema::RecordError;
 use std::os::unix::fs::OpenOptionsExt as _;
 
 #[test]
@@ -24,6 +25,27 @@ fn a_replaced_record_during_the_grant_wait_refuses_spawn() {
         std::fs::rename(&mine.record_file().path, &removed).unwrap();
         std::fs::copy(removed, &mine.record_file().path).unwrap();
     });
+}
+
+#[test]
+fn an_identity_lost_during_the_grant_wait_refuses_spawn_and_keeps_cleanup_until_restored() {
+    for loss in owned::IdentityLoss::ALL {
+        let (home, mine) = grant_wait(|home, _mine| loss.apply(home.path()));
+        let before = std::fs::read(&mine.record_file().path).unwrap();
+        assert!(
+            matches!(mine.maintain(|_| None), Err(RecordError::Lost)),
+            "{loss:?}"
+        );
+        assert_eq!(std::fs::read(&mine.record_file().path).unwrap(), before);
+
+        owned::restore_identity(home.path());
+        assert_eq!(
+            states(&home),
+            [(Some("a".to_owned()), LaunchState::Spawning)]
+        );
+        mine.maintain(|_| None).unwrap();
+        assert!(states(&home).is_empty());
+    }
 }
 
 pub(super) fn grant_wait(

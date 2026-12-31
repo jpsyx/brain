@@ -559,6 +559,47 @@ mod tests {
     }
 
     #[test]
+    fn a_record_that_lost_its_identity_stops_receiver_admission_until_it_is_restored() {
+        for loss in owned::IdentityLoss::ALL {
+            let home = tempfile::tempdir().unwrap();
+            let (mut work, told) = told_after(&home, |_| loss.apply(home.path()));
+            assert!(!work.record_is_usable(), "{loss:?}");
+            assert_eq!(told, [RecordError::Lost.to_string()], "{loss:?}");
+
+            owned::restore_identity(home.path());
+            let workspace = super::super::test_support::workspace(home.path());
+            let now = Instant::now() + MAINTENANCE * 2;
+            let mut told = work.poll_maintenance(&workspace, now, Vec::new);
+            wait_for(|| {
+                let notice = work.poll_maintenance(&workspace, now, Vec::new);
+                if notice.is_some() {
+                    told = notice;
+                }
+                work.maintenance.is_none()
+            });
+            assert!(work.record_is_usable(), "{loss:?}");
+            assert_eq!(told, None, "{loss:?}");
+        }
+    }
+
+    #[test]
+    fn the_ui_check_never_waits_for_the_database() {
+        let home = tempfile::tempdir().unwrap();
+        let mine = owned::ownership(home.path(), "brain", true, std::process::id());
+        let mut work = OwnershipWork::start(None);
+        work.ownership = Some(mine);
+        owned::IdentityLoss::Changed.apply(home.path());
+        let writer = rusqlite::Connection::open(crate::ownership::schema::record_path(
+            home.path(),
+            owned::BOOT,
+        ))
+        .unwrap();
+        writer.execute_batch("BEGIN EXCLUSIVE").unwrap();
+        // Maintenance reads the database and finds out. This only reads files.
+        assert!(work.record_is_usable());
+    }
+
+    #[test]
     fn damaged_claim_storage_stops_receiver_admission_after_maintenance() {
         for (name, sql) in crate::ownership::claim_storage_tests::damage() {
             let home = tempfile::tempdir().unwrap();

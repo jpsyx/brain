@@ -5,7 +5,7 @@ use std::os::unix::fs::{MetadataExt as _, OpenOptionsExt as _, PermissionsExt as
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
-use rusqlite::{Connection, DatabaseName, OpenFlags, OptionalExtension as _, TransactionBehavior};
+use rusqlite::{Connection, DatabaseName, OpenFlags, TransactionBehavior};
 
 use super::error::RecordError;
 use super::fs::{
@@ -83,11 +83,32 @@ impl RecordFile {
 
     /// Require the original file and its boot's safe, matching authority note.
     /// Uses only filesystem reads, with no lock wait, database query or process probe.
+    /// So it does not see an identity lost inside the file: every transaction
+    /// checks that itself.
     pub fn require_current(&self) -> Result<(), RecordError> {
         self.require_file()?;
         match witness::read(&self.home, &self.boot_id)? {
             Witness::Names(identity) if identity == self.identity => Ok(()),
             _ => Err(RecordError::Lost),
+        }
+    }
+
+    /// The database must hold the ID that its note names, once, and no other.
+    /// Only the transaction that asks may rely on the answer.
+    pub(in crate::ownership) fn require_identity(
+        &self,
+        conn: &Connection,
+    ) -> Result<(), RecordError> {
+        let (record_id, _) = self.identity.rsplit_once(':').ok_or(RecordError::Lost)?;
+        let named: bool = conn.query_row(
+            "SELECT COUNT(*) = 1 AND MAX(record_id) IS ?1 FROM meta",
+            [record_id],
+            |row| row.get(0),
+        )?;
+        if named {
+            Ok(())
+        } else {
+            Err(RecordError::Lost)
         }
     }
 
@@ -182,7 +203,7 @@ impl Record {
         }
         // An immediate transaction can start alongside a reader that would
         // prevent commit. Release the exclusive lock before any guard waits.
-        writable.checked_mut(|conn| {
+        writable.checked_mut(|conn, _| {
             conn.transaction_with_behavior(TransactionBehavior::Exclusive)?
                 .rollback()?;
             if !conn.is_autocommit() {
@@ -193,8 +214,7 @@ impl Record {
             Ok(())
         })?;
         // A competing writer may have finished while SQLite waited for the lock.
-        let (record_id, _) = identity.rsplit_once(':').ok_or(RecordError::Lost)?;
-        require_record_id(&writable.conn, record_id)?;
+        writable.file.require_identity(&writable.conn)?;
         if witness::read(home, boot_id)? != Witness::Names(identity) {
             return Err(RecordError::Lost);
         }
@@ -271,7 +291,7 @@ impl Record {
         identity: &str,
     ) -> Result<Self, RecordError> {
         let path = record_path(home, boot_id);
-        let (record_id, number) = identity.rsplit_once(':').ok_or(RecordError::Lost)?;
+        let (_, number) = identity.rsplit_once(':').ok_or(RecordError::Lost)?;
         let found = match fs::symlink_metadata(&path) {
             Err(error)
                 if matches!(
@@ -314,7 +334,7 @@ impl Record {
         if schema != OWNERSHIP_SCHEMA_VERSION {
             return Err(RecordError::Damaged(format!("ownership schema {schema}")));
         }
-        require_record_id(&conn, record_id)?;
+        file.require_identity(&conn)?;
         // It may have been replaced between the look at the file and its opening.
         file.require_current()?;
         Ok(Self { conn, file })
@@ -334,25 +354,15 @@ impl Record {
 
     pub(in crate::ownership) fn checked_mut<T>(
         &mut self,
-        run: impl FnOnce(&mut Connection) -> Result<T, RecordError>,
+        run: impl FnOnce(&mut Connection, &RecordFile) -> Result<T, RecordError>,
     ) -> Result<T, RecordError> {
         self.file.require_current()?;
-        let value = run(&mut self.conn)?;
+        let value = run(&mut self.conn, &self.file)?;
         #[cfg(test)]
         crate::ownership::spawning_tests::after_record_operation();
         self.file.require_current()?;
         Ok(value)
     }
-}
-
-fn require_record_id(conn: &Connection, record_id: &str) -> Result<(), RecordError> {
-    let own: Option<String> = conn
-        .query_row("SELECT record_id FROM meta", [], |row| row.get(0))
-        .optional()?;
-    if own.as_deref() != Some(record_id) {
-        return Err(RecordError::Lost);
-    }
-    Ok(())
 }
 
 fn connect(path: &Path, mode: OpenFlags) -> rusqlite::Result<Connection> {
