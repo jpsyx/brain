@@ -63,38 +63,6 @@ def until(condition, seconds=20):
     time.sleep(0.005)
 
 
-@contextlib.contextmanager
-def boundary(launch):
-  """The lock Rust takes to revoke this launch: a skill's grant.lock, or the workspace writer."""
-  if launch.role == "skill":
-    path = os.path.join(launch.lifecycle, "grant.lock")
-    descriptor = os.open(path, os.O_RDWR | os.O_CREAT, 0o600)
-    end = time.monotonic() + PROMPT
-    try:
-      while True:
-        try:
-          fcntl.flock(descriptor, fcntl.LOCK_EX | fcntl.LOCK_NB)
-          break
-        except BlockingIOError:
-          if time.monotonic() > end:
-            raise AssertionError("a waiting hook held grant.lock") from None
-          time.sleep(0.005)
-      yield
-    finally:
-      os.close(descriptor)
-    return
-  conn = sqlite3.connect(launch.state_path, timeout=PROMPT, isolation_level=None)
-  try:
-    try:
-      conn.execute("BEGIN IMMEDIATE")
-    except sqlite3.OperationalError as error:
-      raise AssertionError(f"a waiting hook held the workspace writer: {error}") from None
-    yield
-    conn.execute("COMMIT")
-  finally:
-    conn.close()
-
-
 class BusyRecord(unittest.TestCase):
   def setUp(self):
     self.pool = concurrent.futures.ThreadPoolExecutor()
@@ -105,6 +73,42 @@ class BusyRecord(unittest.TestCase):
     self.addCleanup(launch.close)
     launch.start("old")
     return launch
+
+  @contextlib.contextmanager
+  def boundary(self, launch):
+    """The lock Rust takes to revoke this launch: a skill's grant.lock, or the workspace writer."""
+    if launch.role == "skill":
+      descriptor = os.open(os.path.join(launch.lifecycle, "grant.lock"), os.O_RDWR | os.O_CREAT, 0o600)
+      try:
+        self.take("grant.lock", lambda: fcntl.flock(descriptor, fcntl.LOCK_EX | fcntl.LOCK_NB))
+        yield
+      finally:
+        os.close(descriptor)
+      return
+    conn = sqlite3.connect(launch.state_path, timeout=PROMPT, isolation_level=None)
+    try:
+      self.take("the workspace writer", lambda: conn.execute("BEGIN IMMEDIATE"))
+      yield
+      conn.execute("COMMIT")
+    finally:
+      conn.close()
+
+  def take(self, name, lock):
+    """Take a lock within `PROMPT`. A failure names its case and how long the hook kept the lock."""
+    began, late = time.monotonic(), False
+    while True:
+      try:
+        lock()
+        break
+      except (BlockingIOError, sqlite3.OperationalError) as error:
+        waited = time.monotonic() - began
+        late = late or waited >= PROMPT
+        if waited > 10 * PROMPT:
+          raise AssertionError(f"{self._subtest or self}: a waiting hook held {name} for over {waited:.2f}s: {error}") from None
+        time.sleep(0.005)
+    if late:
+      held = time.monotonic() - began
+      raise AssertionError(f"{self._subtest or self}: a waiting hook held {name} for {held:.2f}s, limit {PROMPT}s")
 
   def each(self, check, **case):
     for frontend in FRONTENDS:
@@ -141,7 +145,7 @@ class BusyRecord(unittest.TestCase):
     def check(launch):
       with self.waiting(launch, hook, step, mode=mode) as running:
         record = list(launch.record.iterdump())
-        with boundary(launch):
+        with self.boundary(launch):
           self.assertFalse(running.done(), "the hook gave up instead of waiting")
           os.unlink(os.path.join(launch.lifecycle, "grant.json"))
           before = self.everything(launch)
@@ -169,7 +173,7 @@ class BusyRecord(unittest.TestCase):
       for step in ("_claim_native", "_bind_native"):
         def check(launch):
           with self.waiting(launch, START, step, mode=mode):
-            with boundary(launch):
+            with self.boundary(launch):
               pass
           receipt = json.loads(self.files(launch)["binding-receipt.json"])
           self.assertEqual((receipt["session_id"], launch.claims, launch.current), ("new", ["new"], "new"))
@@ -184,7 +188,7 @@ class BusyRecord(unittest.TestCase):
     for mode in ("IMMEDIATE", "EXCLUSIVE"):
       def check(launch):
         with self.waiting(launch, STOP, session="old", mode=mode):
-          with boundary(launch):
+          with self.boundary(launch):
             pass
         self.assertEqual((launch.claims, launch.refusal, launch.answered), (["old"], None, launch.role != "skill"))
 
@@ -194,22 +198,70 @@ class BusyRecord(unittest.TestCase):
     launch = self.launch()
     record = list(launch.record.iterdump())
     with self.waiting(launch, START):
-      with boundary(launch):
+      with self.boundary(launch):
         pass
       launch.state.execute("UPDATE brain_sessions SET locked_pid = NULL")
       before = self.everything(launch)
     self.assertEqual((list(launch.record.iterdump()), self.everything(launch)), (record, before))
 
-  def test_a_start_never_claims_under_a_replaced_grant(self):
+  def test_no_hook_claims_under_a_replaced_grant(self):
     for role in ("manual", "skill"):
-      with self.subTest(role=role):
-        launch = self.launch(role=role)
-        record = list(launch.record.iterdump())
-        with self.waiting(launch, START):
-          with boundary(launch):
-            launch.write_grant(generation=2)
-            before = self.everything(launch)
-        self.assertEqual((list(launch.record.iterdump()), self.everything(launch)), (record, before))
+      for hook, session in ((START, "new"), (STOP, "new"), (STOP, "old")):
+        with self.subTest(role=role, hook=hook, session=session):
+          launch = self.launch(role=role)
+          record = list(launch.record.iterdump())
+          with self.waiting(launch, hook, session=session):
+            with self.boundary(launch):
+              launch.write_grant(generation=2)
+              before = self.everything(launch)
+          self.assertEqual((list(launch.record.iterdump()), self.everything(launch)), (record, before))
+          self.assertFalse(launch.answered)
+
+  def test_a_stop_without_its_workspace_never_claims_under_a_replaced_grant(self):
+    launch = self.launch()
+    os.rename(launch.state_path, launch.state_path + ".saved")
+    os.mkdir(launch.state_path)
+    record, before = list(launch.record.iterdump()), self.files(launch)
+    launch.record.execute("BEGIN IMMEDIATE")
+    # Its first try finds the record busy, so the hook pauses between two tries.
+    running = self.pool.submit(launch._run, STOP, "new", instrument=pause_at("time.sleep"))
+    until(lambda: running.done() or pathlib.Path(launch.dir, "reached").exists())
+    self.assertFalse(running.done(), "the hook gave up instead of waiting")
+    launch.write_grant(generation=2)
+    launch.record.execute("ROLLBACK")
+    pathlib.Path(launch.dir, "go").write_text("")
+    running.result()
+    self.assertEqual((list(launch.record.iterdump()), self.files(launch)), (record, before))
+
+  def test_a_stop_that_loses_its_workspace_while_waiting_still_knows_its_first_grant(self):
+    launch = self.launch()
+    record = list(launch.record.iterdump())
+    with self.waiting(launch, STOP) as running:
+      with self.boundary(launch):
+        launch.write_grant(generation=2)
+        before = self.files(launch)
+        launch.record.execute("ROLLBACK")
+        # The workspace stays busy for the hook's whole wait.
+        running.result()
+    self.assertEqual((list(launch.record.iterdump()), self.files(launch)), (record, before))
+
+  def test_a_stop_never_publishes_a_pending_receipt_under_a_replaced_grant(self):
+    launch = self.launch()
+    receipt = pathlib.Path(launch.lifecycle, "binding-receipt.json")
+    old = receipt.read_bytes()
+    launch.start("new")
+    pending = {"launch_nonce": "n1", "from_session_id": "old", "to_session_id": "new",
+               "binding": json.loads(receipt.read_bytes())}
+    with self.waiting(launch, STOP):
+      with self.boundary(launch):
+        launch.write_grant(generation=2)
+        receipt.write_bytes(old)
+        path = pathlib.Path(launch.lifecycle, "binding-receipt.pending.json")
+        path.write_text(json.dumps(pending))
+        path.chmod(0o600)
+        before = self.everything(launch)
+    self.assertEqual(self.everything(launch), before)
+    self.assertFalse(launch.answered)
 
   def test_a_waiting_start_keeps_a_refusal_that_appeared_meanwhile(self):
     for role in ("manual", "skill"):
@@ -217,7 +269,7 @@ class BusyRecord(unittest.TestCase):
         launch = self.launch(role=role)
         notice = pathlib.Path(launch.lifecycle, "binding-refused.json")
         with self.waiting(launch, START):
-          with boundary(launch):
+          with self.boundary(launch):
             notice.write_text(json.dumps({"launch_nonce": "n1", "session_id": "later", "reason": "conflict"}))
             notice.chmod(0o600)
         self.assertEqual((launch.claims, launch.refusal["session_id"]), (["new"], "later"))

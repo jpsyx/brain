@@ -791,14 +791,15 @@ def _turn_grant() -> dict | None:
   return grant
 
 
-def _protect_turn(session_id: str) -> bool:
+def _protect_turn(session_id: str, first: dict | None) -> bool:
   """Hold the conversation of a finished turn, in case its start event never came.
 
+  A grant other than the `first` one this hook read authorizes nothing here.
   It never changes which conversation the tab is saved under: the turn may
   belong to another agent that runs inside this one.
   """
   grant = _turn_grant()
-  if grant is None:
+  if grant is None or grant != first:
     return False
   claim, _ = _claim_native(grant, session_id)
   if claim in ("new", "held"):
@@ -807,11 +808,12 @@ def _protect_turn(session_id: str) -> bool:
   return False
 
 
-def _protect_without_workspace(patience: _Patience, session_id: str) -> bool:
+def _protect_without_workspace(patience: _Patience, session_id: str, first: dict | None) -> bool:
   """Protect a turn while the workspace is unavailable, checking the grant at every try."""
+  grant = first or _turn_grant()
   while True:
     try:
-      return patience.attempt(_protect_turn, session_id)
+      return patience.attempt(_protect_turn, session_id, grant)
     except _RecordBusy:
       time.sleep(_Patience.FREE)
 
@@ -837,7 +839,7 @@ def _protect_skill_session(session_id: str) -> bool:
     while True:
       fcntl.flock(descriptor, fcntl.LOCK_EX)
       try:
-        return patience.attempt(_protect_turn, session_id)
+        return patience.attempt(_protect_turn, session_id, grant)
       except _RecordBusy:
         fcntl.flock(descriptor, fcntl.LOCK_UN)
         time.sleep(_Patience.FREE)
@@ -1028,7 +1030,7 @@ def main() -> None:
     pid = int(pid_raw) if pid_raw.isdigit() else None
     patience = _Patience()
     patience.take_turn(os.environ.get("BRAIN_LIFECYCLE_DIR") or "")
-    protected = None
+    grant = protected = None
     while protected is None:
       try:
         if conn is None:
@@ -1041,14 +1043,18 @@ def main() -> None:
         if conn is not None:
           conn.close()
         conn = None
-        if session_id and not _protect_without_workspace(patience, session_id):
+        if session_id and not _protect_without_workspace(patience, session_id, grant):
           _hook_log("session-stop", "ownership-refused")
         raise
       # Reconcile committed pending proof before lost-record protection needs it.
       # The workspace transaction remains first in the ownership lock order.
-      grant_current = _grant_is_current(launch, pid, response_id, session_id, conn=conn)
+      # A grant replaced since the first try authorizes neither.
+      grant_current = (grant is None or _turn_grant() == grant) and _grant_is_current(
+        launch, pid, response_id, session_id, conn=conn,
+      )
+      grant = grant or _turn_grant()
       try:
-        protected = not session_id or patience.attempt(_protect_turn, session_id)
+        protected = not session_id or patience.attempt(_protect_turn, session_id, grant)
       except _RecordBusy:
         conn.rollback()
         time.sleep(_Patience.FREE)

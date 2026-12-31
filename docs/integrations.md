@@ -3203,9 +3203,9 @@ Brain needs to revoke the launch, which is `state.db`'s writer or a skill's
   SQLite's own busy wait polls at most 100 ms apart, so a waiting revocation gets
   a poll in each gap.
 - **Nothing carries over.** Every try starts from the grant, which must equal the
-  one the first try read. It also rereads the owner lock, receipt, exact PID,
-  saved mapping or receiver registration, and target row. After a revocation or a
-  new grant generation, the hook writes nothing.
+  one the hook read first, in Start and in Stop. It also rereads the owner lock,
+  receipt, exact PID, saved mapping or receiver registration, and target row.
+  After a revocation or a new grant generation, the hook writes nothing.
 - **Same total wait.** A transaction still waits up to 5 seconds for its own lock
   and up to 5 seconds for the record. A record that stays busy ends as before: an
   `unavailable` refusal, or the exact-receipt fallback.
@@ -3246,7 +3246,8 @@ free ID or publishes a conflict for another owner. This path never promotes
 pending proof, changes the saved tab, releases a claim, or publishes completion;
 it uses the existing exact-receipt fallback if the ownership record is lost or
 damaged. No workspace and ownership transactions overlap on this path. It uses
-the same short tries, rereading the grant before each one.
+the same short tries, and each one requires the first grant the hook read, even
+if an earlier try still had its workspace.
 
 Refusal publication and compare-and-clear share a private `binding-refused.lock`
 file. The lock covers only refusal filesystem operations and never acquires a

@@ -25,9 +25,9 @@ def connect(path, *args, **kwargs):
   if path == os.environ['BRAIN_STATE_DB']:
     open_workspaces.add(conn)
   return conn
-def protect(session):
+def protect(session, *args):
   assert not open_workspaces, 'workspace must close before independent protection'
-  return real_protect(session)
+  return real_protect(session, *args)
 sqlite3.connect, hook._protect_turn = connect, protect
 """
 

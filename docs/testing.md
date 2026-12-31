@@ -2682,9 +2682,11 @@ while real Start and Stop hooks wait for it. Another process must then get
 the grant, after which the hook leaves the record, receipt and saved rows
 unchanged. Cases cover the first claim, the final binding and Stop's protection,
 with manual, skill and email/SMS launches on every frontend. Others change the
-grant generation, registration or refusal between tries, overlap two hooks of one
+grant generation (for Start, and for Stop with and without its workspace),
+registration or refusal between tries, overlap two hooks of one
 launch (also between Start's two transactions), and keep the record busy to check
-the total wait and final refusal.
+the total wait and final refusal. When a hook keeps a lock too long, the failure
+names the case and the measured time.
 
 `test_workspace_unavailable.py` extends the missed-Start outcomes to real
 workspace-open failures and injected connection-setup errors, verifying the
