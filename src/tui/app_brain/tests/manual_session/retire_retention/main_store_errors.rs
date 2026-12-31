@@ -178,7 +178,7 @@ fn group_a_b2_transient_release_error_during_startup_failed_and_retry_fresh_stay
         assert_eq!(
             app.services
                 .locked_session_for_instance(app.brain.instance(), &scope),
-            Some(bound.clone())
+            Some(bound)
         );
 
         // Repeat Ctrl+X while release is still failing must stay Closing and never leak lock.

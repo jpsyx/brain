@@ -50,7 +50,7 @@ fn main_normal_exit_closes_into_reservation_without_relaunching_or_moving_select
         assert_eq!(
             app.services
                 .locked_session_for_instance(app.brain.instance(), &scope),
-            Some(rotated_native.clone()),
+            Some(rotated_native),
             "normal Main exit must retain the exact latest rotated lock in reservation"
         );
         assert_eq!(

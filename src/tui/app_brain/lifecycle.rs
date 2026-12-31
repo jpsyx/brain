@@ -43,7 +43,6 @@ impl App {
                 let _ = self.retire_main_session(
                     crate::tui::app_manual_session::MainRetireReason::NormalExit,
                 );
-                true
             }
             ExitedPanel::StartupFailed => {
                 if self.retire_main_session(
@@ -54,7 +53,6 @@ impl App {
                         self.context.agent_kind().label()
                     )));
                 }
-                true
             }
             ExitedPanel::RetryFresh { refused } => {
                 if !self.retire_main_session(
@@ -74,9 +72,9 @@ impl App {
                             .to_owned(),
                     ));
                 }
-                true
             }
         }
+        true
     }
 
     /// End every live agent child before the owning shell drops its transports.

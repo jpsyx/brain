@@ -5,7 +5,7 @@ resolver = "3"
 
 [package]
 name = "brain"
-version = "0.124.29"
+version = "0.124.30"
 edition = "2024"
 rust-version = "1.85"
 description = "Multi-workspace terminal dispatch for notes, tasks, sync, and agent sessions."
@@ -129,6 +129,11 @@ redundant_pub_crate = "allow"
 missing_const_for_fn = "allow"
 too_many_lines = "allow"
 fn_params_excessive_bools = "allow"
+# Tests say `assert!(a == b)` and `assert!(rows.is_empty())` where the values are
+# private: `assert_eq!` prints both sides when it fails. The privacy policy in
+# tests/receiver_observation_privacy/ refuses it there.
+assert_is_empty = "allow"
+manual_assert_eq = "allow"
 
 [profile.release]
 lto = "thin"
