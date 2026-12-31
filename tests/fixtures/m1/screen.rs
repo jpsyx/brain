@@ -27,7 +27,7 @@ impl Screen {
     pub fn resize(&mut self, rows: u16, cols: u16) {
         self.rows = rows;
         self.cols = cols;
-        self.parser.set_size(rows, cols);
+        self.parser.screen_mut().set_size(rows, cols);
     }
 
     #[must_use]
@@ -46,7 +46,7 @@ impl Screen {
                     if contents.is_empty() {
                         line.push(' ');
                     } else {
-                        line.push_str(&contents);
+                        line.push_str(contents);
                     }
                 } else {
                     line.push(' ');

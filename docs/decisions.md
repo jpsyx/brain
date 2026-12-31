@@ -299,8 +299,8 @@ when the guard connection closes or its process exits, so a crashed writer
 cannot leave a stale lock and a guard cannot unlink a replacement owner's
 path. A stable PID sidecar supports typed timeout diagnostics and is likewise
 never removed. This reuses Brain's existing direct `rusqlite` dependency,
-preserves the Rust 1.85 MSRV, and avoids a `create_new` PID-file protocol whose
-stale-file reaping has unavoidable path replacement races.
+preserves the minimum Rust version, and avoids a `create_new` PID-file protocol
+whose stale-file reaping has unavoidable path replacement races.
 
 ## Why failed workspace creation preserves every created directory
 
@@ -308,7 +308,7 @@ A create invocation can record each path for which its `create_dir` call
 succeeded, but a later path-based identity check cannot prove that the same
 object will still be present when `remove_dir` performs its own lookup. Another
 actor can replace an empty directory between those two operations. Safe Rust
-1.85 standard-library APIs do not couple that verification and deletion
+1.88 standard-library APIs do not couple that verification and deletion
 atomically, so automatic cleanup could delete the other actor's replacement.
 
 Brain therefore never deletes created directories after a later provisioning
@@ -5944,7 +5944,7 @@ the current scope, so it is the one action the picker's entries cannot answer
 and the one that re-walks. `root::ascend` still ceilings it at the brain root,
 so widening can never leave the workspace.
 
-## Why `tui-tree-widget`, pinned to 0.23.1
+## Why `tui-tree-widget`
 
 The widget is **state-only**, which is the whole reason to take it: `TreeState`
 exposes `key_up`/`key_down`/`key_left`/`key_right`, `open`/`close`/`toggle`, and
@@ -5958,15 +5958,12 @@ Rejected alternatives:
 - **`ratatui-explorer`** — not a tree at all but a single-directory list you
   `cd` in and out of, and it owns its own filesystem reads, input handling, and
   theme. That duplicates `entry`, `open_target`, and `keymap` and would give
-  brain a second, differently-behaved idea of what a directory contains. It also
-  wants crossterm 0.29 against our 0.28.
+  brain a second, differently-behaved idea of what a directory contains.
 - **Hand-rolling it** — roughly 150 lines of flattening, opened-set bookkeeping,
   and scroll math that the widget already provides and tests.
 
-The pin is deliberate and should not be bumped casually: `0.24` moved to
-`ratatui-core 0.1` + `ratatui-widgets 0.3`, the ratatui 0.30 split, which this
-crate has not taken. `tui-tree-widget` moves to `0.24+` when brain moves to
-ratatui 0.30, not before.
+It moves together with ratatui: `0.24` is built on ratatui 0.30's split crates,
+and each later ratatui line will need its own. See the next section.
 
 **One gotcha, recorded because it costs an hour to rediscover:** `TreeState`'s
 navigation (`key_up`, `key_down`, `select_first`, `select_last`) reads the
@@ -5981,6 +5978,24 @@ The same gotcha is why `input::navigate` restores the previous selection
 whenever a move empties it (see below), and why a test that wants to observe
 where a vertical move *lands* renders the panel once first
 (`tree::input::tests::render_once`) instead of asserting on an unrendered tree.
+
+## Why the terminal crates move together
+
+`ratatui`, `crossterm`, `tui-term`, `tui-tree-widget` and `vt100` name each
+other's types in their public APIs: a tree is drawn into ratatui's `Frame`, the
+agent panel's widget reads a `vt100::Screen`, and brain matches on crossterm's
+`Event`. Two versions of one of them in a build do not fit together, so they
+are upgraded in one change: ratatui 0.30, crossterm 0.29, tui-term 0.3,
+tui-tree-widget 0.24 and vt100 0.16. Both manifests declare Rust 1.88, the
+oldest version that builds that set.
+
+Three corrections came with them, all in the agent panel:
+
+- Text an agent prints as faint is drawn faint. The older emulator dropped it.
+- The block that marks the agent's cursor scrolls away with its line. It used
+  to stay on the same row over the history.
+- A pane scrolled back further than its own height reports one screen of rows.
+  It used to report every row from there to the live end.
 
 ## Why the tree widens only when Explore's target is outside the scope
 

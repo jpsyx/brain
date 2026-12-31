@@ -7,7 +7,7 @@
 //! terminal (headless/CI) so callers fall back gracefully. Kept thin: no
 //! decision logic lives here.
 
-use std::fs::OpenOptions;
+use std::fs::{File, OpenOptions};
 
 use anyhow::Result;
 use crossterm::{
@@ -46,8 +46,8 @@ pub fn run_checklist(mut cl: Checklist) -> Result<Option<Vec<String>>> {
     result
 }
 
-fn run_loop<B: ratatui::backend::Backend>(
-    terminal: &mut Terminal<B>,
+fn run_loop(
+    terminal: &mut Terminal<CrosstermBackend<File>>,
     cl: &mut Checklist,
 ) -> Result<Option<Vec<String>>> {
     loop {

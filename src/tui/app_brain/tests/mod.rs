@@ -67,6 +67,7 @@ mod lifecycle;
 mod manual_session;
 mod overlay_draw;
 mod panel_geometry;
+mod panel_screen;
 mod receiver;
 mod receiver_attachment_worker_support;
 mod receiver_durable_admission;

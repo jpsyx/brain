@@ -1201,7 +1201,7 @@ never project through the compatibility view. `workspace create` creates only
 its requested root after validating the complete registry candidate. It
 tracks every missing root-directory component it creates. If later directory
 creation or registry persistence fails, Brain never deletes those paths:
-safe Rust 1.85 path APIs cannot atomically couple ownership verification with
+safe Rust 1.88 path APIs cannot atomically couple ownership verification with
 deletion. A composed error keeps the original provisioning or persistence
 error as its source and lists only the paths this invocation created, deepest
 first, for manual inspection and cleanup. An `AlreadyExists` result is an
@@ -3157,7 +3157,7 @@ sibling so the two projects share a stack:
 - `signal-hook`: installs safe SIGINT/SIGTERM flags for the shared process.
   The accept loop observes the flag and lets its generation owner remove only
   the matching process record and control socket, without unsafe signal code.
-- `fs2`: provides Rust-1.85-compatible advisory locking for the shared-server
+- `fs2`: provides Rust-1.88-compatible advisory locking for the shared-server
   election mutex and lifecycle log, avoiding unsafe platform calls while
   serializing exact owner reaping, parent-to-child adoption, and complete log
   line appends.
@@ -3232,18 +3232,18 @@ sibling so the two projects share a stack:
   (`src/sync/v2/watch.rs`) uses the same crate with its default features and
   the native backend on every platform, because the v2 runner's periodic
   reconcile covers what FSEvents drops. It adds no crate.
-- `tui-tree-widget` (pinned `0.23.1`) — the brain-directory **tree sub-view**'s
+- `tui-tree-widget` (`0.24`) — the brain-directory **tree sub-view**'s
   widget. It is **state-only**: `TreeState` exposes `key_up`/`key_down`/
   `key_left`/`key_right`, `open`/`close`/`toggle`, and `selected`, with no event
   handling and no filesystem access of its own. That is exactly what lets brain
   keep the walk, the keymap, and every decision in its own pure functions
   (`src/tree/`) and hand the widget nothing but built items and a selection.
-  Pinned to `0.23.x` deliberately: `0.24` moved to `ratatui-core 0.1` +
-  `ratatui-widgets 0.3`, the ratatui 0.30 split, which this crate has not taken.
+  `0.24` is the line built on ratatui 0.30's crates, so it moves together with
+  `ratatui`, `tui-term` and, through `tui-term`, `vt100`.
   The rejected alternatives were `ratatui-explorer` (a single-directory `cd`
   in/out list rather than a tree, which owns its own filesystem reads, input
   handling, and theme — duplicating `entry`, `open_target`, and `keymap` — and
-  wants crossterm 0.29 against our 0.28) and hand-rolling (~150 lines the widget
+  showing a directory its own way) and hand-rolling (~150 lines the widget
   already provides and tests). See [decisions.md](decisions.md).
   One gotcha the tests have to know: `TreeState`'s navigation reads the
   identifier list the widget recorded on its **last render**, so it is inert
@@ -3305,7 +3305,7 @@ App's recurring tick; no cloud IO or compression runs on the event loop.
 The overlay owns the child process group and terminates/reaps it on cancellation
 or shutdown. The result remains visible after automatic clipboard copy.
 
-The new `zip` 6.x dependency (MSRV 1.83, compatible with Brain's 1.85 contract)
+The new `zip` 6.x dependency (MSRV 1.83, compatible with Brain's 1.88 contract)
 enables only the deflate-flate2-zlib-rs feature. It provides portable streaming
 ZIP64 writing, UTF-8 filenames, and explicit member filtering without an
 external zip/Python prerequisite or a hand-written archive format.

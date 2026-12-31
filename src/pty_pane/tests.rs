@@ -339,6 +339,19 @@ fn scroll_up_is_clamped_to_available_scrollback() {
 }
 
 #[test]
+fn a_pane_scrolled_back_past_its_height_still_shows_one_screen_of_rows() {
+    let pty = run_and_settle("seq 1 200", 5, 20);
+
+    pty.scroll_up(50);
+
+    let contents = pty.contents();
+    let rows: Vec<&str> = contents.lines().collect();
+    assert_eq!(rows.len(), 5, "{rows:?}");
+    assert_eq!(rows.first(), Some(&"147"));
+    assert_eq!(rows.last(), Some(&"151"));
+}
+
+#[test]
 fn pty_answers_safe_vt_capability_queries_without_emitting_newlines() {
     let dir = tempfile::tempdir().expect("tempdir");
     let out_file = dir.path().join("reply.txt");

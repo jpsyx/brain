@@ -1,0 +1,166 @@
+//! What an agent prints, as the brain panel draws it.
+
+use ratatui::{
+    Terminal,
+    backend::TestBackend,
+    layout::Position,
+    style::{Color, Modifier},
+};
+
+use super::*;
+use crate::tui::draw::draw;
+
+/// brain's screen, with the keyboard in the brain panel and a program in it.
+struct Screen {
+    app: App,
+    terminal: Terminal<TestBackend>,
+    temporary: tempfile::TempDir,
+}
+
+impl Screen {
+    /// Runs `script` once the panel has its size, and waits for its last word.
+    fn showing(script: &str, last_word: &str) -> Self {
+        let temporary = tempfile::tempdir().expect("a directory");
+        let cli = Cli::parse_from(["tasks"]);
+        let mut app = test_app(&temporary, &cli, AgentKind::Claude);
+        let command = format!("until [ -e go ]; do sleep 0.01; done; {script}; exec sleep 60");
+        let panel = PtyPane::spawn_shell_command_with_env(&command, &[], temporary.path(), 24, 80)
+            .expect("start a program");
+        let controller = panel_controller(&app, panel);
+        app.brain.install_main(controller);
+        app.shell.focus_brain();
+        let terminal = Terminal::new(TestBackend::new(160, 24)).expect("a terminal");
+        let mut screen = Self {
+            app,
+            terminal,
+            temporary,
+        };
+        screen.draw();
+        std::fs::write(screen.temporary.path().join("go"), "").expect("start the script");
+        for _ in 0..1000 {
+            if screen
+                .agent()
+                .snapshot()
+                .expect("a snapshot")
+                .contains(last_word)
+            {
+                screen.draw();
+                return screen;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+        panic!("the program did not print {last_word:?}");
+    }
+
+    fn agent(&mut self) -> &mut AgentController {
+        self.app.brain.main_controller_mut().expect("an agent")
+    }
+
+    fn draw(&mut self) {
+        let position = self.terminal.set_cursor_position(Position::ORIGIN);
+        position.expect("a cursor");
+        self.terminal
+            .draw(|frame| draw(frame, &mut self.app))
+            .expect("draw brain");
+    }
+
+    fn row(&self, row: u16) -> String {
+        let buffer = self.terminal.backend().buffer();
+        (0..buffer.area.width)
+            .map(|column| buffer[(column, row)].symbol())
+            .collect()
+    }
+
+    /// Where `text` starts on the screen.
+    fn find(&self, text: &str) -> Option<Position> {
+        (0..self.terminal.backend().buffer().area.height).find_map(|row| {
+            let line = self.row(row);
+            let column = line[..line.find(text)?].chars().count();
+            Some(Position::new(u16::try_from(column).ok()?, row))
+        })
+    }
+
+    /// The drawn block that marks the agent's cursor.
+    fn cursor_blocks(&self) -> Vec<Position> {
+        let buffer = self.terminal.backend().buffer();
+        buffer
+            .area
+            .positions()
+            .filter(|position| {
+                let cell = &buffer[*position];
+                cell.symbol() == "\u{2588}" && cell.fg == Color::Gray
+            })
+            .collect()
+    }
+
+    /// Where the terminal's own cursor is, or the top left when it is hidden.
+    fn real_cursor(&mut self) -> Position {
+        self.terminal.get_cursor_position().expect("a cursor")
+    }
+}
+
+#[test]
+fn faint_text_is_faint_until_its_reset() {
+    let screen = Screen::showing(
+        r"printf '\033[2mone\033[22m two \033[2mthree\033[0m four'",
+        "four",
+    );
+    let is_faint = |word: &str| {
+        let start = screen.find(word).expect("the word is drawn");
+        screen.terminal.backend().buffer()[start]
+            .modifier
+            .contains(Modifier::DIM)
+    };
+
+    assert_eq!(
+        ["one", "two", "three", "four"].map(is_faint),
+        [true, false, true, false]
+    );
+}
+
+/// 60 numbered rows, and a prompt below them.
+const NUMBERED_ROWS: &str = "seq -f 'row %02g' 1 60; printf prompt";
+
+#[test]
+fn a_view_scrolled_back_a_little_shows_the_history_above_the_screen() {
+    let mut screen = Screen::showing(NUMBERED_ROWS, "prompt");
+    let last = screen.find("row 60").expect("the last row");
+    let first = screen.find("row ").expect("the first row");
+
+    screen.agent().scroll_up(3).expect("scroll");
+    screen.draw();
+
+    assert_eq!(screen.find("row 58").map(|cell| cell.y), Some(last.y + 1));
+    assert_eq!(screen.find("prompt"), None);
+    let topmost = screen.row(first.y);
+    let number = 60 - (last.y - first.y) - 3;
+    assert!(topmost.contains(&format!("row {number:02}")), "{topmost}");
+}
+
+/// The block belongs to the agent's own row. The terminal's cursor stays where
+/// it always was while the user reads the history.
+#[test]
+fn the_cursor_block_leaves_with_its_row_and_comes_back() {
+    let mut screen = Screen::showing(&format!("{NUMBERED_ROWS}; printf '\\033[3A mark'"), "mark");
+    let block = screen.cursor_blocks();
+    let real_cursor = screen.real_cursor();
+    assert_eq!(block, [real_cursor]);
+
+    screen.agent().scroll_up(2).expect("scroll");
+    screen.draw();
+    assert_eq!(
+        screen.cursor_blocks(),
+        [Position::new(block[0].x, block[0].y + 2)]
+    );
+    assert_eq!(screen.real_cursor(), real_cursor);
+
+    screen.agent().scroll_up(2).expect("scroll");
+    screen.draw();
+    assert_eq!(screen.cursor_blocks(), []);
+    assert_eq!(screen.real_cursor(), real_cursor);
+
+    screen.agent().scroll_to_bottom().expect("scroll");
+    screen.draw();
+    assert_eq!(screen.cursor_blocks(), block);
+    assert_eq!(screen.real_cursor(), real_cursor);
+}
