@@ -42,10 +42,7 @@ fn run_and_settle_with_env(
     // blocks the spawn for good, so it waits until the spawn has returned.
     let gate = tempfile::tempdir().expect("a gate directory");
     let open = gate.path().join("open");
-    let command = format!(
-        "until [ -e '{}' ]; do sleep 0.01; done; {command}",
-        open.display()
-    );
+    let command = gated(&open, command);
     let pty =
         PtyPane::spawn_shell_command_with_env(&command, environment, Path::new("."), rows, cols)
             .expect("spawn pty");
@@ -59,6 +56,32 @@ fn run_and_settle_with_env(
     // Let the reader thread drain the final bytes after EOF.
     thread::sleep(Duration::from_millis(80));
     pty
+}
+
+/// `command`, held until the file at `open` exists.
+fn gated(open: &Path, command: &str) -> String {
+    format!(
+        "until [ -e {} ]; do sleep 0.01; done; {command}",
+        crate::agent::frontend::shell_quote(&open.display().to_string())
+    )
+}
+
+#[test]
+fn the_gate_reads_any_temporary_directory_name() {
+    let root = tempfile::tempdir().expect("a directory");
+    for name in ["temp", "with spaces", "Sam's Temp"] {
+        let directory = root.path().join(name);
+        std::fs::create_dir(&directory).expect("the directory");
+        let open = directory.join("open");
+        std::fs::write(&open, "").expect("open the gate");
+
+        let output = std::process::Command::new("/bin/sh")
+            .args(["-c", &gated(&open, "printf ran")])
+            .output()
+            .expect("run the shell");
+
+        assert_eq!(String::from_utf8_lossy(&output.stdout), "ran", "{name}");
+    }
 }
 
 #[test]
