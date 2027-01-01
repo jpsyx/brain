@@ -102,13 +102,20 @@ impl App {
     }
 
     pub(in crate::tui) fn report_manual_launch_error(&mut self, error: &anyhow::Error) {
-        let diagnostic = error.downcast_ref::<crate::agent::AgentError>()
-            .filter(|error| matches!(error,
-                crate::agent::AgentError::ConversationOpen { .. }
-                    | crate::agent::AgentError::ConversationProtected { .. }
-                    | crate::agent::AgentError::OwnershipUnavailable(_)
-            ))
-            .map_or_else(|| format!("{error:#}"), |error| error.log_detail().into_owned());
+        let diagnostic = error
+            .downcast_ref::<crate::agent::AgentError>()
+            .filter(|error| {
+                matches!(
+                    error,
+                    crate::agent::AgentError::ConversationOpen { .. }
+                        | crate::agent::AgentError::ConversationProtected { .. }
+                        | crate::agent::AgentError::OwnershipUnavailable(_)
+                )
+            })
+            .map_or_else(
+                || format!("{error:#}"),
+                |error| error.log_detail().into_owned(),
+            );
         crate::logging::log(format!("manual session launch failed: {diagnostic}"));
         let mut next = "Choose";
         let reason = match error.downcast_ref::<crate::agent::AgentError>() {

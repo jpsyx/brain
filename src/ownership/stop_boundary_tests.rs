@@ -182,47 +182,47 @@ fn exercise(caller: Caller, change: Change) {
 }
 
 #[test]
-fn release_rechecks_record_after_its_final_tui_probe() {
+fn release_reports_lost_without_stopping_when_the_final_probe_loses_the_record() {
     for change in [Change::Remove, Change::Replace] {
         exercise(Caller::Release, change);
     }
 }
 
 #[test]
-fn refusal_rechecks_record_after_its_final_tui_probe() {
+fn refusal_reports_lost_without_stopping_when_the_final_probe_loses_the_record() {
     for change in [Change::Remove, Change::Replace] {
         exercise(Caller::Refusal, change);
     }
 }
 
 #[test]
-fn recovery_rechecks_record_after_its_final_tui_probe() {
+fn recovery_reports_lost_without_stopping_when_the_final_probe_loses_the_record() {
     for change in [Change::Remove, Change::Replace] {
         exercise(Caller::Recovery, change);
     }
 }
 
 #[test]
-fn bulk_release_rechecks_record_after_its_final_tui_probe() {
+fn bulk_release_reports_lost_without_stopping_when_the_final_probe_loses_the_record() {
     for change in [Change::Remove, Change::Replace] {
         exercise(Caller::Bulk, change);
     }
 }
 
 #[test]
-fn claim_rechecks_record_after_its_final_tui_probe() {
+fn claim_reports_lost_without_stopping_when_the_final_probe_loses_the_record() {
     for change in [Change::Remove, Change::Replace] {
         exercise(Caller::Claim, change);
     }
 }
 
 #[test]
-fn release_rechecks_the_launch_after_its_final_tui_probe() {
+fn release_reports_still_running_and_keeps_the_launch_when_it_advances_during_the_final_probe() {
     exercise(Caller::Release, Change::Advance);
 }
 
 #[test]
-fn recovery_rechecks_the_launch_after_its_final_tui_probe() {
+fn recovery_reports_changed_and_keeps_the_launch_when_it_advances_during_the_final_probe() {
     exercise(Caller::Recovery, Change::Advance);
 }
 

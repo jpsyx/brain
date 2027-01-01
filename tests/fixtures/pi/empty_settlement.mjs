@@ -8,7 +8,11 @@ const modulePath = path.join(process.env.BRAIN_LIFECYCLE_DIR, "brain.mjs");
 fs.copyFileSync(extension, modulePath);
 const register = (await import(pathToFileURL(modulePath).href)).default;
 const handlers = new Map();
-register({ on(event, handler) { handlers.set(event, handler); } });
+register({
+  on: (event, handler) => {
+    handlers.set(event, handler);
+  },
+});
 const context = { sessionManager: { getSessionId: () => session } };
 await handlers.get("input")({ text: "ordinary prompt" }, context);
 handlers.get("message_end")({ message: {

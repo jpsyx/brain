@@ -16,7 +16,8 @@ impl App {
     ) {
         if receiver_enabled && !self.receiver_may_start() {
             self.hold_receiver_launch(&probe.claimed);
-            self.receiver.store_durable_run(DurableReceiverRun::Probing(probe));
+            self.receiver
+                .store_durable_run(DurableReceiverRun::Probing(probe));
             return;
         }
         let handle = probe.handle;
