@@ -6029,6 +6029,12 @@ The upgrade also changed some things that brain puts back:
   "Message brain" and task removal text moves a letter down with its mark, so no
   row starts with an attached mark.
 
+`vt100` 0.16 drops the second column of a wide character that a narrowing cuts
+and keeps the first, and the next erase or overwrite there ends the reader.
+Newer tables make more characters wide, so `pty_pane/narrow.rs` blanks a cut
+character, on both screens, before the resize. It stays blank until the program
+redraws.
+
 These differences are accepted:
 
 - Bold and faint are now exclusive in the panel: bold plus faint keeps only

@@ -1246,7 +1246,10 @@ first move is a failing test that reproduces it, *then* the fix.
   as bytes in and bytes out: U+FFFD and a UTF-8 sequence cut short take a
   placeholder, as does one the end of the stream cuts (also checked in a real
   PTY), a character split across reads arrives whole, and stray bytes
-  and escape sequences pass through unchanged. `screen_text` tests cover the
+  and escape sequences pass through unchanged. `pty_pane/narrow/tests.rs`
+  narrows an emulator across wide characters on both screens and then edits the
+  row, and one real-PTY test in `pty_pane/tests.rs` does it to a running pane.
+  `screen_text` tests cover the
   tab substitution and draw a second frame over a full row, so they prove what
   the backend is actually sent for half-width katakana sound marks, U+17D8 and
   the column an emoji with U+FE0F covers.

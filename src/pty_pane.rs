@@ -34,6 +34,7 @@ use crate::agent::{
     AgentError, AgentTransport, ChildExitObservation, InputSequence, InputWrite, LaunchSpec,
 };
 
+mod narrow;
 mod replacement;
 mod shutdown;
 
@@ -393,7 +394,7 @@ impl PtyPane {
             ));
         }
         if let Ok(mut p) = self.parser.write() {
-            p.screen_mut().set_size(rows, cols);
+            narrow::set_size(&mut p, rows, cols);
         }
     }
 

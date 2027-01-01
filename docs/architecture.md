@@ -2603,6 +2603,8 @@ placeholder for a sequence the end cut short. The filter does not track escape s
 a cut sequence inside one (in a window title, say) is substituted too. Every
 other byte passes unchanged, and the capability query replies read the
 unfiltered bytes.
+`src/pty_pane/narrow.rs` resizes the emulator, first blanking each wide
+character that a narrowing would cut.
 Real-PTY transport and shutdown/pinning regressions live in the owned
 `pty_pane/tests.rs` and `pty_pane/shutdown_tests.rs` children so
 the production modules remain focused on transport and teardown behavior.
