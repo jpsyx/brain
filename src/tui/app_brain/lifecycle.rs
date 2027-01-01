@@ -49,10 +49,7 @@ impl App {
                 if self.retire_main_session(
                     crate::tui::app_manual_session::MainRetireReason::StartupFailed,
                 ) {
-                    self.status.set_alert(Some(format!(
-                        "{} unavailable: exited during startup",
-                        self.context.agent_kind().label()
-                    )));
+                    self.report_main_startup_exit();
                 }
                 true
             }
@@ -77,6 +74,13 @@ impl App {
                 true
             }
         }
+    }
+
+    pub(in crate::tui) fn report_main_startup_exit(&mut self) {
+        self.status.set_alert(Some(format!(
+            "{} unavailable: exited during startup",
+            self.context.agent_kind().label()
+        )));
     }
 
     /// End every live agent child before the owning shell drops its transports.

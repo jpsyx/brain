@@ -209,6 +209,9 @@ impl App {
         if let Some(controller) = self.brain.main_controller_mut() {
             let stopped = controller.shutdown_interactive();
             if stopped != Ok(true) || controller.has_pending_cleanup() {
+                let exit_to_report = stopped == Ok(false)
+                    && reason == MainRetireReason::StartupFailed
+                    && reopen.is_none();
                 let mut accepted = false;
                 if let Some(failed_controller) = self.brain.take_main_controller_only() {
                     if stopped == Ok(false)
@@ -232,6 +235,9 @@ impl App {
                 }
                 if let Err(error) = stopped {
                     self.report_manual_launch_error(&error.into());
+                } else if exit_to_report {
+                    // The later cleanup completion says nothing, so say it now.
+                    self.report_main_startup_exit();
                 }
                 return accepted;
             }

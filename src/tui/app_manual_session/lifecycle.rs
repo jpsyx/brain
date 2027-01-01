@@ -257,6 +257,11 @@ impl App {
         tab_id: SessionTabId,
         manual_id: &crate::manual_session::ManualSessionId,
     ) -> anyhow::Result<()> {
+        // This exit is reported here, so readiness must not report it again.
+        self.brain
+            .cancel_pending_target(&PendingLaunchTarget::Additional(
+                manual_id.as_str().to_owned(),
+            ));
         if let Some(controller) = self.brain.active_controller_mut(BrainTab::Session(tab_id)) {
             let shutdown_err = controller.shutdown_interactive().err();
             if shutdown_err.is_some() || controller.has_pending_cleanup() {
@@ -282,10 +287,8 @@ impl App {
                             skill_cleanup: None,
                         });
                 }
-                return Err(shutdown_err.map_or_else(
-                    || anyhow::anyhow!("session controller still has pending cleanup"),
-                    Into::into,
-                ));
+                // A cleanup that only has to wait still leaves a plain startup exit.
+                return shutdown_err.map_or(Ok(()), |error| Err(error.into()));
             }
         }
         if let Err(error) = self

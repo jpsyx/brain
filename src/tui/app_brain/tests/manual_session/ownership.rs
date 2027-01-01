@@ -8,6 +8,7 @@ mod pending_rename;
 mod post_startup_locks;
 mod reopen_pending;
 mod reservation_responsiveness;
+mod startup_exit;
 mod tab_exhaustion;
 mod title_responsiveness;
 mod waiting_hooks;
