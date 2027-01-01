@@ -1031,7 +1031,9 @@ filename (default `brain`) and `BIN_DIR` to select its directory (default
 `$HOME/.local/bin`). Version detection and migrations use that exact named
 binary; repeating the invocation replaces it in place. Help exits before tool
 checks or writes. Unknown arguments, missing names, and path-like names are
-rejected before installation. The receiver cleanup fence has its own 0.84.8 boundary.
+rejected before installation. A compiler older than the selected checkout's
+`rust-version` stops the install before the build, naming both versions and
+`rustup update`; it never runs that command. The receiver cleanup fence has its own 0.84.8 boundary.
 Upgrade reconstructs a missing fence half only from one fully attributed
 registration and native-session row that match the durable conversation's
 frontend, user, channel, and native binding plus the job's workspace,

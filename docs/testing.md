@@ -199,6 +199,8 @@ first move is a failing test that reproduces it, *then* the fix.
   beyond its bounded probe budget.
   `tests/install_script.rs` drives the real installer around fake versioned
   binaries to pin upgrade-after-replace and downgrade-before-replace ordering.
+  Its `rust_version` cases use a fake `rustc` to pin the old-compiler stop:
+  nothing built, migrated or replaced, and uncertain versions left to cargo.
   `tests/stop_hook_actor.rs` proves the stable response ID and actor/channel
   completion contract for a Codex-style `thread_id` payload. It also pauses a
   real session-stop bridge after payload parsing, rotates the same live Claude lineage

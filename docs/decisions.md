@@ -5989,6 +5989,12 @@ are upgraded in one change: ratatui 0.30, crossterm 0.29, tui-term 0.3,
 tui-tree-widget 0.24 and vt100 0.16. Both manifests declare Rust 1.88, the
 oldest version that builds that set.
 
+`install.sh` compares the compiler cargo will use with the selected checkout's
+`rust-version` before building, because cargo's refusal gives no command. It
+rejects only a version it can read on both sides; anything else is left to
+cargo, which stays the authority. A compiler named only by `build.rustc` in a
+cargo config file is not consulted.
+
 Three corrections came with them in the agent panel:
 
 - Text an agent prints as faint is drawn faint. The older emulator dropped it.
