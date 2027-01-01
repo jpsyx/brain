@@ -38,10 +38,8 @@ pub fn compare_file(path: &str, left: &[u8], right: &[u8]) -> Comparison {
     }
     let equal = if path.rsplit('/').next() == Some(METADATA) {
         json(left).zip(json(right)).is_some_and(|(a, c)| a == c)
-    } else if TABLES.contains(&path) {
-        table(left).zip(table(right)).is_some_and(|(a, c)| a == c)
     } else {
-        false
+        TABLES.contains(&path) && table(left).zip(table(right)).is_some_and(|(a, c)| a == c)
     };
     if equal {
         Comparison::LayoutOnly

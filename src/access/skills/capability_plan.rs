@@ -55,8 +55,8 @@ pub fn capability_plan(
                         )
                     },
                     |connection| {
-                        connection.unavailable_reason().map_or_else(
-                            || CapabilityResolution::Available(connection),
+                        connection.unavailable_reason().map_or(
+                            CapabilityResolution::Available(connection),
                             CapabilityResolution::Unavailable,
                         )
                     },

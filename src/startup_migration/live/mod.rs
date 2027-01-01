@@ -171,7 +171,7 @@ pub fn lock_held(home: &Path, name: &str) -> Option<bool> {
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Some(false),
         Err(_) => return None,
     };
-    if !file.metadata().ok().is_some_and(|meta| meta.is_file()) {
+    if !file.metadata().is_ok_and(|meta| meta.is_file()) {
         return None;
     }
     match fs2::FileExt::try_lock_shared(&file) {

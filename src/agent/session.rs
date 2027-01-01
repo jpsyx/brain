@@ -199,40 +199,6 @@ pub trait SessionStore {
     ) -> Option<CompletionStatus>;
 }
 
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn session_id_rejects_blank_values() {
-        assert_eq!(AgentSession::new("  "), Err(AgentError::EmptySessionId));
-    }
-
-    #[test]
-    fn all_frontends_are_listed_once_in_display_order() {
-        assert_eq!(
-            AgentKind::ALL,
-            [AgentKind::Claude, AgentKind::Codex, AgentKind::Pi]
-        );
-    }
-
-    /// Every stored `agent_kind` reaches Rust through this one parser, so a new
-    /// frontend can never be half-readable.
-    #[test]
-    fn the_exact_parser_round_trips_every_frontend_and_rejects_anything_else() {
-        for kind in AgentKind::ALL {
-            assert_eq!(
-                AgentKind::parse_exact(kind.as_str()),
-                Some(kind),
-                "{kind:?}"
-            );
-        }
-        for unknown in ["", "Claude", "opencode", "gemini", " pi"] {
-            assert_eq!(AgentKind::parse_exact(unknown), None, "{unknown:?}");
-        }
-    }
-}
-
 /// Whether to begin a new agent session or resume a specific existing one.
 #[derive(Clone, PartialEq, Eq)]
 pub enum SessionPlan {
@@ -286,4 +252,38 @@ pub enum CompletionStrategy {
     Hook,
     /// The transport process ending signals completion.
     TransportExit,
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn session_id_rejects_blank_values() {
+        assert_eq!(AgentSession::new("  "), Err(AgentError::EmptySessionId));
+    }
+
+    #[test]
+    fn all_frontends_are_listed_once_in_display_order() {
+        assert_eq!(
+            AgentKind::ALL,
+            [AgentKind::Claude, AgentKind::Codex, AgentKind::Pi]
+        );
+    }
+
+    /// Every stored `agent_kind` reaches Rust through this one parser, so a new
+    /// frontend can never be half-readable.
+    #[test]
+    fn the_exact_parser_round_trips_every_frontend_and_rejects_anything_else() {
+        for kind in AgentKind::ALL {
+            assert_eq!(
+                AgentKind::parse_exact(kind.as_str()),
+                Some(kind),
+                "{kind:?}"
+            );
+        }
+        for unknown in ["", "Claude", "opencode", "gemini", " pi"] {
+            assert_eq!(AgentKind::parse_exact(unknown), None, "{unknown:?}");
+        }
+    }
 }

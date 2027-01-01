@@ -342,6 +342,35 @@ pub fn rewrite_mark_grammar(args: Vec<String>) -> Vec<String> {
     rewritten
 }
 
+/// A command has already rendered its sole result; main must preserve its exit.
+#[derive(Debug)]
+pub struct RenderedExit(pub i32);
+impl std::fmt::Display for RenderedExit {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "command reported exit {}", self.0)
+    }
+}
+impl std::error::Error for RenderedExit {}
+
+/// Parse delegated task syntax before logging/bootstrap can write stdout or prompt.
+/// Clap owns syntax errors and their exit status.
+#[must_use]
+pub fn removal_mode(cli: &crate::cli::Cli) -> Option<bool> {
+    use clap::Parser as _;
+    let Some(crate::cli::Cmd::Tasks(args)) = &cli.command else {
+        return None;
+    };
+    let parsed = TasksCli::parse_from(rewrite_mark_grammar(
+        std::iter::once("brain tasks".to_owned())
+            .chain(args.rest.iter().cloned())
+            .collect(),
+    ));
+    match parsed.command {
+        Some(TasksCommand::Remove(args)) => Some(args.json),
+        _ => None,
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::format_add_result;
@@ -370,34 +399,5 @@ mod tests {
             format_add_result(&result, true).unwrap(),
             r#"{"created":[{"id":"T1","name":"Reply","kind":"task","due":"2026-08-08"},{"id":"H2","name":"Walk","kind":"habit","due":null}]}"#
         );
-    }
-}
-
-/// A command has already rendered its sole result; main must preserve its exit.
-#[derive(Debug)]
-pub struct RenderedExit(pub i32);
-impl std::fmt::Display for RenderedExit {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        write!(f, "command reported exit {}", self.0)
-    }
-}
-impl std::error::Error for RenderedExit {}
-
-/// Parse delegated task syntax before logging/bootstrap can write stdout or prompt.
-/// Clap owns syntax errors and their exit status.
-#[must_use]
-pub fn removal_mode(cli: &crate::cli::Cli) -> Option<bool> {
-    use clap::Parser as _;
-    let Some(crate::cli::Cmd::Tasks(args)) = &cli.command else {
-        return None;
-    };
-    let parsed = TasksCli::parse_from(rewrite_mark_grammar(
-        std::iter::once("brain tasks".to_owned())
-            .chain(args.rest.iter().cloned())
-            .collect(),
-    ));
-    match parsed.command {
-        Some(TasksCommand::Remove(args)) => Some(args.json),
-        _ => None,
     }
 }
