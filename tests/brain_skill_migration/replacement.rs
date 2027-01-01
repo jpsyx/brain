@@ -201,10 +201,21 @@ fn migration_stamp_failure_preserves_installed_executable_until_retry() {
     std::fs::remove_file(&stamp).unwrap();
     std::fs::create_dir(&stamp).unwrap();
     let before = std::fs::read(&installer.installed).unwrap();
+    let managed = installer.f.cache().join("skills-install/managed.json");
+    let manifest = std::fs::read(&managed).unwrap();
     let output = installer.run();
     assert!(!output.status.success());
-    assert!(String::from_utf8_lossy(&output.stderr).contains("replace migration state"));
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(
+        stderr.contains(&format!(
+            "Error: invalid migration state {}\n",
+            stamp.display()
+        )),
+        "{stderr}"
+    );
     assert_eq!(std::fs::read(&installer.installed).unwrap(), before);
+    assert_eq!(std::fs::read_dir(&stamp).unwrap().count(), 0);
+    assert_eq!(std::fs::read(&managed).unwrap(), manifest);
     std::fs::remove_dir(&stamp).unwrap();
     std::fs::write(&stamp, version).unwrap();
     let output = installer.run();
