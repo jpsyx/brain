@@ -6018,11 +6018,17 @@ The upgrade also changed some things that brain puts back:
 - ratatui 0.30 writes the column an emoji with U+FE0F covers, without moving the
   cursor, and does not write it again once the emoji goes. A terminal that draws
   the emoji two columns wide shifted the rest of the row. `screen_text` forces
-  the emoji's width and skips the columns it covers, which makes the next frame
-  send them again. The emoji keeps its look. The price is on a terminal that
-  draws it one column wide: the covered column keeps what it showed before, as
-  it did before the upgrade. The upgraded ratatui alone draws fewer rows wrong
-  there, and brain gives that gain back.
+  the width of every wide character and skips the columns it covers, which makes
+  a later frame write them again once it goes. A covered cell that is wide
+  covers on, so side-by-side emoji in the panel are drawn as before the upgrade.
+  The emoji keeps its look. The price is on a terminal that draws an emoji with
+  U+FE0F one column wide: the covered column keeps what it showed before, as it
+  did before the upgrade. On such a terminal the upgraded ratatui alone draws
+  fewer rows wrong, and brain gives that gain back.
+- A narrowing leaves history rows at their old width, so a wide character can
+  reach past the end of one. `screen_text` leaves its column blank until the
+  pane is widened. An emoji that only U+FE0F makes wide is kept, since a
+  terminal may draw it one column wide.
 - ratatui 0.30 draws nothing for a zero-width mark that starts a span, so search
   highlighting could drop the mark of a name and make two names look alike. In a
   picker row a mark takes the style of the character before it. The wrapped

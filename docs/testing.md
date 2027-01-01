@@ -1251,8 +1251,8 @@ first move is a failing test that reproduces it, *then* the fix.
   row, and one real-PTY test in `pty_pane/tests.rs` does it to a running pane.
   `screen_text` tests cover the
   tab substitution and draw a second frame over a full row, so they prove what
-  the backend is actually sent for half-width katakana sound marks, U+17D8 and
-  the column an emoji with U+FE0F covers.
+  the backend is actually sent for half-width katakana sound marks, U+17D8, the
+  columns a wide character covers and a wide character cut by the end of a row.
   `panel_screen` runs a small shell script in a real PTY as the agent panel and
   reads the drawn frame: faint text and its reset, scrollback a few rows up,
   the cursor block leaving with its row and returning, and the columns around

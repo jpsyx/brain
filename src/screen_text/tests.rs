@@ -122,7 +122,9 @@ fn an_emoji_in_the_last_column_leaves_the_next_row_written() {
             .expect("a frame");
     }
 
-    assert_eq!(terminal.backend().buffer()[(0, 1)].symbol(), " ");
+    let buffer = terminal.backend().buffer();
+    assert_eq!(buffer[(0, 1)].symbol(), " ");
+    assert_eq!(buffer[(1, 0)].symbol(), "\u{26a0}\u{fe0f}");
 }
 
 /// A narrowing leaves history rows at their old width, so the panel can hold a
@@ -147,7 +149,7 @@ fn a_wide_history_character_in_the_last_column_leaves_the_next_row_written() {
         .expect("the second frame");
 
     let buffer = terminal.backend().buffer();
-    assert_eq!(buffer[(7, 0)].symbol(), "\u{4e2d}");
+    assert_eq!(buffer[(7, 0)].symbol(), " ", "the cut character");
     assert_eq!(buffer[(0, 1)].symbol(), " ");
 }
 
@@ -169,4 +171,106 @@ fn an_emoji_covered_by_another_is_written_once_the_first_goes() {
     }
 
     assert_eq!(terminal.backend().buffer()[(1, 0)].symbol(), emoji);
+}
+
+/// The backend's symbols after old letters, then the panel's `cells`.
+fn over_old_letters(cells: &[&str]) -> Vec<String> {
+    updated(|frame| {
+        for (column, symbol) in (0..).zip(cells) {
+            frame.buffer_mut()[(column, 0)].set_symbol(symbol);
+        }
+        restore(frame.buffer_mut());
+    })
+}
+
+/// A covered cell that is wide covers on, as a terminal is left to draw it.
+#[test]
+fn a_wide_character_under_another_covers_on() {
+    let emoji = "\u{26a0}\u{fe0f}";
+
+    assert_eq!(
+        over_old_letters(&[emoji, emoji, emoji]),
+        [emoji, "1", "2", "3", " ", " ", " ", " "]
+    );
+}
+
+#[test]
+fn every_column_a_wide_character_covered_is_written_once_it_goes() {
+    let mut terminal = Terminal::new(TestBackend::new(8, 1)).expect("a terminal");
+    for symbols in [
+        ["0", "1", "2", "3"],
+        ["\u{1f44d}", " ", "\u{1f3fd}", " "],
+        ["h", "i", " ", " "],
+    ] {
+        terminal
+            .draw(|frame| {
+                for (column, symbol) in (0..).zip(symbols) {
+                    frame.buffer_mut()[(column, 0)].set_symbol(symbol);
+                }
+                restore(frame.buffer_mut());
+            })
+            .expect("a frame");
+    }
+
+    let buffer = terminal.backend().buffer();
+    let row: Vec<&str> = (0..4).map(|column| buffer[(column, 0)].symbol()).collect();
+    assert_eq!(row, ["h", "i", " ", " "]);
+}
+
+/// ratatui refreshes the columns after a coloured wide cell that goes, and
+/// would run off the end of the frame for one in the very last cell.
+#[test]
+fn a_coloured_wide_character_hidden_in_the_last_cell_can_go() {
+    let emoji = "\u{26a0}\u{fe0f}";
+    let red = ratatui::style::Color::Red;
+    let reset = ratatui::style::Color::Reset;
+    let mut terminal = Terminal::new(TestBackend::new(2, 1)).expect("a terminal");
+    for cells in [[(emoji, reset), (emoji, red)], [("a", reset), ("b", reset)]] {
+        terminal
+            .draw(|frame| {
+                for (column, (symbol, colour)) in (0..).zip(cells) {
+                    frame.buffer_mut()[(column, 0)]
+                        .set_symbol(symbol)
+                        .set_bg(colour);
+                }
+                restore(frame.buffer_mut());
+            })
+            .expect("a frame");
+    }
+
+    assert_eq!(terminal.backend().buffer()[(1, 0)].symbol(), "b");
+}
+
+/// ratatui counts a hidden cell by its symbol, which for a half-width mark is
+/// wider than the width it had, and would run off the end of the frame for one
+/// in the very last cell.
+#[test]
+fn a_coloured_mark_hidden_at_the_end_of_the_frame_can_go() {
+    let emoji = "\u{26a0}\u{fe0f}";
+    let red = ratatui::style::Color::Red;
+    let cases: [(&str, [&str; 2]); 4] = [
+        ("\u{ff9e}", ["a", "b"]),
+        ("\u{ff9f}", ["a", "b"]),
+        ("\u{ff9e}", [" ", " "]),
+        ("\u{ff9f}", [" ", " "]),
+    ];
+    let reset = ratatui::style::Color::Reset;
+    for (mark, plain) in cases {
+        let mut terminal = Terminal::new(TestBackend::new(2, 1)).expect("a terminal");
+        for (symbols, colour) in [([emoji, mark], red), (plain, reset)] {
+            terminal
+                .draw(|frame| {
+                    for (column, symbol) in (0..).zip(symbols) {
+                        frame.buffer_mut()[(column, 0)].set_symbol(symbol);
+                    }
+                    frame.buffer_mut()[(1, 0)].set_bg(colour);
+                    restore(frame.buffer_mut());
+                })
+                .expect("a frame");
+        }
+
+        let buffer = terminal.backend().buffer();
+        let row = [buffer[(0, 0)].symbol(), buffer[(1, 0)].symbol()];
+        assert_eq!(row, plain, "{mark}");
+    }
 }

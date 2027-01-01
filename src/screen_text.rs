@@ -7,7 +7,8 @@
 //!
 //! ratatui also writes the column an emoji with U+FE0F covers without moving the
 //! cursor there, which shifts the row on a terminal that draws the emoji two
-//! columns wide. [`restore`] leaves that column unwritten.
+//! columns wide. [`restore`] leaves the columns every wide character covers
+//! unwritten, and writes them again once it goes.
 
 use std::{borrow::Cow, num::NonZeroU16};
 
@@ -63,7 +64,7 @@ pub fn lines(lines: Vec<Line<'_>>) -> Vec<Line<'_>> {
 
 /// Gives the frame the characters that [`text`] and the agent panel stood in
 /// for, counts each half-width mark as the one column it takes, and leaves the
-/// columns an emoji with U+FE0F covers unwritten.
+/// columns a wide character covers unwritten.
 pub fn restore(buffer: &mut Buffer) {
     for cell in &mut buffer.content {
         if cell.symbol().chars().any(|c| original(c) != c) {
@@ -83,33 +84,41 @@ pub fn restore(buffer: &mut Buffer) {
     }
 }
 
-/// Forces the width of each wide cell of `row` that holds U+FE0F, and skips the
-/// columns it covers, so that the frame after it goes writes them again.
+/// Forces the width of each wide cell of `row` and skips the columns it covers,
+/// so that the frame after it goes writes them again. A covered cell that is
+/// wide covers on, as a terminal is left to draw it.
 ///
-/// A wide cell in the last column is cut to the row: ratatui walks the buffer as
-/// one array, and would jump the start of the next row.
+/// A wide cell cut by the end of the row is blanked, or forced to fit if only
+/// U+FE0F makes it wide: ratatui walks the buffer as one array, and would jump
+/// or overrun the start of the next row.
 fn cover_wide_cells(row: &mut [Cell]) {
-    let mut at = 0;
-    while at < row.len() {
-        let mut next = at + 1;
-        let cell = &row[at];
+    let columns = row.len();
+    let mut covered = 0;
+    for (at, cell) in row.iter_mut().enumerate() {
+        let hidden = at < covered;
         // A single byte is never wide, and may be a control ratatui rejects.
-        let width = if cell.symbol().len() > 1 {
+        let mut width = if cell.symbol().len() > 1 {
             usize::from(cell.cell_width())
         } else {
             1
         };
-        let columns = width.min(row.len() - at);
-        if width > 1 && (columns < width || cell.symbol().contains('\u{fe0f}')) {
-            next = at + columns;
-            if let Some(forced) = u16::try_from(columns).ok().and_then(NonZeroU16::new) {
-                row[at].set_diff_option(CellDiffOption::ForcedWidth(forced));
-            }
-            for covered in &mut row[at + 1..next] {
-                covered.set_diff_option(CellDiffOption::Skip);
-            }
+        // A cut character is blank. An emoji only U+FE0F makes wide may fit.
+        // So is a cell hidden in the last column: ratatui counts a hidden mark
+        // as two columns, and would run off the end of the frame.
+        let cut = at + width > columns && (hidden || !cell.symbol().contains('\u{fe0f}'));
+        if cut || (hidden && at + 1 == columns) {
+            cell.set_symbol(" ").set_diff_option(CellDiffOption::None);
+            width = 1;
         }
-        at = next;
+        let end = columns.min(at + width);
+        if hidden {
+            cell.set_diff_option(CellDiffOption::Skip);
+        } else if width > 1
+            && let Some(forced) = u16::try_from(end - at).ok().and_then(NonZeroU16::new)
+        {
+            cell.set_diff_option(CellDiffOption::ForcedWidth(forced));
+        }
+        covered = covered.max(end);
     }
 }
 
