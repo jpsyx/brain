@@ -594,7 +594,7 @@ sessions." It has no shortcut.
 | Contract | Before | After |
 | --- | --- | --- |
 | Compatibility epoch | 4 | 5 |
-| Control protocol | 3 | 4 |
+| Control protocol | 3 | 4, introduced in 0.125.13 |
 | Launch grant | 1 | 2, adds `tui_id`, `ownership_db` and `ownership_id` |
 | Ownership record | none | 1 |
 | Workspace database, registry, users, tasks | 14, 5, 1, 2 | unchanged |

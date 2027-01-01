@@ -3447,11 +3447,11 @@ its recovery evidence. Clean workspaces require no transport. Failed preparation
 retains the installed executable, machine version stamp, and remaining receive
 state; the installer performs its read-only target preflight afterward.
 
-## Server status report (`ownership/report/mod.rs`)
+## Server status report
 
 `brain server status --json` prints one object, `schema_version` 1. It is built
-from this boot's ownership record and the server's registration list, and is
-never stored.
+by `ownership/report/mod.rs` from this boot's ownership record and the server's
+registration list. Brain never stores this output.
 
 | Field | Values |
 | --- | --- |
@@ -3851,7 +3851,8 @@ A checked refusal is a candidate until the UI accepts its current publication, e
 
 ### Registered TUI leases (Task 12, 0.125.13)
 
-Control protocol 4 adds an optional typed `TuiId` to registration: mandatory for
+Brain 0.125.13 introduces control protocol 4 with an optional typed `TuiId` in
+registration: mandatory for
 live TUIs and absent for browser-only habits leases. `WorkspaceLease` retains
 that identity and a `draining` bit. Draining keeps lease lifetime and persisted
 receiver intent independent from accepting new messages. `LiveTui` exposes

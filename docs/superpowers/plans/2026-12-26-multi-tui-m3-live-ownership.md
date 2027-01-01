@@ -23,6 +23,10 @@ Read first: [repository rules](/AGENTS.md), [glossary](/docs/glossary.md), [arch
 
 **Between Task 7 and Task 9 every build is a test build only.** Task 7 starts writing the record, Task 8 changes the hooks and Task 9 is what installs them.
 
+The numbered implementation tasks are complete on the milestone branch. Their
+step checkboxes preserve the original procedure; the release evidence is tracked
+under [the full gate](#the-full-gate-once-by-the-coordinator).
+
 ### File and responsibility map
 
 | File | Job after M3 |

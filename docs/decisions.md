@@ -8196,8 +8196,8 @@ without an override:
   `add_claim` advances revision even for an already-held ID. This rejects both
   rotation during a receipt read and a receipt already stale before that read,
   including reacquisition of an earlier ID. Missing transition proof retains
-  claims. The later hook implementation must capture this revision in its claim
-  transaction and carry it through receipt publication and final binding;
+  claims. The Start hook captures this revision in its claim transaction and
+  carries it through receipt publication and final binding;
   filling it with the current revision after reading a receipt is unsafe.
 - **Selections keep the complete owner identity.** `Home::stuck` constructs
   each selection target from the recorded native ID or full launch nonce.
@@ -8340,9 +8340,10 @@ still reaches Stop once because ownership protection does not require an answer.
 ## Why ownership migration requires a quiet machine to downgrade (0.125.0)
 
 An epoch-4 TUI or server cannot participate in the claim protocol. Epoch 5
-therefore defers the update until older processes exit, even though these
-versions use the same registry and server protocol. Preflight must run before
-the earliest lifecycle writer on every reconciliation. Otherwise it could
+therefore defers the update until older processes exit. Brain introduces epoch
+5 in 0.125.0 and bumps the server control protocol from 3 to 4 in 0.125.13.
+Both versions use the same registry format. Preflight must run before the
+earliest lifecycle writer on every reconciliation. Otherwise it could
 overwrite an edit before the ownership step could refuse it.
 
 On macOS a writable directory can contain an immutable hook, and an

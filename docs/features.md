@@ -2290,7 +2290,7 @@ process, but already committed jobs survive for the later durable consumer.
   record is named in place of the TUI count, and no TUI is shown then; for a
   damaged or lost one the line says to restart this computer. A different
   server version also says to close every TUI. `--json` prints the same facts
-  as one object ([data model](data-model.md#server-status-report-ownershipreportrs)).
+  as one object ([data model](data-model.md#server-status-report)).
   Neither form shows a lease, ingress ID, path, address or message text. The
   command reads only: it elects no starter, creates no record and needs no
   selected workspace. A process that is alive but does not answer reads as not
