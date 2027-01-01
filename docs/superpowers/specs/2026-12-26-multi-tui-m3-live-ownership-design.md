@@ -397,9 +397,8 @@ running continue, but no other one can start until you restart this computer."
   ambient home settings, and check it alongside the pinned record before each
   ownership write and commit, and again after a successful claim. The grant
   format does not change. Without the record or its matching safe note, a hook
-  accepts
-  only the conversation that this launch was already bound to, which its private
-  receipt names. It never accepts a new one.
+  accepts only the conversation that this launch was already bound to, which its
+  private receipt names. It never accepts a new one.
 
 When the original file and its matching private note are both present again,
 this boot's record can be reused. Restoring only one does not restore authority.

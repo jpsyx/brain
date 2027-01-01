@@ -77,10 +77,14 @@ impl App {
     }
 
     pub(in crate::tui) fn report_main_startup_exit(&mut self) {
-        self.status.set_alert(Some(format!(
+        self.status.set_alert(Some(self.startup_exit_notice()));
+    }
+
+    pub(in crate::tui) fn startup_exit_notice(&self) -> String {
+        format!(
             "{} unavailable: exited during startup",
             self.context.agent_kind().label()
-        )));
+        )
     }
 
     /// End every live agent child before the owning shell drops its transports.

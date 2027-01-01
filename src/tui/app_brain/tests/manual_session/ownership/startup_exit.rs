@@ -41,9 +41,37 @@ fn an_additional_startup_exit_is_named_while_the_record_writer_is_held() {
     startup_exit_with_pending_cleanup(SessionRole::Additional, Held::RecordWriter);
 }
 
+/// The runtime loop can poll readiness between the exit and the next tick.
+#[test]
+fn an_additional_startup_exit_seen_first_by_readiness_is_named_once() {
+    for held in [None, Some(Held::WorkspaceWriter), Some(Held::RecordWriter)] {
+        let temporary = tempfile::tempdir().unwrap();
+        let (mut app, mine) = test_app_with_ownership(&temporary, AgentKind::Claude);
+        let _clock = super::super::test_clock(&mut app);
+        let recording = TransportRecording::default();
+        app.brain.replace_manual_transport(recording.transport());
+        app.start_manual_session(name("Taxes"));
+        let writer = held.map(|held| held.take(&app, &mine));
+        recording.set_alive(false);
+
+        app.poll_pending_launches();
+
+        assert_eq!(app.status.error(), Some(NOTICE), "{held:?}");
+        assert_eq!(app.status.alert(), None, "{held:?}");
+        app.status.dismiss_error();
+        app.tick_manual_sessions();
+        drop(writer);
+        settle(&mut app);
+        app.tick_manual_sessions();
+        assert_no_notice(&app, &format!("{held:?}"));
+        assert_eq!(recording.shutdowns(), 1, "{held:?}");
+    }
+}
+
 #[test]
 fn an_accepted_main_reopen_reports_no_startup_exit() {
     for held in [Held::WorkspaceWriter, Held::RecordWriter] {
+        let case = format!("reopen {held:?}");
         let temporary = tempfile::tempdir().unwrap();
         let (mut app, mine) = test_app_with_ownership(&temporary, AgentKind::Claude);
         let _clock = super::super::test_clock(&mut app);
@@ -59,12 +87,12 @@ fn an_accepted_main_reopen_reports_no_startup_exit() {
 
         assert!(app.open_or_focus_brain(None), "{held:?}: reopen refused");
         app.tick_manual_sessions();
-        assert_no_notice(&app, held);
+        assert_no_notice(&app, &case);
         drop(writer);
         settle(&mut app);
         app.tick_manual_sessions();
 
-        assert_no_notice(&app, held);
+        assert_no_notice(&app, &case);
         assert_eq!(recording.shutdowns(), 1, "{held:?}");
         assert_eq!(replacement.launch_specs().len(), 1, "{held:?}");
     }
@@ -105,7 +133,7 @@ fn startup_exit_with_pending_cleanup(role: SessionRole, held: Held) {
     app.tick_manual_sessions();
     app.poll_pending_launches();
     assert!(app.brain.has_retained_cleanups(), "{case}: custody lost");
-    assert_no_notice(&app, held);
+    assert_no_notice(&app, &case);
 
     drop(writer);
     assert_eq!(
@@ -116,7 +144,7 @@ fn startup_exit_with_pending_cleanup(role: SessionRole, held: Held) {
     settle(&mut app);
     app.tick_manual_sessions();
 
-    assert_no_notice(&app, held);
+    assert_no_notice(&app, &case);
     assert_eq!(recording.shutdowns(), 1, "{case}: not exactly one stop");
     mine.maintain(|_| None).unwrap();
     assert!(owned_launches(&temporary).is_empty(), "{case}");
@@ -146,7 +174,7 @@ fn settle(app: &mut App) {
     }
 }
 
-fn assert_no_notice(app: &App, held: Held) {
-    assert_eq!(app.status.error(), None, "{held:?}");
-    assert_eq!(app.status.alert(), None, "{held:?}");
+fn assert_no_notice(app: &App, case: &str) {
+    assert_eq!(app.status.error(), None, "{case}");
+    assert_eq!(app.status.alert(), None, "{case}");
 }

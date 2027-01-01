@@ -110,11 +110,12 @@ alive after its five-second startup grace period before a later exit counts as
 normal. An early fresh or ambiguous exit closes the failed tab (retaining its
 saved mapping without repeated respawns) and records the failure for **Retry
 failed session**, collapsing the panel to full width if no other tabs remain.
-Main and Additional name that startup exit at once, even when its cleanup has
-to wait for a busy lock, and do not report it again when cleanup finishes. Closing an Additional manual
-session (including a normal agent exit) removes its saved mapping; quitting the
-shell preserves every mapping and releases each exact manual-session lock
-after shutting down all controllers.
+Cleanup that only has to wait for a busy lock does not delay the startup-exit
+notice for Main or Additional, and finishing it reports nothing more. A store
+error while Main is retired can still leave that exit unnamed. Closing an
+Additional manual session (including a normal agent exit) removes its saved
+mapping; quitting the shell preserves every mapping and releases each exact
+manual-session lock after shutting down all controllers.
 
 **Start and rename manual sessions.** The command palette offers **Start new
 brain session** immediately after **Message brain**.

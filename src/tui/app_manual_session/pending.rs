@@ -74,6 +74,12 @@ impl App {
                             continue;
                         }
                     }
+                    if let PendingLaunchTarget::Additional(id) = &target
+                        && matches!(state, ReadinessState::ExitedBeforeReady)
+                        && self.retire_exited_additional(id)
+                    {
+                        continue;
+                    }
                     let err = anyhow::Error::from(crate::agent::AgentError::Frontend(
                         category.remedy().to_owned(),
                     ));

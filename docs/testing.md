@@ -2661,8 +2661,9 @@ enabled receiver, with no hook, one real Stop, and four real Stops or Starts of
 different tabs. It measures the slowest receiver tick and next key, and how often
 a probe finds `state.db`'s writer taken. Every hook must hold its launch's turn
 before and after the measurement, which shows that it waited throughout, and must
-end normally once the record is free. The share taken is the stable signal, since
-load can only raise it.
+end normally once the record is free. The share of probes that find the writer
+taken is the steadier signal: it depends less on scheduling than the slowest tick
+does.
 
 ### M3 Task 8 hook recovery
 

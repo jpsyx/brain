@@ -101,6 +101,9 @@ class WaitingStep(unittest.TestCase):
       os.unlink(os.path.join(hook.launch.lifecycle, "grant.json"))
     _, late = concurrent.futures.wait([hook.running for hook in hooks], PROMPT)
     self.assertEqual([hook.case for hook in hooks if hook.running in late], [])
+    for hook in hooks:
+      with self.subTest(hook.case):
+        hook.running.result()
 
 
 if __name__ == "__main__":

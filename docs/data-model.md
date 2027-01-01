@@ -3581,8 +3581,9 @@ conversation across all workspaces on this computer (schema `PRAGMA user_version
   interactive close temporarily uses zero wait while holding the record mutex,
   then restores its prior timeout on success, error, or unwind;
   the lifecycle hooks wait about 25 ms per try while they hold `state.db` or a
-  skill's `grant.lock`, within the same 5-second total, and between tries they only
-  ask for an exclusive lock without waiting and release it at once;
+  skill's `grant.lock`, within the same 5-second total. Between tries they only
+  look: opening the record may wait 25 ms, but the exclusive lock is asked for
+  without waiting and released at once;
   `Record::contents` reads `tuis` and `owners` in a single deferred read transaction.
   Every snapshot, targeted ownership read, and write transaction validates claim
   storage once: required columns, the `(frontend, native_id)` primary key, the

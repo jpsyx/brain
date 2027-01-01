@@ -14,6 +14,14 @@ enum Event {
     Stop,
 }
 
+struct SetOnDrop<'a>(&'a AtomicBool);
+
+impl Drop for SetOnDrop<'_> {
+    fn drop(&mut self) {
+        self.0.store(true, Ordering::Relaxed);
+    }
+}
+
 /// What the interface met while the machine record was busy.
 #[derive(Debug)]
 struct Busy {
@@ -110,6 +118,8 @@ impl Fixture {
         let done = AtomicBool::new(false);
         std::thread::scope(|scope| {
             let done = &done;
+            // Also on a panic, or the scope would wait for the probe forever.
+            let stop_probing = SetOnDrop(done);
             let probes = scope.spawn(move || {
                 let (mut taken, mut probes) = (0.0, 0.0);
                 while !done.load(Ordering::Relaxed) {
@@ -129,7 +139,7 @@ impl Fixture {
                 slowest = slowest.max(tick.elapsed());
                 std::thread::sleep(Duration::from_millis(5));
             }
-            done.store(true, Ordering::Relaxed);
+            drop(stop_probing);
             (slowest, probes.join().unwrap())
         })
     }

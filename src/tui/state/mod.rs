@@ -13,6 +13,7 @@ pub(crate) use brain::retry::FailedSessionTarget;
 pub(crate) use brain::{
     AdditionalRetireKind, BrainPanelState, BrainPanelStateInit, CloseTarget,
     DeferredAdditionalRetire, DeferredFocus, DeferredManualCleanup, ManualCleanupKind,
+    ManualSessionObservation,
     PendingLaunchOutcome, PendingLaunchTarget, RetainedFailedController, SessionCloseEntry,
     SessionPaletteEntry, SessionRenameEntry, SettledManualLaunch, SettledPendingLaunch,
     SettledSkillLaunch,

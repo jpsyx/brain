@@ -3170,9 +3170,9 @@ existing record with `mode=rw`; it pins a no-follow file descriptor and checks
 its device/inode, private-file metadata, current path, and database record ID.
 The immediate parent must be a real directory owned by the effective user with
 mode `0700`; the record must be a single-link regular `0600` file. These checks
-run at open and at every record identity recheck, including
-before each ownership write and commit, and again after a successful claim. It
-never creates or adopts another record. The same checks read the safe per-boot authority note
+run at open and at every record identity recheck, including before each
+ownership write and commit, and again after a successful claim. It never creates
+or adopts another record. The same checks read the safe per-boot authority note
 and require its exact `ownership_id`. Hooks derive the note from the captured
 `<home>/.cache/brain/ownership/<boot>.db` path as
 `<home>/.config/brain/ownership/<boot>.json`; ambient `HOME` and

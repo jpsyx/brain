@@ -6,7 +6,8 @@ use crate::tui::App;
 use crate::tui::app_brain::launch::arrival::ExitedPanel;
 use crate::tui::model::{BrainTab, SessionTabId};
 use crate::tui::state::{
-    AdditionalRetireKind, DeferredAdditionalRetire, PendingLaunchTarget, RetainedFailedController,
+    AdditionalRetireKind, DeferredAdditionalRetire, ManualSessionObservation, PendingLaunchTarget,
+    RetainedFailedController,
 };
 
 use super::ManualLaunchTarget;
@@ -210,46 +211,58 @@ impl App {
         self.close_exited_brain_panel();
         let _ = self.drain_main_requests();
         for observation in self.brain.manual_session_observations() {
-            let Some(outcome) = self
-                .brain
-                .manual_exit_decision(&observation, self.services.monotonic_now())
-            else {
-                continue;
-            };
-            crate::logging::log(format!(
-                "manual session tab exited outcome={}",
-                match &outcome {
-                    ExitedPanel::Close => "close",
-                    ExitedPanel::StartupFailed => "startup_failed",
-                    ExitedPanel::RetryFresh { .. } => "retry_fresh",
+            self.retire_exited_manual_session(&observation);
+        }
+    }
+
+    /// Retire one Additional panel whose agent has exited. `false` if its exit
+    /// decision is not due.
+    fn retire_exited_manual_session(&mut self, observation: &ManualSessionObservation) -> bool {
+        let Some(outcome) = self
+            .brain
+            .manual_exit_decision(observation, self.services.monotonic_now())
+        else {
+            return false;
+        };
+        crate::logging::log(format!(
+            "manual session tab exited outcome={}",
+            match &outcome {
+                ExitedPanel::Close => "close",
+                ExitedPanel::StartupFailed => "startup_failed",
+                ExitedPanel::RetryFresh { .. } => "retry_fresh",
+            }
+        ));
+        match outcome {
+            ExitedPanel::Close => self.close_manual_session(observation.id),
+            ExitedPanel::StartupFailed => {
+                if let Err(error) = self
+                    .retain_failed_manual_startup(observation.id, &observation.manual_session_id)
+                {
+                    self.report_manual_launch_error(&error);
+                } else {
+                    self.status.set_error(self.startup_exit_notice());
                 }
-            ));
-            match outcome {
-                ExitedPanel::Close => self.close_manual_session(observation.id),
-                ExitedPanel::StartupFailed => {
-                    if let Err(error) = self.retain_failed_manual_startup(
-                        observation.id,
-                        &observation.manual_session_id,
-                    ) {
-                        self.report_manual_launch_error(&error);
-                    } else {
-                        self.status.set_error(format!(
-                            "{} unavailable: exited during startup",
-                            self.context.agent_kind().label()
-                        ));
-                    }
-                }
-                ExitedPanel::RetryFresh { refused } => {
-                    self.brain.refuse_resume_id(refused);
-                    if let Err(error) =
-                        self.retry_manual_session(observation.id, &observation.manual_session_id)
-                    {
-                        self.brain.record_manual_restore_failed(observation.id);
-                        self.report_manual_launch_error(&error);
-                    }
+            }
+            ExitedPanel::RetryFresh { refused } => {
+                self.brain.refuse_resume_id(refused);
+                if let Err(error) =
+                    self.retry_manual_session(observation.id, &observation.manual_session_id)
+                {
+                    self.brain.record_manual_restore_failed(observation.id);
+                    self.report_manual_launch_error(&error);
                 }
             }
         }
+        true
+    }
+
+    /// [`Self::retire_exited_manual_session`] for the session readiness names.
+    pub(in crate::tui) fn retire_exited_additional(&mut self, manual_id: &str) -> bool {
+        self.brain
+            .manual_session_observations()
+            .into_iter()
+            .find(|observation| observation.manual_session_id.as_str() == manual_id)
+            .is_some_and(|observation| self.retire_exited_manual_session(&observation))
     }
 
     fn retain_failed_manual_startup(
@@ -263,8 +276,8 @@ impl App {
                 manual_id.as_str().to_owned(),
             ));
         if let Some(controller) = self.brain.active_controller_mut(BrainTab::Session(tab_id)) {
-            let shutdown_err = controller.shutdown_interactive().err();
-            if shutdown_err.is_some() || controller.has_pending_cleanup() {
+            let stopped = controller.shutdown_interactive();
+            if stopped.is_err() || controller.has_pending_cleanup() {
                 if let Some(handle) = self
                     .brain
                     .admissions()
@@ -288,7 +301,7 @@ impl App {
                         });
                 }
                 // A cleanup that only has to wait still leaves a plain startup exit.
-                return shutdown_err.map_or(Ok(()), |error| Err(error.into()));
+                return stopped.map(|_| ()).map_err(Into::into);
             }
         }
         if let Err(error) = self

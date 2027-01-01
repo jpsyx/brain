@@ -8876,8 +8876,9 @@ would bound the tries too, but each hook would then wait for the ones ahead of i
 within its own five seconds, and the last ones could be refused for that alone.
 
 A rival that does not wait at all can still land on a 25 ms try: each hook's
-first one, and the one at the end of its wait. Only such a caller needs to retry,
-as the next section describes; a caller that waits in SQLite gets in during a gap.
+first one, the one that follows every free look, and the one at the end of its
+wait. Only such a caller needs to retry, as the next section describes; a caller
+that waits in SQLite gets in during a gap.
 
 Holding the lock used to keep one launch's hooks in order as well. A separate
 turn on the lifecycle directory now does that. It is a courtesy between hooks and
