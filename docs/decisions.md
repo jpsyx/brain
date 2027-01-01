@@ -6003,7 +6003,8 @@ The upgrade also changed some things that brain puts back:
   of the row moved left. `pty_pane/replacement.rs` hands the emulator a
   noncharacter it does draw, and the frame and the text snapshot map it back. A
   byte that cannot start a sequence is still not drawn, as before. The bytes
-  that follow a cut sequence are now kept.
+  that follow a cut sequence are now kept, and a sequence that the end of the
+  output cuts short shows U+FFFD too.
 - ratatui 0.30 drops control characters, so a tab joined the words on either
   side. `screen_text` draws each tab as one space as text becomes spans. Stored
   text and text sent elsewhere are not touched.
@@ -6038,8 +6039,9 @@ These differences are accepted:
 - A wrapped line that is only whitespace, or that has text and long trailing
   spaces, can take one row fewer.
 - Some character widths changed with newer Unicode tables. A mark that those
-  tables treat as combining (U+1715 and U+A953, for example) is no longer drawn
-  when it starts a row with nothing before it.
+  tables treat as combining (U+1715 and U+A953, for example) is not drawn, and
+  is missing from the panel's text snapshot, when nothing precedes it in its row
+  or styled span.
 - On brain's own surfaces, wrapping or clipping at the edge can separate a
   half-width katakana sound mark (U+FF9E, U+FF9F) from its kana, because the
   stand-in is its own character to ratatui. A row can start with the bare mark,

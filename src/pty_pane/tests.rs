@@ -605,3 +605,25 @@ fn dropping_drained_transport_leaves_child_pid_cleared() {
     );
     drop(pty);
 }
+
+#[test]
+fn a_character_cut_short_by_the_end_of_output_takes_one_placeholder() {
+    for (command, expected) in [
+        ("printf 'abc\\303'", "abc\u{fffd}"),
+        ("printf 'abc\\342\\202'", "abc\u{fffd}"),
+        ("printf 'abc\\360\\237\\230'", "abc\u{fffd}"),
+        ("printf 'abc\\342\\202X'", "abc\u{fffd}X"),
+        ("printf 'abc\\357\\277\\275'", "abc\u{fffd}"),
+        (
+            "printf 'abc\\342'; sleep 0.05; printf '\\202\\254'",
+            "abc\u{20ac}",
+        ),
+        ("printf 'abc\\200'", "abc"),
+        ("printf 'abc'", "abc"),
+        ("true", ""),
+    ] {
+        let pty = run_and_settle(command, 4, 24);
+
+        assert_eq!(pty.contents().trim_end(), expected, "{command}");
+    }
+}

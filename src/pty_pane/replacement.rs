@@ -42,6 +42,16 @@ impl ReplacementFilter {
             rest = after;
         }
     }
+
+    /// What is still owed once the stream has ended: the placeholder for a
+    /// sequence the end cut short.
+    pub fn finish(self) -> Vec<u8> {
+        let mut out = Vec::new();
+        if !self.pending.is_empty() {
+            push_placeholder(&mut out);
+        }
+        out
+    }
 }
 
 /// Appends valid UTF-8, with the placeholder for each U+FFFD.
@@ -112,6 +122,32 @@ mod tests {
             filtered(&[b"\x1b]0;a\xef\xbf\xbdb\xe2\x82\x07"]),
             kept("\x1b]0;a|b|\x07")
         );
+    }
+
+    #[test]
+    fn the_end_of_the_stream_owes_nothing_after_whole_characters() {
+        assert_eq!(ReplacementFilter::default().finish(), b"");
+        for character in ["\u{e9}", "\u{20ac}", "\u{1f600}"] {
+            let bytes = character.as_bytes();
+            for at in 0..=bytes.len() {
+                let mut filter = ReplacementFilter::default();
+                let mut out = filter.filter(&bytes[..at]);
+                out.extend(filter.filter(&bytes[at..]));
+                out.extend(filter.finish());
+
+                assert_eq!(out, bytes, "{character} split at {at}");
+            }
+        }
+    }
+
+    #[test]
+    fn the_end_of_the_stream_gives_one_placeholder_for_a_cut_character() {
+        for cut in [&b"\xc3"[..], b"\xe2\x82", b"\xf0\x9f\x98"] {
+            let mut filter = ReplacementFilter::default();
+
+            assert_eq!(filter.filter(cut), b"");
+            assert_eq!(filter.finish(), kept("|"), "{cut:?}");
+        }
     }
 
     #[test]

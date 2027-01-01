@@ -2598,7 +2598,8 @@ profiles that could recreate filtered environment values.
 `src/pty_pane/replacement.rs` filters the byte stream on its way to the
 emulator, across reads, so that U+FFFD and a sequence cut short keep their
 column: the emulator gets a placeholder, and the drawn frame and the text
-snapshot show U+FFFD. The filter does not track escape sequences, so a U+FFFD or
+snapshot show U+FFFD. When the stream ends, the reader hands the emulator the
+placeholder for a sequence the end cut short. The filter does not track escape sequences, so a U+FFFD or
 a cut sequence inside one (in a window title, say) is substituted too. Every
 other byte passes unchanged, and the capability query replies read the
 unfiltered bytes.

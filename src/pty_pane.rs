@@ -331,6 +331,9 @@ impl PtyPane {
                         }
                     }
                 }
+                if let Ok(mut p) = parser.write() {
+                    p.process(&replacements.finish());
+                }
             });
         }
 
