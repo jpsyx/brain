@@ -198,3 +198,41 @@ fn the_character_after_khmer_sign_beyyal_is_drawn() {
 
     assert_eq!(after, "XY end", "{}", screen.row(1));
 }
+
+/// A narrowing leaves history rows at their old width, so a wide character can
+/// be cut by the panel's own edge, which is not always the screen's.
+#[test]
+fn a_history_character_cut_by_the_panel_edge_is_blank_until_widened() {
+    for (glyph, cut) in [
+        ("\u{4e2d}", " "),
+        ("\u{2615}\u{fe0f}", " "),
+        ("\u{2b50}\u{fe0f}", " "),
+        // One column to the emulator, so nothing of it is cut off.
+        ("\u{26a0}\u{fe0f}", "\u{26a0}\u{fe0f}"),
+    ] {
+        // The panel's last column once narrowed, and the character's column
+        // once widened again.
+        for (on_left, edge, widened) in [(false, 157, 158), (true, 78, 78)] {
+            // The panel has 79 columns here and 78 after the narrowing.
+            let script = format!(r"printf '\033[1;78H\033[41m{glyph}\033[999;1H\033[0m\nend'");
+            let mut screen = Screen::showing(&script, "end");
+            if on_left {
+                screen.app.shell.toggle_panel_side();
+            }
+            screen.terminal.backend_mut().resize(158, 24);
+            screen.draw();
+            screen.agent().scroll_up(1).expect("scroll");
+            screen.draw();
+
+            let cell = &screen.terminal.backend().buffer()[(edge, 1)];
+            let side = if on_left { "left" } else { "right" };
+            assert_eq!(cell.symbol(), cut, "{glyph} on the {side}");
+            assert_eq!(cell.bg, Color::Indexed(1), "{glyph} on the {side}");
+
+            screen.terminal.backend_mut().resize(160, 24);
+            screen.draw();
+            let cell = &screen.terminal.backend().buffer()[(widened, 1)];
+            assert_eq!(cell.symbol(), glyph, "{glyph} on the {side}, widened");
+        }
+    }
+}

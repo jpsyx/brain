@@ -1688,9 +1688,10 @@ panel's U+FFFD placeholder) back in the drawn frame. `restore` also forces the
 width of each wide cell and skips the columns it covers, so nothing is written
 to them until the character goes, and blanks a character the end of a row cuts
 short, except an emoji that only U+FE0F makes wide, which is forced to fit.
-`match_panel_widths` forces the agent panel emulator's width on a character
-ratatui counts differently. Every surface that can show outside text routes it
-through the first three, and each of the three terminals (the shell, the
+`blank_cut_characters` blanks a wide character that the last column of the agent
+panel cuts, and `match_panel_widths` forces the agent panel emulator's width on a
+character ratatui counts differently. Every surface that can show outside text
+routes it through the first three, and each of the three terminals (the shell, the
 checklist and the log browser) calls `restore` at the end of its frame. A new
 surface does the same; `docs/decisions.md` says why. Add the new surface to
 `src/tui/app_brain/tests/screen_surfaces.rs`, which checks that a tab in outside

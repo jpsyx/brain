@@ -123,6 +123,7 @@ pub(crate) fn draw_brain(f: &mut Frame, context: &mut BrainPanelContext<'_>, are
             let screen = parser.screen();
             let widget = PseudoTerminal::new(screen);
             f.render_widget(widget, term_area);
+            screen_text::blank_cut_characters(f.buffer_mut(), term_area, screen);
             screen_text::match_panel_widths(f.buffer_mut(), term_area);
 
             // Place the real terminal cursor over the inner cursor when the

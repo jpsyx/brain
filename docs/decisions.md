@@ -6027,8 +6027,9 @@ The upgrade also changed some things that brain puts back:
   fewer rows wrong, and brain gives that gain back.
 - A narrowing leaves history rows at their old width, so a wide character can
   reach past the end of one. `screen_text` leaves its column blank until the
-  pane is widened. An emoji that only U+FE0F makes wide is kept, since a
-  terminal may draw it one column wide.
+  pane is widened, both at the panel's own edge, which can be the middle of the
+  screen, and at the end of the screen's rows. An emoji that only U+FE0F makes
+  wide is kept, since a terminal may draw it one column wide.
 - ratatui 0.30 draws nothing for a zero-width mark that starts a span, so search
   highlighting could drop the mark of a name and make two names look alike. In a
   picker row a mark takes the style of the character before it. The wrapped

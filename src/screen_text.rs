@@ -122,6 +122,23 @@ fn cover_wide_cells(row: &mut [Cell]) {
     }
 }
 
+/// Blanks a wide character that the last column of the agent panel cuts, as a
+/// history row can after a narrowing. [`restore`] sees only the screen's rows,
+/// and the panel's edge is not always theirs. An emoji that only U+FE0F makes
+/// wide has one column in the emulator and is kept.
+pub fn blank_cut_characters(buffer: &mut Buffer, area: Rect, screen: &vt100::Screen) {
+    let Some(last) = area.width.checked_sub(1) else {
+        return;
+    };
+    for row in 0..area.height {
+        if screen.cell(row, last).is_some_and(vt100::Cell::is_wide)
+            && let Some(cell) = buffer.cell_mut((area.x + last, area.y + row))
+        {
+            cell.set_symbol(" ");
+        }
+    }
+}
+
 /// Gives ratatui the width the agent panel's emulator gave each cell of `area`.
 /// Text brain lays out itself keeps ratatui's own count.
 pub fn match_panel_widths(buffer: &mut Buffer, area: Rect) {
