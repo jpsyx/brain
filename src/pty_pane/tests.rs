@@ -1,3 +1,7 @@
+mod gate;
+mod screen;
+
+use self::gate::gated;
 use super::*;
 use crate::agent::{AgentTransport, HookMetadata, LaunchSpec};
 use std::time::Duration;
@@ -56,32 +60,6 @@ fn run_and_settle_with_env(
     // Let the reader thread drain the final bytes after EOF.
     thread::sleep(Duration::from_millis(80));
     pty
-}
-
-/// `command`, held until the file at `open` exists.
-fn gated(open: &Path, command: &str) -> String {
-    format!(
-        "until [ -e {} ]; do sleep 0.01; done; {command}",
-        crate::agent::frontend::shell_quote(&open.display().to_string())
-    )
-}
-
-#[test]
-fn the_gate_reads_any_temporary_directory_name() {
-    let root = tempfile::tempdir().expect("a directory");
-    for name in ["temp", "with spaces", "Sam's Temp"] {
-        let directory = root.path().join(name);
-        std::fs::create_dir(&directory).expect("the directory");
-        let open = directory.join("open");
-        std::fs::write(&open, "").expect("open the gate");
-
-        let output = std::process::Command::new("/bin/sh")
-            .args(["-c", &gated(&open, "printf ran")])
-            .output()
-            .expect("run the shell");
-
-        assert_eq!(String::from_utf8_lossy(&output.stdout), "ran", "{name}");
-    }
 }
 
 #[test]
@@ -218,8 +196,10 @@ fn transport_spawns_from_the_complete_launch_spec() {
     let directory = tempfile::tempdir().expect("temporary cwd");
     let spec = LaunchSpec::new(
         // Gated as in `run_and_settle_with_env`.
-        "until [ -e open ]; do sleep 0.01; done; \
-         printf '%s\\n' \"$PWD\"; printf '%s' \"$BRAIN_TRANSPORT_MARKER\"",
+        gated(
+            Path::new("open"),
+            "printf '%s\\n' \"$PWD\"; printf '%s' \"$BRAIN_TRANSPORT_MARKER\"",
+        ),
         directory.path().to_path_buf(),
         vec![(
             "BRAIN_TRANSPORT_MARKER".to_owned(),
@@ -371,19 +351,6 @@ fn scroll_up_is_clamped_to_available_scrollback() {
     // Asking again past the top is idempotent (already clamped).
     pty.scroll_up(1_000_000);
     assert_eq!(pty.scrollback_offset(), max);
-}
-
-#[test]
-fn a_pane_scrolled_back_past_its_height_still_shows_one_screen_of_rows() {
-    let pty = run_and_settle("seq 1 200", 5, 20);
-
-    pty.scroll_up(50);
-
-    let contents = pty.contents();
-    let rows: Vec<&str> = contents.lines().collect();
-    assert_eq!(rows.len(), 5, "{rows:?}");
-    assert_eq!(rows.first(), Some(&"147"));
-    assert_eq!(rows.last(), Some(&"151"));
 }
 
 #[test]
@@ -639,50 +606,4 @@ fn dropping_drained_transport_leaves_child_pid_cleared() {
         "drained transport must clear child_pid before Drop"
     );
     drop(pty);
-}
-
-#[test]
-fn a_character_cut_short_by_the_end_of_output_takes_one_placeholder() {
-    for (command, expected) in [
-        ("printf 'abc\\303'", "abc\u{fffd}"),
-        ("printf 'abc\\342\\202'", "abc\u{fffd}"),
-        ("printf 'abc\\360\\237\\230'", "abc\u{fffd}"),
-        ("printf 'abc\\342\\202X'", "abc\u{fffd}X"),
-        ("printf 'abc\\357\\277\\275'", "abc\u{fffd}"),
-        (
-            "printf 'abc\\342'; sleep 0.05; printf '\\202\\254'",
-            "abc\u{20ac}",
-        ),
-        ("printf 'abc\\200'", "abc"),
-        ("printf 'abc'", "abc"),
-        ("true", ""),
-    ] {
-        let pty = run_and_settle(command, 4, 24);
-
-        assert_eq!(pty.contents().trim_end(), expected, "{command}");
-    }
-}
-
-#[test]
-fn a_pane_narrowed_across_a_wide_character_keeps_showing_output() {
-    let mut pty = PtyPane::spawn_shell_command_with_env(
-        "stty -echo; printf '\\033[1;79H\\342\\230\\260'; read line; printf '\\r\\033[Kok'",
-        &[],
-        Path::new("."),
-        5,
-        80,
-    )
-    .expect("spawn pty");
-    let shows = |pty: &PtyPane, text: &str| {
-        (0..300).any(|_| {
-            thread::sleep(Duration::from_millis(10));
-            pty.contents().contains(text)
-        })
-    };
-    assert!(shows(&pty, "\u{2630}"));
-
-    pty.resize(5, 79);
-    pty.send(b"\n".to_vec());
-
-    assert!(shows(&pty, "ok"), "{:?}", pty.contents());
 }

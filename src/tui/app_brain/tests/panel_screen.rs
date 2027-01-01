@@ -137,8 +137,8 @@ fn a_view_scrolled_back_a_little_shows_the_history_above_the_screen() {
     assert!(topmost.contains(&format!("row {number:02}")), "{topmost}");
 }
 
-/// The block belongs to the agent's own row. The terminal's cursor stays where
-/// it always was while the user reads the history.
+/// The block belongs to the agent's own row. The terminal's cursor stays at the
+/// live cursor's position while the user reads the history.
 #[test]
 fn the_cursor_block_leaves_with_its_row_and_comes_back() {
     let mut screen = Screen::showing(&format!("{NUMBERED_ROWS}; printf '\\033[3A mark'"), "mark");

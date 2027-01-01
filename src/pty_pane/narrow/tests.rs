@@ -54,6 +54,7 @@ fn a_cut_on_the_main_screen_behind_a_full_screen_program_is_blanked() {
         assert!(parser.screen().alternate_screen());
         parser.process(b"\x1b[?1049l");
 
+        assert_eq!(contents(&parser, 0, 78), "", "{edit:?}");
         assert_editable(parser, edit);
     }
 }
@@ -67,6 +68,7 @@ fn a_cut_on_a_hidden_alternate_screen_is_blanked() {
         assert!(!parser.screen().alternate_screen());
         parser.process(b"\x1b[?47h");
 
+        assert_eq!(contents(&parser, 0, 78), "", "{edit:?}");
         assert_editable(parser, edit);
     }
 }

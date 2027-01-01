@@ -1,4 +1,4 @@
-//! Outside text on each surface brain draws: a tab in it keeps its column.
+//! Outside text on each surface listed here: a tab in it keeps its column.
 
 use ratatui::{Terminal, backend::TestBackend, buffer::Buffer};
 
@@ -333,7 +333,7 @@ fn surfaces() -> Vec<(&'static str, String, Vec<&'static str>)> {
 }
 
 #[test]
-fn a_tab_keeps_its_column_on_every_surface() {
+fn a_tab_keeps_its_column_on_each_listed_surface() {
     let missing: Vec<String> = surfaces()
         .into_iter()
         .flat_map(|(surface, screen, expected)| {

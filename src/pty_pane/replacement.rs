@@ -32,8 +32,8 @@ impl ReplacementFilter {
                 return out;
             };
             let (invalid, after) = after.split_at(length);
-            // Only a sequence cut short ever took a column. A byte that cannot
-            // start one is dropped by the emulator, as it always was.
+            // Only a sequence cut short takes a column. The emulator drops a
+            // byte that cannot start one.
             if matches!(invalid.first(), Some(0xc2..=0xf4)) {
                 push_placeholder(&mut out);
             } else {

@@ -24,7 +24,8 @@ use crate::pty_pane::PLACEHOLDER;
 /// it counts once.
 const MARKS: [(char, char); 2] = [('\u{ff9e}', '\u{fdd1}'), ('\u{ff9f}', '\u{fdd2}')];
 
-/// `text` as it is drawn: a tab takes one column.
+/// `text` ready to become a span: a tab becomes a space, and a half-width sound
+/// mark becomes a stand-in that [`restore`] maps back.
 pub fn text<'a>(text: impl Into<Cow<'a, str>>) -> Cow<'a, str> {
     let text = text.into();
     if !text.chars().any(|c| drawn(c) != c) {
@@ -102,9 +103,10 @@ fn cover_wide_cells(row: &mut [Cell]) {
         } else {
             1
         };
-        // A cut character is blank. An emoji only U+FE0F makes wide may fit.
-        // So is a cell hidden in the last column: ratatui counts a hidden mark
-        // as two columns, and would run off the end of the frame.
+        // A cut character is blanked, except a shown emoji that only U+FE0F
+        // makes wide, which may fit. A cell hidden in the last column is blanked
+        // too: ratatui counts a hidden mark as two columns, and would run off
+        // the frame.
         let cut = at + width > columns && (hidden || !cell.symbol().contains('\u{fe0f}'));
         if cut || (hidden && at + 1 == columns) {
             cell.set_symbol(" ").set_diff_option(CellDiffOption::None);
@@ -139,11 +141,13 @@ pub fn blank_cut_characters(buffer: &mut Buffer, area: Rect, screen: &vt100::Scr
     }
 }
 
-/// Gives ratatui the width the agent panel's emulator gave each cell of `area`.
-/// Text brain lays out itself keeps ratatui's own count.
+/// Makes ratatui count U+17D8 in `area` as the two columns the agent panel's
+/// emulator gave it, so the character after it is drawn. Text brain lays out
+/// itself keeps ratatui's own count.
 pub fn match_panel_widths(buffer: &mut Buffer, area: Rect) {
-    // U+17D8 is the one character, the sound marks aside, that the two count
-    // differently: two columns against three.
+    // Of the single characters, the sound marks aside, only U+17D8 is counted
+    // differently: two columns against three. An emoji that only U+FE0F makes
+    // wide differs too, and keeps ratatui's two columns.
     let Some(two) = NonZeroU16::new(2) else {
         return;
     };

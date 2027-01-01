@@ -10,7 +10,11 @@ fn updated(draw: impl FnOnce(&mut ratatui::Frame)) -> Vec<String> {
         .draw(|frame| frame.render_widget(Paragraph::new("01234567"), frame.area()))
         .expect("the first frame");
     terminal.draw(draw).expect("the second frame");
-    let buffer = terminal.backend().buffer();
+    first_row(terminal.backend().buffer())
+}
+
+/// The symbols of the buffer's first row.
+fn first_row(buffer: &ratatui::buffer::Buffer) -> Vec<String> {
     (0..buffer.area.width)
         .map(|column| buffer[(column, 0)].symbol().to_owned())
         .collect()
@@ -91,10 +95,7 @@ fn the_column_an_emoji_covers_is_written_only_once_the_emoji_goes() {
                 restore(frame.buffer_mut());
             })
             .expect("a frame");
-        let buffer = terminal.backend().buffer();
-        (0..buffer.area.width)
-            .map(|column| buffer[(column, 0)].symbol().to_owned())
-            .collect::<Vec<_>>()
+        first_row(terminal.backend().buffer())
     };
 
     draw("01234567");

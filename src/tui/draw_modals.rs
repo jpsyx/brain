@@ -6,17 +6,18 @@ pub(crate) mod log_search;
 mod manual_session_rename;
 mod session_close;
 mod session_rename;
+mod wrap;
 pub(crate) use capture_note::draw_capture_note;
 pub(crate) use log_path::draw_log_path;
 pub(crate) use log_search::draw_log_search;
 pub(crate) use manual_session_rename::draw_manual_session_rename;
 pub(crate) use session_close::draw_session_close_picker;
 pub(crate) use session_rename::draw_session_rename_picker;
+pub(crate) use wrap::wrap_input;
 
 use crate::screen_text;
 use ratatui::{
     Frame,
-    buffer::CellWidth,
     layout::{Alignment, Constraint, Direction, Layout, Rect},
     style::{Color, Modifier, Style},
     text::{Line, Span},
@@ -239,70 +240,6 @@ pub(crate) fn draw_link_picker(f: &mut Frame, state: &LinkPickerState, area: Rec
         Span::styled(" close", dim),
     ]));
     f.render_widget(footer, chunks[3]);
-}
-
-/// Soft-wrap `text` into display rows of `width` characters, honoring explicit
-/// `\n` as hard line breaks and preferring to break between words. A word longer
-/// than `width` is hard-split. Characters keep their order, so the cursor (always
-/// at the end of the buffer in this modal) belongs at the end of the last row.
-/// Always returns at least one (possibly empty) row.
-///
-/// A row does not start with a mark attached to a letter, which would not be
-/// drawn: the row above takes it with its letter, past `width` characters. The
-/// wrap points stay where they are, so no row holds a letter further along than
-/// it would without this. Marks take no column, so the row still fits, except
-/// for U+FE0F, which can widen its sign: where that would hide the sign, the
-/// marks taken up at that edge are left out.
-pub(crate) fn wrap_input(text: &str, width: usize) -> Vec<String> {
-    let width = width.max(1);
-    // Summed a grapheme at a time, as the paragraph lays a row out. The width of
-    // the whole string is smaller for some, lam-alef among them.
-    let cells = |row: &str| {
-        let span = Span::raw(screen_text::text(row));
-        let graphemes = span.styled_graphemes(Style::default());
-        let widths = graphemes.map(|grapheme| usize::from(grapheme.symbol.cell_width()));
-        widths.sum::<usize>()
-    };
-    let mut rows = Vec::new();
-    for line in text.split('\n') {
-        let chars: Vec<char> = line.chars().collect();
-        // Where the row is counted from, and where its text starts: past the
-        // marks the row above took.
-        let (mut start, mut shown) = (0, 0);
-        loop {
-            if chars.len() - start <= width {
-                if shown == 0 || shown < chars.len() {
-                    rows.push(chars[shown..].iter().collect());
-                }
-                break;
-            }
-            // Prefer breaking after the last space inside the window;
-            // otherwise hard-break at the width boundary.
-            let window_end = start + width;
-            let mut end = window_end;
-            for i in (start..window_end).rev() {
-                if chars[i] == ' ' {
-                    end = i + 1;
-                    break;
-                }
-            }
-            // Counting from `shown` reads a long run of marks only once.
-            let after = end.max(shown);
-            let marks = chars[after..]
-                .iter()
-                .take_while(|&&c| screen_text::is_mark(c));
-            let next = after + marks.count();
-            if next > shown {
-                let row: String = chars[shown..end.max(shown)].iter().collect();
-                let marked: String = chars[shown..next].iter().collect();
-                // U+FE0F can make its letter too wide for the edge, and hide it.
-                let fits = cells(&marked) <= width.max(cells(&row));
-                rows.push(if fits { marked } else { row });
-            }
-            (start, shown) = (end, next);
-        }
-    }
-    rows
 }
 
 /// Horizontal room taken by the `" > "` prompt / continuation indent.
