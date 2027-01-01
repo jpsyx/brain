@@ -42,6 +42,12 @@ fn drawn(c: char) -> char {
         .unwrap_or(c)
 }
 
+/// Whether `c` is drawn only with the character before it, so the two must not
+/// be cut apart. A tab has no width to ask ratatui for.
+pub fn is_mark(c: char) -> bool {
+    !c.is_ascii_control() && c.encode_utf8(&mut [0; 4]).cell_width() == 0
+}
+
 /// [`text`] for every span of `line`.
 pub fn line(mut line: Line<'_>) -> Line<'_> {
     for span in &mut line.spans {

@@ -240,12 +240,17 @@ pub(crate) fn draw_link_picker(f: &mut Frame, state: &LinkPickerState, area: Rec
     f.render_widget(footer, chunks[3]);
 }
 
-/// Soft-wrap `text` into display rows no wider than `width`, honoring
-/// explicit `\n` as hard line breaks and preferring to break between
-/// words. A word longer than `width` is hard-split at the boundary.
-/// Every character is assigned to exactly one row, in order, so the
-/// cursor (always at the end of the buffer in this modal) maps to the end
-/// of the last row. Always returns at least one (possibly empty) row.
+/// Soft-wrap `text` into display rows of `width` characters, honoring explicit
+/// `\n` as hard line breaks and preferring to break between words. A word longer
+/// than `width` is hard-split. Every character is assigned to exactly one row,
+/// in order, so the cursor (always at the end of the buffer in this modal) maps
+/// to the end of the last row. Always returns at least one (possibly empty) row.
+///
+/// A row does not start with a mark attached to a letter, which would not be
+/// drawn: the letter moves down with it. The row above only gets shorter, which
+/// keeps it within `width` characters, the count the cursor is placed by. Only a
+/// letter whose marks fill the whole row has nowhere to move, so that row runs
+/// past `width` to keep them; marks take no column, so it still fits.
 pub(crate) fn wrap_input(text: &str, width: usize) -> Vec<String> {
     let width = width.max(1);
     let mut rows = Vec::new();
@@ -267,7 +272,21 @@ pub(crate) fn wrap_input(text: &str, width: usize) -> Vec<String> {
                     break;
                 }
             }
+            let mut cut = end;
+            while cut > start && screen_text::is_mark(chars[cut]) {
+                cut -= 1;
+            }
+            if cut > start {
+                end = cut;
+            } else {
+                while end < chars.len() && screen_text::is_mark(chars[end]) {
+                    end += 1;
+                }
+            }
             rows.push(chars[start..end].iter().collect());
+            if end == chars.len() {
+                break;
+            }
             start = end;
         }
     }
@@ -393,3 +412,6 @@ pub(crate) fn draw_brain_input(f: &mut Frame, state: &BrainInputState, area: Rec
     ]);
     f.render_widget(Paragraph::new(footer), chunks[3]);
 }
+
+#[cfg(test)]
+mod wrap_tests;

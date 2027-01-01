@@ -1253,7 +1253,10 @@ first move is a failing test that reproduces it, *then* the fix.
   reads the drawn frame: faint text and its reset, scrollback a few rows up,
   the cursor block leaving with its row and returning, and the columns around
   U+FFFD, the sound marks and U+17D8. `screen_surfaces` draws tabbed outside
-  text on brain's views and overlays and checks that each tab keeps its column.
+  text on brain's views and overlays and checks that each tab keeps its column. A `render`
+  test draws a picker row and checks that a mark stays with its letter under
+  every highlight. `tui/draw_modals/wrap_tests.rs`
+  does the same for a mark on the wrap edge of the message input.
 
 - **The agenda sync** (`tasks/agenda/tests/`, `tests/agenda_sync_cli.rs`). The
   decision is pure — `sync_markdown` over agenda text, CSV rows, and a fixed

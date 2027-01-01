@@ -6022,6 +6022,11 @@ The upgrade also changed some things that brain puts back:
   draws it one column wide: the covered column keeps what it showed before, as
   it did before the upgrade. The upgraded ratatui alone draws fewer rows wrong
   there, and brain gives that gain back.
+- ratatui 0.30 draws nothing for a zero-width mark that starts a span, so search
+  highlighting could drop the mark of a name and make two names look alike. In a
+  picker row a mark takes the style of the character before it. The wrapped
+  "Message brain" and task removal text moves a letter down with its mark, so no
+  row starts with an attached mark.
 
 These differences are accepted:
 

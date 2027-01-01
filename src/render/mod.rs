@@ -10,7 +10,7 @@ use ratatui::{
     text::{Line, Span},
 };
 
-use crate::tree::kind::FileKind;
+use crate::{screen_text, tree::kind::FileKind};
 
 // ---------------------------------------------------------------------------
 // Palette
@@ -174,7 +174,10 @@ pub fn entry_line(
     let mut current_style = base;
     let mut current_text = String::new();
     for (byte_idx, ch) in display.char_indices() {
-        let style = if match_byte_positions.contains(&byte_idx) {
+        // A mark split from its letter is not drawn, so it takes its style.
+        let style = if !current_text.is_empty() && screen_text::is_mark(ch) {
+            current_style
+        } else if match_byte_positions.contains(&byte_idx) {
             hl
         } else {
             base
@@ -402,6 +405,51 @@ mod tests {
             line.spans.iter().any(|s| s.style.bg == Some(SELECTED_BG)),
             "selected rows should paint the selection background"
         );
+    }
+
+    /// The first cell after the arrow, as a frame draws `display`.
+    fn first_drawn_cell(display: &str, highlighted: &[usize]) -> String {
+        let highlighted = highlighted.iter().copied().collect();
+        let line = crate::screen_text::line(entry_line(display, &highlighted, false));
+        let mut terminal =
+            ratatui::Terminal::new(ratatui::backend::TestBackend::new(12, 1)).expect("a terminal");
+        terminal
+            .draw(|frame| frame.render_widget(ratatui::widgets::Paragraph::new(line), frame.area()))
+            .expect("a frame");
+        terminal.backend().buffer()[(3, 0)].symbol().to_owned()
+    }
+
+    #[test]
+    fn a_mark_is_drawn_with_its_letter_whichever_of_the_two_is_highlighted() {
+        for (letter, mark) in [
+            ('\u{1703}', '\u{1715}'),
+            ('\u{a90a}', '\u{a953}'),
+            ('\u{a98f}', '\u{a9c0}'),
+        ] {
+            let display = format!("{letter}{mark}X.md");
+            let (on_letter, on_mark) = (0, letter.len_utf8());
+            let after = on_mark + mark.len_utf8();
+            for highlighted in [
+                &[on_letter][..],
+                &[on_mark],
+                &[on_letter, on_mark],
+                &[after],
+                &[],
+            ] {
+                assert_eq!(
+                    first_drawn_cell(&display, highlighted),
+                    format!("{letter}{mark}"),
+                    "{highlighted:?}"
+                );
+            }
+        }
+    }
+
+    /// A file name can hold a tab, which has no width to ask ratatui for. This
+    /// can fail only in a debug build, where ratatui asserts that none is asked.
+    #[test]
+    fn a_tab_in_a_highlighted_name_is_not_measured() {
+        assert!(text_of(&entry_line("a\tb", &BTreeSet::new(), false)).ends_with("a\tb"));
     }
 
     /// Every kind, so a new variant cannot be added without deciding its hue.
