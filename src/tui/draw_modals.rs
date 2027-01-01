@@ -16,6 +16,7 @@ pub(crate) use session_rename::draw_session_rename_picker;
 use crate::screen_text;
 use ratatui::{
     Frame,
+    buffer::CellWidth,
     layout::{Alignment, Constraint, Direction, Layout, Rect},
     style::{Color, Modifier, Style},
     text::{Line, Span},
@@ -254,7 +255,14 @@ pub(crate) fn draw_link_picker(f: &mut Frame, state: &LinkPickerState, area: Rec
 /// marks taken up at that edge are left out.
 pub(crate) fn wrap_input(text: &str, width: usize) -> Vec<String> {
     let width = width.max(1);
-    let cells = |row: &str| Span::raw(screen_text::text(row)).width();
+    // Summed a grapheme at a time, as the paragraph lays a row out. The width of
+    // the whole string is smaller for some, lam-alef among them.
+    let cells = |row: &str| {
+        let span = Span::raw(screen_text::text(row));
+        let graphemes = span.styled_graphemes(Style::default());
+        let widths = graphemes.map(|grapheme| usize::from(grapheme.symbol.cell_width()));
+        widths.sum::<usize>()
+    };
     let mut rows = Vec::new();
     for line in text.split('\n') {
         let chars: Vec<char> = line.chars().collect();

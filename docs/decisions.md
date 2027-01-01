@@ -6036,7 +6036,8 @@ The upgrade also changed some things that brain puts back:
   "Message brain" and task removal text keeps a mark up with its letter at a
   wrap point, so no row starts with an attached mark and no wrap point moves.
   Where U+FE0F would widen its sign past the edge and hide it, every mark taken
-  up at that edge is left out.
+  up at that edge is left out. The fit is measured a grapheme at a time, as the
+  paragraph lays the row out, not across the whole string.
 
 `vt100` 0.16 drops the second column of a wide character that a narrowing cuts
 and keeps the first, and the next erase or overwrite there ends the reader.

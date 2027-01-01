@@ -1261,7 +1261,8 @@ first move is a failing test that reproduces it, *then* the fix.
   text on brain's views and overlays and checks that each tab keeps its column. A `render`
   test draws a picker row and checks that a mark stays with its letter under
   every highlight. `tui/draw_modals/wrap_tests.rs`
-  does the same for a mark on the wrap edge of the message input.
+  does the same for a mark on the wrap edge of the message input, and for
+  a sign after lam-alef there.
 
 - **The agenda sync** (`tasks/agenda/tests/`, `tests/agenda_sync_cli.rs`). The
   decision is pure — `sync_markdown` over agenda text, CSV rows, and a fixed

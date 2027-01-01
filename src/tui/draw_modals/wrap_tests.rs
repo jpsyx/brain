@@ -82,3 +82,27 @@ fn a_mark_at_the_wrap_edge_hides_no_later_letter() {
         );
     }
 }
+
+/// Lam and alef are one column as a string and two as the paragraph lays them
+/// out, so the selector does not fit after them.
+#[test]
+fn a_sign_after_lam_alef_at_the_wrap_edge_is_drawn() {
+    for alef in ['\u{627}', '\u{623}', '\u{622}', '\u{625}'] {
+        let text = format!("{}\u{644}{alef}\u{26a0}\u{fe0f}Z", "x".repeat(62));
+
+        let drawn = message_input(text);
+
+        assert!(drawn.iter().any(|symbol| symbol == "\u{26a0}"), "{alef}");
+        assert!(drawn.iter().any(|symbol| symbol == "Z"), "{alef}");
+    }
+}
+
+#[test]
+fn an_emoji_selector_that_fits_at_the_wrap_edge_stays_attached() {
+    // The accent takes no column, which leaves two for the sign.
+    let text = format!("{}e\u{301}\u{26a0}\u{fe0f}Z", "x".repeat(62));
+
+    let drawn = message_input(text);
+
+    assert!(drawn.iter().any(|symbol| symbol == "\u{26a0}\u{fe0f}"));
+}
