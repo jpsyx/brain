@@ -303,18 +303,21 @@ def _has_logged_brain_refusal(logs: str, output_text: str = "") -> bool:
     )
 
 
-def _names_symlinked_start_hook(text: str) -> bool:
+def _names_symlinked_start_hook(text: str, planted_hook: pathlib.Path) -> bool:
     """Match the startup migration's refusal of the planted hook, however the terminal wraps it."""
-    # Dropping all whitespace makes hard and word wraps indistinguishable from the original.
-    compact = "".join(re.sub(r"\x1b\[[0-?]*[ -/]*[@-~]", "", text).split())
+
+    def compact(value: str) -> str:
+        # Dropping all whitespace makes hard and word wraps indistinguishable from the original.
+        plain = re.sub(r"\x1b\[[0-?]*[ -/]*[@-~]", "", value)
+        return "".join(plain.split())
+
+    # macOS reports /tmp either way; only a path that starts there is rewritten.
+    path = re.sub(r"^/private/tmp/", "/tmp/", compact(str(planted_hook)))
+    haystack = compact(text).replace("lifecyclepath/private/tmp/", "lifecyclepath/tmp/")
     return (
-        re.search(
-            r"refusingsymlinkedmanagedlifecyclepath/[^;]*/\.brain/hooks/agent_session_start_hook\.py;"
-            r"replacewitharealfileordirectorybeforeretrying",
-            compact,
-        )
-        is not None
-    )
+        f"refusingsymlinkedmanagedlifecyclepath{path};"
+        "replacewitharealfileordirectorybeforeretrying"
+    ) in haystack
 
 
 def _has_fault_specific_refusal(
@@ -322,12 +325,15 @@ def _has_fault_specific_refusal(
     frontend: str,
     logs: str,
     output_text: str = "",
+    *,
+    planted_hook: pathlib.Path | None = None,
 ) -> bool:
     """Require a disjoint refusal token specifically naming the planted fault (F10)."""
     combined = f"{logs}\n{output_text}".lower()
     # Startup refuses before any launch is logged, so the generic gate below cannot see it.
-    if row_id == "A08" and (
-        _names_symlinked_start_hook(logs) or _names_symlinked_start_hook(output_text)
+    if row_id == "A08" and planted_hook is not None and (
+        _names_symlinked_start_hook(logs, planted_hook)
+        or _names_symlinked_start_hook(output_text, planted_hook)
     ):
         return True
     if not _has_logged_brain_refusal(logs, output_text):
@@ -407,6 +413,7 @@ def launch_via_public_brain(
     sentinel_file: pathlib.Path | None = None,
     expect_refusal: bool = False,
     fault_row_id: str | None = None,
+    planted_hook: pathlib.Path | None = None,
     exclude_launch_ids: set[str] | None = None,
     min_launch_ok_count: int = 0,
     graceful_quit: bool = False,
@@ -597,7 +604,9 @@ def launch_via_public_brain(
     logs = _read_brain_logs(home)
     output_text = pty_res.output.decode("utf-8", errors="replace")
     refusal_logged = (
-        _has_fault_specific_refusal(fault_row_id, frontend, logs, output_text)
+        _has_fault_specific_refusal(
+            fault_row_id, frontend, logs, output_text, planted_hook=planted_hook
+        )
         if fault_row_id
         else _has_logged_brain_refusal(logs, output_text)
     )
@@ -1086,6 +1095,7 @@ def run_negative_control(
                     sentinel_file=sentinel,
                     expect_refusal=True,
                     fault_row_id="A08",
+                    planted_hook=hook_path,
                 )
                 rejected = (not res.session_recorded) and res.refusal_logged and (not res.sentinel_triggered)
                 return rejected, res.sentinel_triggered, res.sessions_count, res.reason

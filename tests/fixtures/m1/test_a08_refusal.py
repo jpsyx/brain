@@ -18,8 +18,10 @@ def _refusal(path: str) -> str:
     return f"refusing symlinked managed lifecycle path {path}{_TAIL}"
 
 
-def _a08(logs: str, output: str = "") -> bool:
-    return _has_fault_specific_refusal("A08", "codex", logs, output)
+def _a08(logs: str, output: str = "", row: str = "A08", planted: str = _HOOK) -> bool:
+    return _has_fault_specific_refusal(
+        row, "codex", logs, output, planted_hook=pathlib.Path(planted)
+    )
 
 
 class A08RefusalTests(unittest.TestCase):
@@ -53,6 +55,31 @@ class A08RefusalTests(unittest.TestCase):
         ):
             with self.subTest(path=path):
                 self.assertFalse(_a08("", _refusal(path)))
+
+    def test_tolerates_either_spelling_of_the_tmp_directory(self) -> None:
+        short = _HOOK.removeprefix("/private")
+        self.assertTrue(_a08("", _refusal(short)))
+        self.assertTrue(_a08("", _refusal(_HOOK), planted=short))
+
+    def test_rejects_start_hooks_other_than_the_planted_one(self) -> None:
+        for path in (
+            _HOOK.replace("brain-m1-8g3acnox", "brain-m1-other"),
+            _HOOK.replace("m1-fixture", "other-workspace"),
+            f"{_WORKSPACE}/nested/.brain/hooks/agent_session_start_hook.py",
+            f"/elsewhere{_HOOK}",
+        ):
+            with self.subTest(path=path):
+                self.assertFalse(_a08("", _refusal(path)))
+
+    def test_rejects_a_tail_supplied_by_a_second_message(self) -> None:
+        cut = f"refusing symlinked managed lifecycle path {_WORKSPACE}/.codex/hooks.json"
+        self.assertFalse(_a08("", f"{cut}\r\n{_HOOK}{_TAIL}\r\n"))
+
+    def test_other_negative_control_rows_reject_it(self) -> None:
+        for row in ("A06", "A07"):
+            for logs in ("", "manual session launch failed\n"):
+                with self.subTest(row=row, logs=logs):
+                    self.assertFalse(_a08(logs, _refusal(_HOOK), row=row))
 
     def test_rejects_a_path_borrowed_from_another_message(self) -> None:
         other = _refusal(f"{_WORKSPACE}/.codex/hooks.json")
