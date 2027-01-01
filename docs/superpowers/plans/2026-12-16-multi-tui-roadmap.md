@@ -14,6 +14,7 @@
 | M3 | Live ownership on the shared server | - | None | M1, M2 | [Implemented on the milestone branch](#m3-live-ownership-on-the-shared-server). Verification pending |
 | M4 | Concurrent TUIs in one workspace | - | M2, M3 | M1 | Pending |
 | M5 | Automatic receiver takeover | - | M1, M4 | None | Pending |
+| M6 | Live ownership follow-ups | M3 review | M3, M5 | None | Pending |
 
 ### M1 verification
 
@@ -55,6 +56,7 @@ M2 ─┐
     ├── M4 ─┐
 M3 ─┘       ├── M5
 M1 ─────────┘
+M3, M5 ─────── M6
 ```
 
 M1 can ship independently. M2 establishes which sessions a TUI can own,
@@ -144,3 +146,21 @@ frontend can start unattended.
   - Closing just the receiver tab follows M2. Quitting the TUI permits takeover. Disabling the workspace receiver applies across all peers. With no eligible owner, existing unavailable behavior applies and accepted work remains accounted for.
 - **Readiness & verification:** Simulate both channels and duplicate provider events. Remove the owner before launch, during generation, after answer commitment, and during delivery. Repeat with server restart, a stale owner returning, mixed frontend availability, and simultaneous peer exits.
 - **Deferred to milestone spec:** Election ordering, handover timing, recovery diagnostics, and the exact status presentation.
+
+## M6: Live ownership follow-ups
+
+- **Outcome:** Make ownership recovery and status easier to observe and keep the interface responsive under routine database contention. Make timing-sensitive checks reliable.
+- **Dependencies:** M3 and M5. M4 and M5 can proceed without these changes.
+- **In scope:** The following independent outcomes from M3 review. The reference revision is `3e177bc5f15a7309ce757f00abb48061b8d4ed75` on `feat/m3-live-ownership`.
+
+| Item | Current behavior | Acceptance check |
+| --- | --- | --- |
+| M6-1 · First binding after a timeout | After a first binding times out, the live claim still protects the conversation, but the saved projection can stay empty. | Exercise an interrupted first binding and a later successful retry. Verify that protection survives and the settled mapping is visible. |
+| M6-2 · Repeated retry diagnostics | Ownership maintenance can log the same content-free busy diagnostic every second. Answer cleanup also repeats its shutdown-boundary diagnostic. | Hold and release the relevant record lock. Verify useful state-change diagnostics and bounded repeated output during continuing contention. |
+| M6-3 · Busy record after a writer exits | Status can remain busy after a writer is killed with an unfinished journal. A single follow-up covers this and the earlier killed-writer observation. | Use an isolated database with an interrupted writer to confirm the status and recovery path, preserving refusal while the record is unavailable. |
+| M6-4 · Repeated receiver status scans | Status reads the machine record separately for each workspace. Larger workspace lists repeat the same work. | Check a list with several workspaces. Preserve exact registration matching and incomplete-list handling while avoiding per-workspace record scans. |
+| M6-5 · Workspace database waits | An ordinary workspace database writer can delay an interactive receiver tick. Some prepared-launch cleanup can also wait on the interface thread. | Hold an ordinary writer during an enabled receiver tick and during interactive preparation cleanup. Verify prompt input, preserved custody and normal continuation when the writer releases. |
+| M6-6 · Fixture timing | Two maintenance tests sometimes advance while the stand-in guard lock is still held just after agent exit. Hook-wait fixtures can miss deadlines under load. | Repeat saved-conversation reuse, switch after maintenance, and Python busy-record and waiting-step fixtures with controlled contention. Synchronize fixture state without weakening the assertions or product timeouts. |
+
+- **Out of scope:** Changing the accepted one-writer, exact-stop, or receiver takeover guarantees.
+- **Readiness & verification:** Reproduce each item on the integrated M5 revision before deciding which changes are still needed. Use isolated workspaces and simulated providers.
