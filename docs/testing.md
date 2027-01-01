@@ -1247,7 +1247,8 @@ first move is a failing test that reproduces it, *then* the fix.
   placeholder, a character split across reads arrives whole, and stray bytes
   and escape sequences pass through unchanged. `screen_text` tests cover the
   tab substitution and draw a second frame over a full row, so they prove what
-  the backend is actually sent for half-width katakana sound marks and U+17D8.
+  the backend is actually sent for half-width katakana sound marks, U+17D8 and
+  the column an emoji with U+FE0F covers.
   `panel_screen` runs a small shell script in a real PTY as the agent panel and
   reads the drawn frame: faint text and its reset, scrollback a few rows up,
   the cursor block leaving with its row and returning, and the columns around

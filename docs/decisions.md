@@ -6014,6 +6014,14 @@ The upgrade also changed some things that brain puts back:
 - In the panel, vt100 gives U+17D8 two columns and ratatui counts three, which
   hid the next character. `screen_text` forces the emulator's width on that
   cell. Text brain lays out itself keeps ratatui's count, as it did before.
+- ratatui 0.30 writes the column an emoji with U+FE0F covers, without moving the
+  cursor, and does not write it again once the emoji goes. A terminal that draws
+  the emoji two columns wide shifted the rest of the row. `screen_text` forces
+  the emoji's width and skips the columns it covers, which makes the next frame
+  send them again. The emoji keeps its look. The price is on a terminal that
+  draws it one column wide: the covered column keeps what it showed before, as
+  it did before the upgrade. The upgraded ratatui alone draws fewer rows wrong
+  there, and brain gives that gain back.
 
 These differences are accepted:
 

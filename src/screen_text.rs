@@ -4,11 +4,15 @@
 //! either side. It also counts a half-width katakana sound mark twice, which
 //! leaves a column that is never written. Text goes through [`text`], [`line`]
 //! or [`lines`] as it becomes spans, and each drawn frame through [`restore`].
+//!
+//! ratatui also writes the column an emoji with U+FE0F covers without moving the
+//! cursor there, which shifts the row on a terminal that draws the emoji two
+//! columns wide. [`restore`] leaves that column unwritten.
 
 use std::{borrow::Cow, num::NonZeroU16};
 
 use ratatui::{
-    buffer::{Buffer, CellDiffOption},
+    buffer::{Buffer, Cell, CellDiffOption, CellWidth},
     layout::Rect,
     text::Line,
 };
@@ -52,7 +56,8 @@ pub fn lines(lines: Vec<Line<'_>>) -> Vec<Line<'_>> {
 }
 
 /// Gives the frame the characters that [`text`] and the agent panel stood in
-/// for, and counts each half-width mark as the one column it takes.
+/// for, counts each half-width mark as the one column it takes, and leaves the
+/// columns an emoji with U+FE0F covers unwritten.
 pub fn restore(buffer: &mut Buffer) {
     for cell in &mut buffer.content {
         if cell.symbol().chars().any(|c| original(c) != c) {
@@ -65,6 +70,40 @@ pub fn restore(buffer: &mut Buffer) {
         {
             cell.set_diff_option(CellDiffOption::ForcedWidth(NonZeroU16::MIN));
         }
+    }
+    let row_length = usize::from(buffer.area.width).max(1);
+    for row in buffer.content.chunks_mut(row_length) {
+        cover_wide_cells(row);
+    }
+}
+
+/// Forces the width of each wide cell of `row` that holds U+FE0F, and skips the
+/// columns it covers, so that the frame after it goes writes them again.
+///
+/// A wide cell in the last column is cut to the row: ratatui walks the buffer as
+/// one array, and would jump the start of the next row.
+fn cover_wide_cells(row: &mut [Cell]) {
+    let mut at = 0;
+    while at < row.len() {
+        let mut next = at + 1;
+        let cell = &row[at];
+        // A single byte is never wide, and may be a control ratatui rejects.
+        let width = if cell.symbol().len() > 1 {
+            usize::from(cell.cell_width())
+        } else {
+            1
+        };
+        let columns = width.min(row.len() - at);
+        if width > 1 && (columns < width || cell.symbol().contains('\u{fe0f}')) {
+            next = at + columns;
+            if let Some(forced) = u16::try_from(columns).ok().and_then(NonZeroU16::new) {
+                row[at].set_diff_option(CellDiffOption::ForcedWidth(forced));
+            }
+            for covered in &mut row[at + 1..next] {
+                covered.set_diff_option(CellDiffOption::Skip);
+            }
+        }
+        at = next;
     }
 }
 

@@ -1684,7 +1684,9 @@ untouched, so it is total without guessing at a terminal's own palette. See
 Pure functions between brain's text and ratatui: `text`, `line` and `lines`
 turn each tab into one space and put a stand-in of one column for each
 half-width katakana sound mark, and `restore` maps the stand-ins (and the agent
-panel's U+FFFD placeholder) back in the drawn frame. `match_panel_widths`
+panel's U+FFFD placeholder) back in the drawn frame. `restore` also forces the
+width of a wide cell holding U+FE0F and skips the columns it covers, so nothing
+is written to them until the emoji goes. `match_panel_widths`
 forces the agent panel emulator's width on a character ratatui counts
 differently. Every surface that can show outside text routes it through the
 first three, and each of the three terminals (the shell, the checklist and the
