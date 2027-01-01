@@ -3447,7 +3447,7 @@ its recovery evidence. Clean workspaces require no transport. Failed preparation
 retains the installed executable, machine version stamp, and remaining receive
 state; the installer performs its read-only target preflight afterward.
 
-## Server status report (`ownership/report.rs`)
+## Server status report (`ownership/report/mod.rs`)
 
 `brain server status --json` prints one object, `schema_version` 1. It is built
 from this boot's ownership record and the server's registration list, and is
