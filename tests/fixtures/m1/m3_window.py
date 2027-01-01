@@ -199,15 +199,34 @@ class Window:
         def asked() -> bool:
             return nonce in model.matched_nonce_order() or model.held_request_seen(nonce)
 
-        while not asked():
+        self.submit(f"the request for {nonce}", asked, deadline=deadline)
+
+    def submit(
+        self,
+        what: str,
+        done: Callable[[], object],
+        *,
+        deadline: float,
+        pending: Callable[[], object] = lambda: True,
+    ) -> None:
+        """Enter on a typed prompt until `done`, and only while it is `pending`."""
+        while not done():
             # An agent that takes the whole prompt for a paste ignores the first
-            # Enter. On an empty line another Enter does nothing.
-            self.send(b"\r")
+            # Enter. On an empty line another Enter does nothing. Where it would
+            # do something, `pending` must say that the prompt is still there.
+            if pending():
+                self.send(b"\r")
             try:
-                self.wait(f"the request for {nonce}", asked, TYPED_SECONDS)
+                self.wait(what, done, max(0.0, min(TYPED_SECONDS, deadline - time.monotonic())))
             except Stuck:
                 if self.ended() or time.monotonic() >= deadline:
                     raise
+
+    def composer_holds(self, prompt: str) -> bool:
+        """Whether the Codex composer, the panel's last `›` line, is still `prompt`."""
+        lines = (line.strip() for line in (self.panel() or "").splitlines())
+        marked = [line for line in lines if line.startswith("›")]
+        return marked[-1:] == [f"› {prompt}"]
 
     def panel(self) -> str | None:
         """The text of the brain panel, or nothing while it is closed."""

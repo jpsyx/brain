@@ -7,6 +7,7 @@ from unittest.mock import patch
 
 from m3_computer import Left, left_behind
 from m3_live_state import exact_binding, running_tabs
+from m3_scene import Scene
 
 
 class BindingTests(unittest.TestCase):
@@ -30,6 +31,18 @@ class BindingTests(unittest.TestCase):
         # it to the case, which is enough to fail cleanup but never to signal.
         listing = "  457   456 child\n  601   600 unrelated\n"
         self.assertEqual(left_behind(listing, "case-a", computer.agents), Left([457], []))
+
+    def test_a_running_owner_is_read_once_its_start_time_is_recorded(self) -> None:
+        # Brain records the process first and its start time in a second write.
+        early = {"native_id": "native-a", "state": "running", "agent_pid": 456, "agent_started": None}
+        reads = iter([[early], [early | {"agent_started": "start-a"}]])
+        scene = SimpleNamespace(computer=SimpleNamespace(owners=lambda _workspace: next(reads)))
+
+        def wait(_what, ready):
+            return ready() or ready()
+
+        found = Scene.owned(scene, SimpleNamespace(wait=wait), "brain", "native-a")
+        self.assertEqual(found["agent_started"], "start-a")
 
     def test_every_binding_field_belongs_to_the_opened_window_and_saved_tab(self) -> None:
         expected = {

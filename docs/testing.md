@@ -2917,9 +2917,9 @@ the terminal, so both must be positive. O02, O03 and O09 must report checked
 deliveries matching the expected answer count. Delivery and notice counts
 must be nonnegative integers.
 
-The 34 offline tests in `test_m3_cases.py`, `test_m3_window.py`,
-`test_m3_looking.py`, `test_m3_live_state.py`, `test_m3_launcher.py` and
-`test_m3_evidence.py` check selection, synchronization, private cleanup
+The 40 offline tests in `test_m3_cases.py`, `test_m3_window.py`,
+`test_m3_looking.py`, `test_m3_live_state.py`, `test_m3_launcher.py`,
+`test_m3_evidence.py` and `test_m3_refused_prompt.py` check selection, synchronization, private cleanup
 attribution, PTY driving, hook snapshots, incorrect status reports and invalid
 evidence, including non-integer ownership counts.
 They run through the existing `m1_harness` suite. `m2_harness` also checks
@@ -2977,7 +2977,13 @@ before pressing Enter. It never selects an **Always** option or answers a
 trust prompt. The trust check uses the original fixture baseline.
 
 O05 checks that a refused switch preserves both saved tabs and stops only
-the refused agent. The first agent retains its history. O06 checks that a new
+the refused agent. The first agent retains its history. Codex can take the
+Enter that follows typed words as part of a paste, so the case sends Enter
+again only while the composer, the last `›` line of the panel, still holds the
+prompt. A stopped tab takes Enter as reopen, so nothing is sent once the
+refusal or the stopped panel shows. The case reads the reopened agent only
+after Brain has recorded its start time, which follows `running` in a second
+write. O06 checks that a new
 conversation preserves Main's process and complete saved mapping while
 releasing Additional's previous claim. Restart checks both exact saved tabs.
 

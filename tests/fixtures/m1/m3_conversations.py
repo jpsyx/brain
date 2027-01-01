@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import sqlite3
+import time
 
 from m2_common import ALT_1, ALT_2, ALT_L, CTRL_N, CTRL_X, DOWN_ARROW
 from m3_computer import started_at
@@ -151,12 +152,10 @@ def switching(scene: Scene) -> None:
         window.wait_text(CODEX_REFUSED)
         window.send(b"r")
         window.wait("the switch", lambda: CODEX_REFUSED not in window.text())
-        window.send(b"Answer nothing")
-        window.wait_text("Answer nothing")
-        window.send(b"\r")
+        ask_and_be_refused(window, "Answer nothing")
     else:
         window.send(ALT_2)
-    window.wait_text(REFUSED)
+        window.wait_text(REFUSED)
     window.wait("the refused agent to end", lambda: not started_at(before["additional"]["agent_pid"]))
     if codex:
         reserved = bindings(scene, "brain")
@@ -184,6 +183,23 @@ def switching(scene: Scene) -> None:
         "the second tab is back in its own conversation",
     )
     window.quit()
+
+
+def ask_and_be_refused(window: Window, prompt: str, *, seconds: float = 30.0) -> None:
+    """Type the prompt that makes a switched Codex tell Brain, and wait for the refusal."""
+    window.send(prompt.encode())
+
+    def pending() -> bool:
+        return window.composer_holds(prompt)
+
+    window.wait("the prompt in the composer", pending)
+    # Once the tab has stopped, another Enter would reopen it.
+    window.submit(
+        f"{(REFUSED,)!r} on the screen",
+        lambda: REFUSED in window.text(),
+        deadline=time.monotonic() + seconds,
+        pending=pending,
+    )
 
 
 def resume(window: Window, native_id: str, word: str) -> None:

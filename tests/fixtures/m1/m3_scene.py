@@ -101,13 +101,17 @@ class Scene:
         return window.wait("Main to be saved", ready)
 
     def owned(self, window: Window, workspace: str, native_id: str) -> dict[str, Any]:
-        """Wait until the record says that this conversation runs in `workspace`."""
+        """Wait until the record says that this conversation runs in `workspace`.
+
+        Brain adds the start time of the process in a second write, and a
+        live guard cannot be checked without it.
+        """
         def ready() -> dict[str, Any] | None:
             found = [
                 owner for owner in self.computer.owners(workspace)
                 if owner["native_id"] == native_id and owner["state"] == "running"
             ]
-            return found[0] if len(found) == 1 else None
+            return found[0] if len(found) == 1 and found[0]["agent_started"] else None
 
         return window.wait("the conversation to run", ready)
 
