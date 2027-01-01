@@ -303,6 +303,20 @@ def _has_logged_brain_refusal(logs: str, output_text: str = "") -> bool:
     )
 
 
+def _names_symlinked_start_hook(text: str) -> bool:
+    """Match the startup migration's refusal of the planted hook, however the terminal wraps it."""
+    # Dropping all whitespace makes hard and word wraps indistinguishable from the original.
+    compact = "".join(re.sub(r"\x1b\[[0-?]*[ -/]*[@-~]", "", text).split())
+    return (
+        re.search(
+            r"refusingsymlinkedmanagedlifecyclepath/[^;]*/\.brain/hooks/agent_session_start_hook\.py;"
+            r"replacewitharealfileordirectorybeforeretrying",
+            compact,
+        )
+        is not None
+    )
+
+
 def _has_fault_specific_refusal(
     row_id: str,
     frontend: str,
@@ -311,6 +325,11 @@ def _has_fault_specific_refusal(
 ) -> bool:
     """Require a disjoint refusal token specifically naming the planted fault (F10)."""
     combined = f"{logs}\n{output_text}".lower()
+    # Startup refuses before any launch is logged, so the generic gate below cannot see it.
+    if row_id == "A08" and (
+        _names_symlinked_start_hook(logs) or _names_symlinked_start_hook(output_text)
+    ):
+        return True
     if not _has_logged_brain_refusal(logs, output_text):
         return False
     if row_id == "A06":
