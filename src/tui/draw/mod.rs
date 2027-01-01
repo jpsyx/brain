@@ -170,6 +170,7 @@ pub(crate) fn draw(f: &mut Frame, app: &mut App) {
         Some(Overlay::SyncConflicts(review)) => crate::tui::sync_conflicts::draw(f, review, area),
         None => {}
     }
+    crate::screen_text::restore(f.buffer_mut());
 }
 
 fn render_update_notice_in_band(

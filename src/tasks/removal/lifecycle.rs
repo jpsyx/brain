@@ -40,12 +40,12 @@ fn observe(context: &CommandContext, id: &str) -> Result<Operation, Problem> {
         if operation.phase != Phase::Complete {
             operation.phase = Phase::LocalCommitted;
         }
-        if operation.phase == Phase::Complete {
-            if let Some(completed) = &operation.receipt {
-                for warning in &completed.warnings {
-                    if !record.receipt.warnings.contains(warning) {
-                        record.receipt.warnings.push(warning.clone());
-                    }
+        if operation.phase == Phase::Complete
+            && let Some(completed) = &operation.receipt
+        {
+            for warning in &completed.warnings {
+                if !record.receipt.warnings.contains(warning) {
+                    record.receipt.warnings.push(warning.clone());
                 }
             }
         }

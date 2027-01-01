@@ -450,8 +450,7 @@ fn package_bin_matches(
             return false;
         }
         std::fs::canonicalize(pkg_dir.join(rel_path))
-            .ok()
-            .is_some_and(|resolved| resolved == canonical_entrypoint)
+            .is_ok_and(|resolved| resolved == canonical_entrypoint)
     };
     match bin {
         serde_json::Value::String(rel) => check_rel(rel),

@@ -2,6 +2,7 @@
 //! (plus any rotated or session-owned siblings), wide enough to show each
 //! full path on one line whenever the terminal allows it.
 
+use crate::screen_text;
 use ratatui::{
     Frame,
     layout::{Constraint, Layout, Rect},
@@ -202,7 +203,7 @@ pub(crate) fn draw_log_path(f: &mut Frame, state: &LogPathModalState, area: Rect
         .map(|row| Line::from(Span::styled(row.text, row.style)))
         .collect();
     f.render_widget(
-        Paragraph::new(lines)
+        Paragraph::new(screen_text::lines(lines))
             .wrap(Wrap { trim: false })
             .scroll((scroll, 0)),
         chunks[0],

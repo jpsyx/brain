@@ -82,10 +82,11 @@ fn progress(mac: &Mac, show: bool) -> String {
             report.in_store.files, report.files
         );
     }
-    if let Phase::Backoff { error, .. } = &now.phase {
-        if show && std::env::var_os(SHOW_PATHS).is_some() {
-            eprintln!("TERMINAL ONLY, may name workspace files: backoff: {error}");
-        }
+    if let Phase::Backoff { error, .. } = &now.phase
+        && show
+        && std::env::var_os(SHOW_PATHS).is_some()
+    {
+        eprintln!("TERMINAL ONLY, may name workspace files: backoff: {error}");
     }
     text
 }

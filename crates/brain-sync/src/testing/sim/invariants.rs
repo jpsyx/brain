@@ -278,14 +278,13 @@ fn nothing_resurrected(world: &World, log: &RemoteLog) -> anyhow::Result<()> {
             let Target::File(path) = &target else {
                 continue;
             };
-            if winner(&candidates).is_some_and(|win| win.value == Value::Deleted) {
-                if let Some(holder) = world
+            if winner(&candidates).is_some_and(|win| win.value == Value::Deleted)
+                && let Some(holder) = world
                     .nodes
                     .iter()
                     .position(|node| path.under(node.root()).exists())
-                {
-                    bail!("{path} is deleted but replica {holder} has it");
-                }
+            {
+                bail!("{path} is deleted but replica {holder} has it");
             }
         }
     }

@@ -5,6 +5,7 @@ use super::{
     Block, Borders, Color, Constraint, Layout, Line, List, ListItem, ListState, Modifier,
     Paragraph, PickerState, Span, Style, Wrap, format_size, format_time_range,
 };
+use crate::screen_text;
 
 pub(super) fn draw(frame: &mut ratatui::Frame<'_>, state: &PickerState) {
     let areas = Layout::vertical([
@@ -29,7 +30,8 @@ pub(super) fn draw(frame: &mut ratatui::Frame<'_>, state: &PickerState) {
         Line::from("Press / to filter by date, role, workspace, filename, or pid")
     };
     frame.render_widget(
-        Paragraph::new(filter_line).block(Block::default().borders(Borders::ALL).title(title)),
+        Paragraph::new(screen_text::line(filter_line))
+            .block(Block::default().borders(Borders::ALL).title(title)),
         areas[0],
     );
 
@@ -39,7 +41,7 @@ pub(super) fn draw(frame: &mut ratatui::Frame<'_>, state: &PickerState) {
             |entry| details_text(&entry),
         );
         frame.render_widget(
-            Paragraph::new(text)
+            Paragraph::new(screen_text::text(text))
                 .block(Block::default().borders(Borders::ALL).title("Log details"))
                 .wrap(Wrap { trim: false }),
             areas[1],
@@ -48,7 +50,7 @@ pub(super) fn draw(frame: &mut ratatui::Frame<'_>, state: &PickerState) {
         let items: Vec<ListItem<'_>> = filtered
             .iter()
             .map(|entry| {
-                ListItem::new(Line::from(format!(
+                ListItem::new(screen_text::line(Line::from(format!(
                     "{}  {}  {:<9} {:<16} {:>9}  {}",
                     entry.date.format("%Y-%m-%d"),
                     format_time_range(entry),
@@ -56,7 +58,7 @@ pub(super) fn draw(frame: &mut ratatui::Frame<'_>, state: &PickerState) {
                     entry.workspace,
                     format_size(entry.size_bytes),
                     entry.path.display()
-                )))
+                ))))
             })
             .collect();
         let list = List::new(items)
@@ -89,7 +91,8 @@ pub(super) fn draw(frame: &mut ratatui::Frame<'_>, state: &PickerState) {
     };
     let footer = state.status.as_deref().unwrap_or(hints);
     frame.render_widget(
-        Paragraph::new(footer).block(Block::default().borders(Borders::ALL)),
+        Paragraph::new(screen_text::text(footer)).block(Block::default().borders(Borders::ALL)),
         areas[2],
     );
+    screen_text::restore(frame.buffer_mut());
 }

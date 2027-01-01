@@ -187,13 +187,14 @@ impl Checklist {
             if raw.is_empty() {
                 continue;
             }
-            if let Some(item) = (self.normalize)(raw) {
-                if !existing.contains(&item) && added.insert(item.clone()) {
-                    self.items.push(Item {
-                        label: item,
-                        checked: true,
-                    });
-                }
+            if let Some(item) = (self.normalize)(raw)
+                && !existing.contains(&item)
+                && added.insert(item.clone())
+            {
+                self.items.push(Item {
+                    label: item,
+                    checked: true,
+                });
             }
         }
     }

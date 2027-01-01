@@ -262,13 +262,12 @@ impl Discoverer {
         };
         if !contacted {
             for work in &mut cycle.streams {
-                if matches!(work.phase, Phase::Deferred) {
-                    if let Some((fetches, then)) =
+                if matches!(work.phase, Phase::Deferred)
+                    && let Some((fetches, then)) =
                         catch_up::take_ready(&mut self.catch_ups, ctx.transfers, work.stream, None)
-                    {
-                        work.phase = Phase::Segments(fetches, then);
-                        work.slice = Slice::Running;
-                    }
+                {
+                    work.phase = Phase::Segments(fetches, then);
+                    work.slice = Slice::Running;
                 }
             }
         }
@@ -277,14 +276,13 @@ impl Discoverer {
         if cycle.job.is_none()
             && ctx.transfers.free(Slot::ControlDown)
             && !ctx.transfers.wanted(Slot::ControlDown)
+            && let Some(index) = cycle.streams.iter().position(|work| work.phase.open())
         {
-            if let Some(index) = cycle.streams.iter().position(|work| work.phase.open()) {
-                let work = &mut cycle.streams[index];
-                match work.fetch(ctx) {
-                    Ok(Some(job)) => cycle.job = Some((job, index)),
-                    Ok(None) => {}
-                    Err(error) => work.phase = Phase::Failed(format!("{error:#}")),
-                }
+            let work = &mut cycle.streams[index];
+            match work.fetch(ctx) {
+                Ok(Some(job)) => cycle.job = Some((job, index)),
+                Ok(None) => {}
+                Err(error) => work.phase = Phase::Failed(format!("{error:#}")),
             }
         }
         if let Some(why) = listing_failed {

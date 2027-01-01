@@ -3,6 +3,7 @@
 //! Everything here is pure: it reads `Entry::is_dir` rather than the
 //! filesystem, so the whole shape of the tree is testable without a temp dir.
 
+use crate::screen_text;
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::path::{Path, PathBuf};
 
@@ -164,7 +165,7 @@ fn items_under(parent: &Path, children: &Children) -> Vec<TreeItem<'static, Path
 /// One row, coloured by what it is and dimmed when it is normally out of sight.
 fn row_line(path: &Path, kind: FileKind, hidden: bool) -> Line<'static> {
     Line::from(Span::styled(
-        label_for(path, kind == FileKind::Directory),
+        screen_text::text(label_for(path, kind == FileKind::Directory)).into_owned(),
         render::tree_row_style(kind, hidden),
     ))
 }

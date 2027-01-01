@@ -59,12 +59,11 @@ fn retry_switch(released_first: bool) {
             );
         }
         run_start(&specs[0], kind, TARGET);
-        let held = crate::ownership::service::Held::Session(
-            &crate::ownership::model::NativeConversation {
-                frontend: kind,
-                native_id: TARGET.into(),
-            },
-        );
+        let conversation = crate::ownership::model::NativeConversation {
+            frontend: kind,
+            native_id: TARGET.into(),
+        };
+        let held = crate::ownership::service::Held::Session(&conversation);
         assert_eq!(fixture.mine.protects(held), !released_first, "{kind:?}");
         let watched = fixture
             .app

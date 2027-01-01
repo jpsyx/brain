@@ -1,3 +1,4 @@
+use crate::screen_text;
 use ratatui::{
     Frame,
     layout::{Constraint, Layout, Rect},
@@ -22,10 +23,10 @@ pub(crate) fn draw_manual_session_rename(
         .borders(Borders::ALL)
         .border_type(BorderType::Rounded)
         .border_style(accent)
-        .title(Line::from(Span::styled(
+        .title(screen_text::line(Line::from(Span::styled(
             format!(" Rename {} session ", state.original_title()),
             accent.add_modifier(Modifier::BOLD),
-        )));
+        ))));
     let inner = block.inner(modal);
     f.render_widget(block, modal);
     let chunks = Layout::vertical([
@@ -42,7 +43,7 @@ pub(crate) fn draw_manual_session_rename(
             .style(Style::default().fg(TEXT_PRIMARY)),
         chunks[1],
     );
-    let text = Line::from(state.buffer());
+    let text = screen_text::line(Line::from(state.buffer()));
     let width = usize::from(chunks[2].width.saturating_sub(3));
     let scroll =
         u16::try_from(text.width().saturating_sub(width.saturating_sub(1))).unwrap_or(u16::MAX);
@@ -60,7 +61,7 @@ pub(crate) fn draw_manual_session_rename(
         input,
     );
     if input.width > 0 && input.height > 0 {
-        let cursor = u16::try_from(Line::from(state.buffer()).width())
+        let cursor = u16::try_from(screen_text::line(Line::from(state.buffer())).width())
             .unwrap_or(u16::MAX)
             .saturating_sub(scroll)
             .min(input.width - 1);
@@ -68,7 +69,8 @@ pub(crate) fn draw_manual_session_rename(
     }
     if let Some(error) = state.error() {
         f.render_widget(
-            Paragraph::new(format!(" {error}")).style(Style::default().fg(ACCENT_RED)),
+            Paragraph::new(screen_text::text(format!(" {error}")))
+                .style(Style::default().fg(ACCENT_RED)),
             chunks[3],
         );
     }

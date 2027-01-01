@@ -1044,7 +1044,9 @@ filename (default `brain`) and `BIN_DIR` to select its directory (default
 `$HOME/.local/bin`). Version detection and migrations use that exact named
 binary; repeating the invocation replaces it in place. Help exits before tool
 checks or writes. Unknown arguments, missing names, and path-like names are
-rejected before installation. The receiver cleanup fence has its own 0.84.8 boundary.
+rejected before installation. A compiler older than the selected checkout's
+`rust-version` stops the install before the build, naming both versions and
+`rustup update`; it never runs that command. The receiver cleanup fence has its own 0.84.8 boundary.
 Upgrade reconstructs a missing fence half only from one fully attributed
 registration and native-session row that match the durable conversation's
 frontend, user, channel, and native binding plus the job's workspace,
@@ -3589,6 +3591,8 @@ When a running tab switches into a conversation that another TUI owns, Brain che
 | Receiver | Its normal child-exit and bounded recovery policy runs | No stopped-tab reopen action |
 
 If reopening a stopped manual tab fails during launch setup, Brain removes the tab and keeps its saved conversation available through **Retry failed session**. The stopped tab names the workspace and tab that own the conversation. If a leftover owner was proven stopped and cleared, it says to reopen the previous conversation and switch again. If ownership could not be checked, it says, “Brain could not protect this conversation, so it was stopped.” A shutdown that cannot yet confirm exit keeps the tab Closing and retains its controller and claims for retry. Shutdown waits do not block navigation. Text typed immediately after the refused switch can be lost; ordinary typing in the stopped tab is ignored.
+
+The stopped-tab notice displays a tab character in the owner's title as a space.
 
 Before telling you to switch again, Brain also clears eligible dead locks in
 the workspace. If it cannot check those locks, the stopped tab explains the

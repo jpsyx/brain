@@ -89,10 +89,10 @@ fn to_apply(ledger: &Ledger) -> anyhow::Result<Vec<String>> {
         let Some(won) = winner(candidates) else {
             continue;
         };
-        if let Target::Field { table, row, .. } = target {
-            if deleted_row(table, row) {
-                continue;
-            }
+        if let Target::Field { table, row, .. } = target
+            && deleted_row(table, row)
+        {
+            continue;
         }
         let disk = ledger.disk(target)?;
         let differs = match (&disk, &won.value) {

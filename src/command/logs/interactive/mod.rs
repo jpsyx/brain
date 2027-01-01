@@ -157,6 +157,41 @@ mod tests {
     }
 
     #[test]
+    fn a_tab_keeps_its_column_in_the_log_browser() {
+        let mut picker = state(true);
+        picker.entries = vec![entry("tab\there.log", ProcessRole::Tui, "brain", 9)];
+        picker.query = "ab\the".to_owned();
+        picker.status = Some("copy\tfailed \u{ff76}\u{ff9e}X".to_owned());
+        let mut terminal =
+            ratatui::Terminal::new(ratatui::backend::TestBackend::new(120, 20)).expect("terminal");
+        for (mode, expected) in [
+            (
+                state::Mode::Browse,
+                ["/ab he", "tab here.log", "copy failed \u{ff76}\u{ff9e}X"],
+            ),
+            (
+                state::Mode::Details,
+                ["/ab he", "tab here.log", "copy failed \u{ff76}\u{ff9e}X"],
+            ),
+        ] {
+            picker.mode = mode;
+            terminal
+                .draw(|frame| render::draw(frame, &picker))
+                .expect("draw");
+            let screen: String = terminal
+                .backend()
+                .buffer()
+                .content
+                .iter()
+                .map(ratatui::buffer::Cell::symbol)
+                .collect();
+            for text in expected {
+                assert!(screen.contains(text), "{text}: {screen}");
+            }
+        }
+    }
+
+    #[test]
     fn navigation_wraps_and_jumps_to_the_ends() {
         let mut picker = state(false);
         picker.handle_key(key(KeyCode::Char('k')));

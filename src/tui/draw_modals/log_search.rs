@@ -1,6 +1,7 @@
 //! The Search-brain-logs modal: a live-filtering picker over every log file
 //! in the logs directory, newest first.
 
+use crate::screen_text;
 use ratatui::{
     Frame,
     layout::{Constraint, Layout, Rect},
@@ -77,7 +78,7 @@ pub(crate) fn draw_log_search(f: &mut Frame, state: &LogSearchState, area: Rect)
         Span::styled(" > ", accent.add_modifier(Modifier::BOLD)),
         Span::styled(state.query().to_owned(), Style::default().fg(TEXT_PRIMARY)),
     ]);
-    f.render_widget(Paragraph::new(query_line), chunks[0]);
+    f.render_widget(Paragraph::new(screen_text::line(query_line)), chunks[0]);
     if chunks[0].width > 3 {
         let cursor = u16::try_from(state.query().chars().count())
             .unwrap_or(u16::MAX)
@@ -136,18 +137,19 @@ pub(crate) fn draw_log_search(f: &mut Frame, state: &LogSearchState, area: Rect)
             })
             .collect()
     };
-    f.render_widget(Paragraph::new(lines), chunks[2]);
+    f.render_widget(Paragraph::new(screen_text::lines(lines)), chunks[2]);
 
     let preview = state
         .selected_path()
         .map_or_else(String::new, |path| format!(" {}", path.display()));
     f.render_widget(
-        Paragraph::new(preview).style(Style::default().fg(TEXT_DIM)),
+        Paragraph::new(screen_text::text(preview)).style(Style::default().fg(TEXT_DIM)),
         chunks[3],
     );
     if let Some(feedback) = state.feedback() {
         f.render_widget(
-            Paragraph::new(format!(" {feedback}")).style(Style::default().fg(TEXT_PRIMARY)),
+            Paragraph::new(screen_text::text(format!(" {feedback}")))
+                .style(Style::default().fg(TEXT_PRIMARY)),
             chunks[4],
         );
     }

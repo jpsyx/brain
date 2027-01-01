@@ -43,14 +43,12 @@ pub(crate) fn handle_normal_key(app: &mut App, code: KeyCode, ctrl: bool) -> boo
     // Vim-style count prefix: bare digits accumulate into `pending_count`
     // and wait for a motion key. Every other keystroke consumes (and thus
     // clears) the pending count below via `.take()`.
-    if !ctrl {
-        if let KeyCode::Char(c) = code {
-            if let Some(d) = c.to_digit(10) {
-                if app.tasks.push_count_digit(d) {
-                    return false;
-                }
-            }
-        }
+    if !ctrl
+        && let KeyCode::Char(c) = code
+        && let Some(d) = c.to_digit(10)
+        && app.tasks.push_count_digit(d)
+    {
+        return false;
     }
     let count = app.tasks.take_count();
 

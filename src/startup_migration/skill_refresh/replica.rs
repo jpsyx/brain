@@ -42,13 +42,11 @@ pub(super) fn render(
     fs::create_dir_all(path.parent().expect("registry parent"))?;
     fs::write(path, serde_json::to_vec(&registry)?)?;
     target.run(&private, &["-w", name.as_str(), "skills", "sync"])?;
-    if customization {
-        if let Some(expected) = input.files.get("AGENTS.md") {
-            ensure!(
-                sources::optional_file(&root.join("AGENTS.md"))?.as_ref() == Some(expected),
-                "target instructions differ from the prepared package"
-            );
-        }
+    if customization && let Some(expected) = input.files.get("AGENTS.md") {
+        ensure!(
+            sources::optional_file(&root.join("AGENTS.md"))?.as_ref() == Some(expected),
+            "target instructions differ from the prepared package"
+        );
     }
     let generated = root.join(".agents/skills");
     let mut output = RenderedInstall::new();
@@ -238,17 +236,17 @@ pub(super) fn compile(sources: &Sources) -> Result<crate::skills::model::Compile
 
 pub(super) fn validate_plugins(core: &RenderedInstall, sources: &Sources) -> Result<()> {
     for path in sources.files.keys() {
-        if let Some(relative) = path.strip_prefix(".config/plugins/") {
-            if let Some((name, _)) = relative.split_once('/') {
-                ensure!(
-                    !core.contains_key(name),
-                    crate::skills::diagnostic::Diagnostic::new(
-                        crate::skills::diagnostic::Category::CorePluginOverride,
-                        "validate_target_plugins",
-                        Some(&format!(".config/plugins/{name}"))
-                    )
-                );
-            }
+        if let Some(relative) = path.strip_prefix(".config/plugins/")
+            && let Some((name, _)) = relative.split_once('/')
+        {
+            ensure!(
+                !core.contains_key(name),
+                crate::skills::diagnostic::Diagnostic::new(
+                    crate::skills::diagnostic::Category::CorePluginOverride,
+                    "validate_target_plugins",
+                    Some(&format!(".config/plugins/{name}"))
+                )
+            );
         }
     }
     Ok(())

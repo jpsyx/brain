@@ -199,6 +199,8 @@ first move is a failing test that reproduces it, *then* the fix.
   beyond its bounded probe budget.
   `tests/install_script.rs` drives the real installer around fake versioned
   binaries to pin upgrade-after-replace and downgrade-before-replace ordering.
+  Its `rust_version` cases use a fake `rustc` to pin the old-compiler stop:
+  nothing built, migrated or replaced, and uncertain versions left to cargo.
   `tests/stop_hook_actor.rs` proves the stable response ID and actor/channel
   completion contract for a Codex-style `thread_id` payload. It also pauses a
   real session-stop bridge after payload parsing, rotates the same live Claude lineage
@@ -1266,6 +1268,31 @@ first move is a failing test that reproduces it, *then* the fix.
   descendants in the PTY process group that ignore `SIGHUP`). These
   spawn tiny real PTYs; this is the one place we let a child
   process in because it is deterministic and sub-second.
+- **Text on the screen** (`pty_pane/replacement.rs`, `screen_text/tests.rs`,
+  `tui/app_brain/tests/panel_screen.rs`,
+  `tui/app_brain/tests/screen_surfaces.rs`). The panel's byte filter is tested
+  as bytes in and bytes out: U+FFFD and a UTF-8 sequence cut short take a
+  placeholder, as does one the end of the stream cuts (also checked in a real
+  PTY), a character split across reads arrives whole, and stray bytes
+  and escape sequences pass through unchanged. `pty_pane/narrow/tests.rs`
+  narrows an emulator across wide characters on both screens and then edits the
+  row, and one real-PTY test in `pty_pane/tests/screen.rs` does it to a running pane.
+  `screen_text` tests cover the
+  tab substitution and draw a second frame over a full row, so they prove what
+  the backend is actually sent for half-width katakana sound marks, U+17D8, the
+  columns a wide character covers and a wide character cut by the end of a row.
+  `panel_screen` runs a small shell script in a real PTY as the agent panel and
+  reads the drawn frame: faint text and its reset, scrollback a few rows up,
+  the cursor block leaving with its row and returning, and the columns around
+  U+FFFD, the sound marks and U+17D8, and a history character cut by the panel's
+  edge on either side. `screen_surfaces` draws tabbed outside
+  text on brain's views and overlays and checks that each tab keeps its column. A `render`
+  test draws a picker row and checks that a mark stays with its letter under
+  every highlight. `tui/app_brain/tests/manual_session/refusal.rs` checks the
+  owning tab title with a tab character in a stopped-tab notice.
+  `tui/draw_modals/wrap_tests.rs`
+  does the same for a mark on the wrap edge of the message input, and for
+  a sign after lam-alef there.
 
 - **The agenda sync** (`tasks/agenda/tests/`, `tests/agenda_sync_cli.rs`). The
   decision is pure — `sync_markdown` over agenda text, CSV rows, and a fixed
@@ -1344,7 +1371,9 @@ first move is a failing test that reproduces it, *then* the fix.
 - **Exhaustive Ratatui frame snapshots.** We normally assert on the `Line`s we
   build. Narrow App/render regressions additionally prove modal containment and
   cross-view failure visibility, since testing a styled line alone cannot
-  catch a message sent to a surface the active view never renders.
+  catch a message sent to a surface the active view never renders. Drawn-frame
+  tests also cover the display rules under "Text on the screen", which a built
+  `Line` cannot show.
 - **`std::process::Command` / system `open` / `osascript`.** Spawning
   Finder, the editor tab, or the agent CLI is not a unit. We test the pure builders
   (`finder_target`, `edit_shell_command`, `iterm_new_tab_applescript`,

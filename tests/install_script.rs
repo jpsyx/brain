@@ -80,6 +80,8 @@ impl Fixture {
             .env("MIGRATION_LOG", &self.log)
             .env("HOME", &self.home)
             .env("PATH", path)
+            .env_remove("RUSTC")
+            .env_remove("CARGO_BUILD_RUSTC")
             .output()
             .expect("run installer")
     }
@@ -289,6 +291,9 @@ fn downgrade_retains_helper_for_complete_target_refresh() {
 
 #[path = "install_script/refresh.rs"]
 mod refresh;
+
+#[path = "install_script/rust_version.rs"]
+mod rust_version;
 
 #[test]
 fn stage_permission_failure_cleans_private_stage_before_exit() {

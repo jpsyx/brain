@@ -6,13 +6,16 @@ pub(crate) mod log_search;
 mod manual_session_rename;
 mod session_close;
 mod session_rename;
+mod wrap;
 pub(crate) use capture_note::draw_capture_note;
 pub(crate) use log_path::draw_log_path;
 pub(crate) use log_search::draw_log_search;
 pub(crate) use manual_session_rename::draw_manual_session_rename;
 pub(crate) use session_close::draw_session_close_picker;
 pub(crate) use session_rename::draw_session_rename_picker;
+pub(crate) use wrap::wrap_input;
 
+use crate::screen_text;
 use ratatui::{
     Frame,
     layout::{Alignment, Constraint, Direction, Layout, Rect},
@@ -39,14 +42,14 @@ pub(crate) fn draw_confirm(f: &mut Frame, state: &ConfirmState, area: Rect) {
         .borders(Borders::ALL)
         .border_type(BorderType::Rounded)
         .border_style(Style::default().fg(accent))
-        .title(Line::from(vec![
+        .title(screen_text::line(Line::from(vec![
             Span::raw(" "),
             Span::styled(
                 state.title.clone(),
                 Style::default().fg(accent).add_modifier(Modifier::BOLD),
             ),
             Span::raw(" "),
-        ]));
+        ])));
     let inner = block.inner(modal);
     f.render_widget(block, modal);
 
@@ -64,7 +67,7 @@ pub(crate) fn draw_confirm(f: &mut Frame, state: &ConfirmState, area: Rect) {
         .split(inner);
 
     let prompt = Paragraph::new(Line::from(Span::styled(
-        state.prompt.clone(),
+        screen_text::text(state.prompt.as_str()),
         Style::default().fg(Color::Rgb(192, 202, 245)),
     )))
     .alignment(Alignment::Center);
@@ -74,7 +77,7 @@ pub(crate) fn draw_confirm(f: &mut Frame, state: &ConfirmState, area: Rect) {
     let max_label_chars = usize::from(inner.width).saturating_sub(4).max(8);
     let label_text = crate::tasks::render::truncate(&state.task_label, max_label_chars);
     let label = Paragraph::new(Line::from(Span::styled(
-        label_text,
+        screen_text::text(label_text),
         Style::default().fg(Color::Rgb(122, 134, 173)),
     )))
     .alignment(Alignment::Center);
@@ -146,14 +149,14 @@ pub(crate) fn draw_link_picker(f: &mut Frame, state: &LinkPickerState, area: Rec
         .borders(Borders::ALL)
         .border_type(BorderType::Rounded)
         .border_style(Style::default().fg(accent))
-        .title(Line::from(vec![
+        .title(screen_text::line(Line::from(vec![
             Span::raw(" "),
             Span::styled(
                 state.title(),
                 Style::default().fg(accent).add_modifier(Modifier::BOLD),
             ),
             Span::raw(" "),
-        ]));
+        ])));
     let inner = block.inner(modal);
     f.render_widget(block, modal);
 
@@ -220,7 +223,7 @@ pub(crate) fn draw_link_picker(f: &mut Frame, state: &LinkPickerState, area: Rec
             Line::from(spans)
         })
         .collect();
-    f.render_widget(Paragraph::new(rows), chunks[2]);
+    f.render_widget(Paragraph::new(screen_text::lines(rows)), chunks[2]);
 
     let key_style = Style::default()
         .fg(Color::Rgb(192, 202, 245))
@@ -237,40 +240,6 @@ pub(crate) fn draw_link_picker(f: &mut Frame, state: &LinkPickerState, area: Rec
         Span::styled(" close", dim),
     ]));
     f.render_widget(footer, chunks[3]);
-}
-
-/// Soft-wrap `text` into display rows no wider than `width`, honoring
-/// explicit `\n` as hard line breaks and preferring to break between
-/// words. A word longer than `width` is hard-split at the boundary.
-/// Every character is assigned to exactly one row, in order, so the
-/// cursor (always at the end of the buffer in this modal) maps to the end
-/// of the last row. Always returns at least one (possibly empty) row.
-pub(crate) fn wrap_input(text: &str, width: usize) -> Vec<String> {
-    let width = width.max(1);
-    let mut rows = Vec::new();
-    for line in text.split('\n') {
-        let chars: Vec<char> = line.chars().collect();
-        let mut start = 0;
-        loop {
-            if chars.len() - start <= width {
-                rows.push(chars[start..].iter().collect());
-                break;
-            }
-            // Prefer breaking after the last space inside the window;
-            // otherwise hard-break at the width boundary.
-            let window_end = start + width;
-            let mut end = window_end;
-            for i in (start..window_end).rev() {
-                if chars[i] == ' ' {
-                    end = i + 1;
-                    break;
-                }
-            }
-            rows.push(chars[start..end].iter().collect());
-            start = end;
-        }
-    }
-    rows
 }
 
 /// Horizontal room taken by the `" > "` prompt / continuation indent.
@@ -303,14 +272,14 @@ pub(crate) fn draw_brain_input(f: &mut Frame, state: &BrainInputState, area: Rec
         .borders(Borders::ALL)
         .border_type(BorderType::Rounded)
         .border_style(Style::default().fg(accent))
-        .title(Line::from(vec![
+        .title(screen_text::line(Line::from(vec![
             Span::raw(" "),
             Span::styled(
                 title,
                 Style::default().fg(accent).add_modifier(Modifier::BOLD),
             ),
             Span::raw(" "),
-        ]));
+        ])));
     let inner = block.inner(modal);
     f.render_widget(block, modal);
 
@@ -333,7 +302,10 @@ pub(crate) fn draw_brain_input(f: &mut Frame, state: &BrainInputState, area: Rec
         f.render_widget(
             Paragraph::new(Line::from(vec![
                 Span::raw(" "),
-                Span::styled(label_text, Style::default().fg(Color::Rgb(122, 134, 173))),
+                Span::styled(
+                    screen_text::text(label_text),
+                    Style::default().fg(Color::Rgb(122, 134, 173)),
+                ),
             ])),
             chunks[0],
         );
@@ -357,7 +329,7 @@ pub(crate) fn draw_brain_input(f: &mut Frame, state: &BrainInputState, area: Rec
             ])
         })
         .collect();
-    f.render_widget(Paragraph::new(input_lines), chunks[1]);
+    f.render_widget(Paragraph::new(screen_text::lines(input_lines)), chunks[1]);
 
     // The cursor is always at the end of the buffer, i.e. the end of the
     // last wrapped row, on the last visible input line.
@@ -389,3 +361,6 @@ pub(crate) fn draw_brain_input(f: &mut Frame, state: &BrainInputState, area: Rec
     ]);
     f.render_widget(Paragraph::new(footer), chunks[3]);
 }
+
+#[cfg(test)]
+mod wrap_tests;

@@ -88,10 +88,9 @@ impl App {
                         ReceiverCleanupAuthority::Unresolved
                     )
                     && let Some(attribution) = cleanup.attribution.as_ref()
+                    && let Err(error) = self.services.release_receiver_session(attribution)
                 {
-                    if let Err(error) = self.services.release_receiver_session(attribution) {
-                        super::diag::failed("shutdown-release", error.as_ref());
-                    }
+                    super::diag::failed("shutdown-release", error.as_ref());
                 }
                 crate::logging::log(
                     "receiver shutdown preserved pre-spawn recovery cleanup authority",

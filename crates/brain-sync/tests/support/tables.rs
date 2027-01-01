@@ -262,10 +262,10 @@ impl TableAdapter for KeyTable {
             }
         }
         for (target, cell) in &wanted {
-            if let (Target::Meta { key, .. }, Value::Text(text)) = (target, cell) {
-                if !out.iter().any(|(known, _)| known == key) {
-                    out.push((key.clone(), text.clone()));
-                }
+            if let (Target::Meta { key, .. }, Value::Text(text)) = (target, cell)
+                && !out.iter().any(|(known, _)| known == key)
+            {
+                out.push((key.clone(), text.clone()));
             }
         }
         if out.is_empty() {

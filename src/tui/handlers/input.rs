@@ -183,21 +183,21 @@ pub(crate) fn handle_session_tab_key(
     if !alive {
         return false;
     }
-    if let Some(bytes) = key_to_bytes(k) {
-        if let Some(controller) = app.active_brain_controller_mut() {
-            let _ = controller.scroll_to_bottom();
-            let result = if brain_key_starts_turn(k.code) {
-                controller.submit_now()
-            } else {
-                controller.forward_terminal_input(bytes)
-            };
-            if let Err(error) = result {
-                crate::logging::log(format!("session input failed: {error}"));
-            } else if brain_key_starts_turn(k.code)
-                && let Some(crate::tui::model::BrainTab::Session(id)) = app.effective_brain_tab()
-            {
-                app.mark_manual_session_turn_started(id);
-            }
+    if let Some(bytes) = key_to_bytes(k)
+        && let Some(controller) = app.active_brain_controller_mut()
+    {
+        let _ = controller.scroll_to_bottom();
+        let result = if brain_key_starts_turn(k.code) {
+            controller.submit_now()
+        } else {
+            controller.forward_terminal_input(bytes)
+        };
+        if let Err(error) = result {
+            crate::logging::log(format!("session input failed: {error}"));
+        } else if brain_key_starts_turn(k.code)
+            && let Some(crate::tui::model::BrainTab::Session(id)) = app.effective_brain_tab()
+        {
+            app.mark_manual_session_turn_started(id);
         }
     }
     false

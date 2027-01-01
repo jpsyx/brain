@@ -20,6 +20,10 @@ struct Refused {
 
 /// A TUI beside another one that has the conversation `held` open.
 fn beside_an_owner(kind: AgentKind) -> Refused {
+    beside_an_owner_with_title(kind, "other tab")
+}
+
+fn beside_an_owner_with_title(kind: AgentKind, title: &str) -> Refused {
     let temporary = tempfile::tempdir_in("/tmp").unwrap();
     let (app, _ownership) = test_app_with_ownership(&temporary, kind);
     let other = crate::ownership::test_support::ownership(
@@ -30,6 +34,7 @@ fn beside_an_owner(kind: AgentKind) -> Refused {
     );
     let mut identity = crate::ownership::test_support::identity("other", "held", SessionRole::Main);
     identity.frontend = kind;
+    identity.tab_title = title.to_owned();
     let claim = other.claim(identity).unwrap();
     Refused {
         temporary,
@@ -79,7 +84,7 @@ fn press(app: &mut App, code: KeyCode) {
 
 #[test]
 fn a_refused_additional_tab_stops_says_why_and_reopens_its_conversation() {
-    let mut refused = beside_an_owner(AgentKind::Claude);
+    let mut refused = beside_an_owner_with_title(AgentKind::Claude, "other\ttab");
     let app = &mut refused.app;
     let first = TransportRecording::default();
     app.brain.replace_manual_transport(first.transport());
@@ -99,8 +104,16 @@ fn a_refused_additional_tab_stops_says_why_and_reopens_its_conversation() {
     assert_eq!(app.effective_brain_tab(), Some(tab));
     assert!(app.active_brain_controller().is_none());
     let shown = screen(app);
-    let words = shown.split_whitespace().collect::<Vec<_>>().join(" ");
-    for expected in ["already open in family-2", "Enter reopen", "^X close"] {
+    let words = shown
+        .split_whitespace()
+        .filter(|word| *word != "│")
+        .collect::<Vec<_>>()
+        .join(" ");
+    for expected in [
+        "already open in family-2, tab other tab.",
+        "Enter reopen",
+        "^X close",
+    ] {
         assert!(words.contains(expected), "missing {expected}:\n{shown}");
     }
     // Only the other TUI's launch is left in the record.

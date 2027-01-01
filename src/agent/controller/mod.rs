@@ -65,6 +65,10 @@ pub trait AgentTransport: Send {
     fn shutdown(&mut self) -> Result<(), AgentError>;
 
     /// Terminal screen exposed by transports that render an interactive pane.
+    ///
+    /// The screen holds the noncharacter U+FDD0 where the agent printed U+FFFD,
+    /// so a reader must map it back, as [`crate::pty_pane::PtyPane::contents`]
+    /// does.
     fn terminal_screen(&self) -> Option<Arc<RwLock<vt100::Parser>>> {
         None
     }
@@ -502,6 +506,10 @@ impl AgentController {
     }
 
     /// Terminal screen for rendering an interactive transport.
+    ///
+    /// The screen holds the noncharacter U+FDD0 where the agent printed U+FFFD,
+    /// so a reader must map it back, as [`crate::pty_pane::PtyPane::contents`]
+    /// does.
     pub fn terminal_screen(&self) -> Result<Option<Arc<RwLock<vt100::Parser>>>, AgentError> {
         Ok(self.transport.terminal_screen())
     }

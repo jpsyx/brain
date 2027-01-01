@@ -87,34 +87,34 @@ pub(crate) fn compile(
                 Some(&format!(".config/plugins/{}", skill.name))
             )
         );
-        let ext =
-            projection
-                .by_skill
-                .get(&skill.name)
-                .cloned()
-                .map(|mut ext| {
-                    for (hook, content) in &mut ext.hooks {
-                        if let Some(origin) = projection.origins.iter().find(|origin| {
-                            origin.owner == skill.name
-                                && origin.logical_hook == *hook
-                                && std::str::from_utf8(
-                                    &projection.sources[&origin.source_path]
-                                        [origin.content_range.clone()],
-                                )
-                                .is_ok_and(|raw| !raw.trim().is_empty() && raw.trim() == content)
-                        }) {
-                            *content = with_skill_source(content, &origin.source_path);
-                        }
+        let ext = projection
+            .by_skill
+            .get(&skill.name)
+            .cloned()
+            .map(|mut ext| {
+                for (hook, content) in &mut ext.hooks {
+                    if let Some(origin) = projection.origins.iter().find(|origin| {
+                        origin.owner == skill.name
+                            && origin.logical_hook == *hook
+                            && std::str::from_utf8(
+                                &projection.sources[&origin.source_path]
+                                    [origin.content_range.clone()],
+                            )
+                            .is_ok_and(|raw| !raw.trim().is_empty() && raw.trim() == content)
+                    }) {
+                        *content = with_skill_source(content, &origin.source_path);
                     }
-                    if !ext.catch_all.is_empty() {
-                        if let Some(origin) = projection.origins.iter().find(|origin| {
-                            origin.owner == skill.name && origin.source_hook.is_none()
-                        }) {
-                            ext.catch_all = with_skill_source(&ext.catch_all, &origin.source_path);
-                        }
-                    }
-                    ext
-                });
+                }
+                if !ext.catch_all.is_empty()
+                    && let Some(origin) = projection
+                        .origins
+                        .iter()
+                        .find(|origin| origin.owner == skill.name && origin.source_hook.is_none())
+                {
+                    ext.catch_all = with_skill_source(&ext.catch_all, &origin.source_path);
+                }
+                ext
+            });
         let mut files = std::collections::BTreeMap::new();
         for file in render(skill, ext.as_ref()) {
             let name = file
@@ -187,11 +187,11 @@ fn with_source(content: &str, source: &str) -> String {
 }
 
 fn add_prelude(body: &str) -> String {
-    if let Some(frontmatter) = body.strip_prefix("---\n") {
-        if let Some(end) = frontmatter.find("\n---\n") {
-            let split = 4 + end + 5;
-            return format!("{}\n{PRELUDE}{}", &body[..split], &body[split..]);
-        }
+    if let Some(frontmatter) = body.strip_prefix("---\n")
+        && let Some(end) = frontmatter.find("\n---\n")
+    {
+        let split = 4 + end + 5;
+        return format!("{}\n{PRELUDE}{}", &body[..split], &body[split..]);
     }
     format!("{PRELUDE}{body}")
 }

@@ -83,13 +83,21 @@ if ! command -v python3 >/dev/null 2>&1; then
   echo "error: 'python3' not found; install Python 3 and retry." >&2
   exit 1
 fi
-python3 - "$SOURCE_DIR/Cargo.toml" <<'PYTHON'
+# Prints the checkout's `rust-version` as X.Y.Z, or nothing if it is unreadable.
+# A function, because bash 3.2 misreads quotes in a heredoc inside `$(...)`.
+check_source_manifest() {
+  python3 - "$SOURCE_DIR/Cargo.toml" <<'PYTHON'
 import pathlib, re, sys
 text = pathlib.Path(sys.argv[1]).read_text()
 package = re.search(r'^\[package\]\s*$(.*?)(?=^\[|\Z)', text, re.M | re.S)
 if not package or not re.search(r'^name\s*=\s*"brain"\s*$', package[1], re.M):
     sys.exit('error: target source package must be brain')
+minimum = re.search(r'^rust-version\s*=\s*["\'](\d+\.\d+)(\.\d+)?["\']', package[1], re.M)
+if minimum:
+    print(minimum[1] + (minimum[2] or '.0'))
 PYTHON
+}
+REQUIRED_RUST="$(check_source_manifest)"
 
 # Where to install the binary. Callers may pass BIN_DIR; otherwise default to the
 # conventional user bin dir. Resolved to an absolute path so the $PATH check
@@ -151,6 +159,18 @@ fi
 if ! command -v python3 >/dev/null 2>&1; then
   echo "error: 'python3' not found; brain's agent lifecycle hooks need Python 3." >&2
   echo "       Install Python 3 with your system package manager, then re-run this script." >&2
+  exit 1
+fi
+
+# Cargo rejects an old compiler without saying how to fix it. Ask the compiler
+# it will use, from the checkout so directory overrides apply; anything
+# unreadable is left to cargo. Cargo ignores a `-nightly` style suffix.
+rustc_report="$(cd "$SOURCE_DIR" && "${RUSTC:-${CARGO_BUILD_RUSTC:-rustc}}" --version 2>/dev/null </dev/null)" || rustc_report=""
+if [[ -n "$REQUIRED_RUST" && "$rustc_report" =~ ^rustc[[:space:]]+([0-9]+\.[0-9]+\.[0-9]+)([-[:space:]]|$) ]] &&
+  version_is_greater "$REQUIRED_RUST" "${BASH_REMATCH[1]}"; then
+  install_log "rust too old: detected=${BASH_REMATCH[1]} required=$REQUIRED_RUST"
+  echo "error: Rust ${BASH_REMATCH[1]} is too old; this brain checkout needs Rust $REQUIRED_RUST or newer." >&2
+  echo "       Update it with \`rustup update\`, then re-run this script." >&2
   exit 1
 fi
 

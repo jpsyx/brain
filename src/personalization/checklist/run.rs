@@ -7,7 +7,8 @@
 //! terminal (headless/CI) so callers fall back gracefully. Kept thin: no
 //! decision logic lives here.
 
-use std::fs::OpenOptions;
+use crate::screen_text;
+use std::fs::{File, OpenOptions};
 
 use anyhow::Result;
 use crossterm::{
@@ -46,8 +47,8 @@ pub fn run_checklist(mut cl: Checklist) -> Result<Option<Vec<String>>> {
     result
 }
 
-fn run_loop<B: ratatui::backend::Backend>(
-    terminal: &mut Terminal<B>,
+fn run_loop(
+    terminal: &mut Terminal<CrosstermBackend<File>>,
     cl: &mut Checklist,
 ) -> Result<Option<Vec<String>>> {
     loop {
@@ -76,14 +77,17 @@ fn draw(f: &mut ratatui::Frame, cl: &Checklist) {
         .iter()
         .map(|it| {
             let mark = if it.checked { "[x]" } else { "[ ]" };
-            ListItem::new(Line::from(format!("{mark} {}", it.label)))
+            ListItem::new(screen_text::line(Line::from(format!(
+                "{mark} {}",
+                it.label
+            ))))
         })
         .collect();
     let list = List::new(rows)
         .block(
             Block::default()
                 .borders(Borders::ALL)
-                .title(format!(" {} ", cl.title)),
+                .title(screen_text::text(format!(" {} ", cl.title))),
         )
         .highlight_style(Style::default().add_modifier(Modifier::REVERSED))
         .highlight_symbol("› ");
@@ -110,7 +114,36 @@ fn draw(f: &mut ratatui::Frame, cl: &Checklist) {
         },
     );
     f.render_widget(
-        Paragraph::new(footer).block(Block::default().borders(Borders::ALL)),
+        Paragraph::new(screen_text::lines(footer)).block(Block::default().borders(Borders::ALL)),
         chunks[1],
     );
+    screen_text::restore(f.buffer_mut());
+}
+
+#[cfg(test)]
+mod tests {
+    use ratatui::{Terminal, backend::TestBackend};
+
+    use super::*;
+
+    #[test]
+    fn a_tab_keeps_its_column_in_the_checklist() {
+        let items = vec!["item\there \u{ff76}\u{ff9e}X".to_owned()];
+        let checklist = Checklist::new("title\there", &items, |token| Some(token.to_owned()));
+        let mut terminal = Terminal::new(TestBackend::new(60, 12)).expect("a terminal");
+
+        terminal
+            .draw(|frame| draw(frame, &checklist))
+            .expect("draw");
+
+        let screen: String = terminal
+            .backend()
+            .buffer()
+            .content
+            .iter()
+            .map(ratatui::buffer::Cell::symbol)
+            .collect();
+        assert!(screen.contains("title here"), "{screen}");
+        assert!(screen.contains("item here \u{ff76}\u{ff9e}X"), "{screen}");
+    }
 }

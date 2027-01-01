@@ -1,5 +1,6 @@
 use super::{RemovalScreen, RemovalState, actions::choices};
 use crate::render::{SELECTED_BG, TEXT_DIM, TEXT_PRIMARY};
+use crate::screen_text;
 use ratatui::{
     Frame,
     layout::{Constraint, Layout, Margin, Rect},
@@ -22,7 +23,7 @@ pub(crate) fn draw(frame: &mut Frame, state: &mut RemovalState, area: Rect) {
             ListItem::new(
                 crate::tui::draw_modals::wrap_input(label, text_width.saturating_sub(2).max(1))
                     .into_iter()
-                    .map(Line::from)
+                    .map(|row| Line::from(screen_text::text(row)))
                     .collect::<Vec<_>>(),
             )
         })
@@ -66,7 +67,7 @@ pub(crate) fn draw(frame: &mut Frame, state: &mut RemovalState, area: Rect) {
         .saturating_sub(chunks[1].height);
     state.scroll = state.scroll.min(max_scroll);
     frame.render_widget(
-        Paragraph::new(body.join("\n"))
+        Paragraph::new(screen_text::text(body.join("\n")))
             .style(Style::default().fg(TEXT_PRIMARY))
             .scroll((state.scroll.min(max_scroll), 0)),
         chunks[1],

@@ -114,10 +114,10 @@ fn skipped(policy: &Policy, root: &Path, path: &RelPath, winner: &Value) -> bool
     if !policy.limits_size() {
         return false;
     }
-    if let Value::Blob { len, .. } = winner {
-        if policy.too_large(*len) {
-            return true;
-        }
+    if let Value::Blob { len, .. } = winner
+        && policy.too_large(*len)
+    {
+        return true;
     }
     matches!(observe(root, path), Observed::File(meta) if policy.too_large(meta.len()))
 }

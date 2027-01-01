@@ -76,7 +76,7 @@ pub fn wrapped_tables(
 /// Takes one from `counter` when it is above zero.
 // TODO(BR-38): `try_update` is the non-deprecated name, but its PR diff is gated behind the
 // nightly `atomic_try_update` feature (tracking issue 135894), so it may need a Rust newer than
-// the declared `rust-version` 1.85. Decide on the MSRV before switching.
+// the declared `rust-version` 1.88. Decide on the MSRV before switching.
 #[allow(deprecated)]
 fn take(counter: &AtomicUsize) -> bool {
     counter

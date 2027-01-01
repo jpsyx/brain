@@ -2,6 +2,7 @@
 //! and the stuck-session picker. All five are filterable lists, and all but the
 //! entry picker share one renderer.
 
+use crate::screen_text;
 use ratatui::{
     Frame,
     layout::{Constraint, Direction, Layout, Rect},
@@ -214,7 +215,7 @@ pub(crate) fn draw_palette_view(f: &mut Frame, view: &PaletteView, area: Rect) {
             Paragraph::new(Line::from(vec![
                 Span::raw(" "),
                 Span::styled(
-                    crate::tasks::render::truncate(subtitle, max_chars),
+                    screen_text::text(crate::tasks::render::truncate(subtitle, max_chars)),
                     Style::default().fg(DIM),
                 ),
             ])),
@@ -255,7 +256,7 @@ fn bordered(title: &str) -> Block<'static> {
         .title(Line::from(vec![
             Span::raw(" "),
             Span::styled(
-                title.to_owned(),
+                screen_text::text(title).into_owned(),
                 Style::default().fg(ACCENT).add_modifier(Modifier::BOLD),
             ),
             Span::raw(" "),
@@ -269,7 +270,7 @@ fn draw_filter(f: &mut Frame, query: &str, area: Rect) {
                 " > ",
                 Style::default().fg(ACCENT).add_modifier(Modifier::BOLD),
             ),
-            Span::styled(query.to_owned(), Style::default().fg(TEXT)),
+            Span::styled(screen_text::text(query), Style::default().fg(TEXT)),
         ])),
         area,
     );
@@ -339,7 +340,7 @@ pub(crate) fn render_palette_list(
             };
             let mut spans = vec![
                 Span::styled(prefix, label_style),
-                Span::styled(label.clone(), label_style),
+                Span::styled(screen_text::text(label.as_str()), label_style),
             ];
             if let Some(key) = shortcut {
                 spans.push(Span::styled(format!("  [{key}]"), hint));

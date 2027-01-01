@@ -2,6 +2,7 @@
 //! wrapped task list, selection-highlight band + fg-brighten pass, scrollbar,
 //! the `/` search bar, and the footer (flash / search hint / compact bar).
 
+use crate::screen_text;
 use ratatui::{
     Frame,
     layout::{Constraint, Direction, Layout, Rect},
@@ -40,7 +41,7 @@ pub(crate) fn draw_tasks(
                 panel.assignment_filter(),
             ),
             panel.shows_search(),
-            panel.content().cloned().collect::<Vec<_>>(),
+            screen_text::lines(panel.content().cloned().collect()),
         )
     };
     let header_h = tasks_header_height(header.len());
@@ -61,14 +62,15 @@ pub(crate) fn draw_tasks(
     // border together signal "tasks is not the active panel" — Alt+H
     // restores both to color. Mirrors the brain panel title, which grays
     // when it loses focus.
-    if context.split_pane_open && !context.focused {
-        if let Some(line) = header.first_mut() {
-            for span in &mut line.spans {
-                span.style = span.style.fg(Color::Rgb(78, 92, 122));
-            }
+    if context.split_pane_open
+        && !context.focused
+        && let Some(line) = header.first_mut()
+    {
+        for span in &mut line.spans {
+            span.style = span.style.fg(Color::Rgb(78, 92, 122));
         }
     }
-    f.render_widget(Paragraph::new(header), chunks[0]);
+    f.render_widget(Paragraph::new(screen_text::lines(header)), chunks[0]);
 
     // Body block. When the right panel is visible AND tasks has focus,
     // we color the top hairline purple so the user can tell where
@@ -160,7 +162,7 @@ pub(crate) fn draw_tasks(
             panel.visible_count(),
             panel.unfiltered_count(),
         );
-        f.render_widget(Paragraph::new(bar), bar_area);
+        f.render_widget(Paragraph::new(screen_text::line(bar)), bar_area);
 
         // Only show the tasks-panel cursor when the tasks panel has focus;
         // when the brain panel is focused, the cursor belongs over there.
@@ -193,7 +195,7 @@ pub(crate) fn draw_tasks(
             compact_footer_line(chunks[3].width, panel.pending_count())
         }
     });
-    f.render_widget(Paragraph::new(vec![footer]), chunks[3]);
+    f.render_widget(Paragraph::new(screen_text::line(footer)), chunks[3]);
 }
 
 pub(crate) fn tasks_header_height(line_count: usize) -> u16 {

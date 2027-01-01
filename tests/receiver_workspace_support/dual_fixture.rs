@@ -262,15 +262,15 @@ impl DualWorkspaceReceiverFixture {
 
 impl Drop for DualWorkspaceReceiverFixture {
     fn drop(&mut self) {
-        if self.personal_registered {
-            if let Some(heartbeat) = self.personal_heartbeat.as_mut() {
-                let _ = heartbeat.shutdown();
-            }
+        if self.personal_registered
+            && let Some(heartbeat) = self.personal_heartbeat.as_mut()
+        {
+            let _ = heartbeat.shutdown();
         }
-        if self.family_registered {
-            if let Some(heartbeat) = self.family_heartbeat.as_mut() {
-                let _ = heartbeat.shutdown();
-            }
+        if self.family_registered
+            && let Some(heartbeat) = self.family_heartbeat.as_mut()
+        {
+            let _ = heartbeat.shutdown();
         }
         self.process.terminate();
         let _ = self.home.path();

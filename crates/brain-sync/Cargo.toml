@@ -2,7 +2,7 @@
 name = "brain-sync"
 version = "0.0.0"
 edition = "2024"
-rust-version = "1.85"
+rust-version = "1.88"
 description = "Brain's offline-first sync engine."
 license = "MIT"
 publish = false

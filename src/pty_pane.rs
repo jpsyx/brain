@@ -35,9 +35,13 @@ use crate::agent::{
 };
 use crate::ownership::guard::AgentGuard;
 
+mod narrow;
 mod observer;
+mod replacement;
 mod shutdown;
 
+pub(crate) use replacement::PLACEHOLDER;
+use replacement::ReplacementFilter;
 use shutdown::{ExitState, ObserverOutcome, ReapHandoffSlot};
 
 /// Rows of scrollback the vt100 parser retains for the brain panel, so the
@@ -110,6 +114,8 @@ fn terminal_query_responses(
 }
 
 pub struct PtyPane {
+    /// Its screen holds the noncharacter U+FDD0 where the agent printed U+FFFD,
+    /// so a reader must map it back, as [`PtyPane::contents`] does.
     pub parser: Arc<RwLock<vt100::Parser>>,
     writer_tx: Option<mpsc::Sender<InputWrite>>,
     master: Option<Box<dyn MasterPty + Send>>,
@@ -312,6 +318,7 @@ impl PtyPane {
                 let mut buf = [0u8; 8192];
                 let mut query_tail = Vec::with_capacity(QUERY_TAIL_MAX_BYTES * 2);
                 let mut total_bytes: u64 = 0;
+                let mut replacements = ReplacementFilter::default();
                 loop {
                     match reader.read(&mut buf) {
                         Ok(0) => break,
@@ -323,9 +330,10 @@ impl PtyPane {
                         }
                         Ok(n) => {
                             total_bytes = total_bytes.saturating_add(u64::try_from(n).unwrap_or(0));
+                            let shown = replacements.filter(&buf[..n]);
                             let (cursor_row, cursor_col) =
                                 parser.write().map_or((1, 1), |mut p| {
-                                    p.process(&buf[..n]);
+                                    p.process(&shown);
                                     let (row, col) = p.screen().cursor_position();
                                     (row.saturating_add(1), col.saturating_add(1))
                                 });
@@ -343,6 +351,9 @@ impl PtyPane {
                             }
                         }
                     }
+                }
+                if let Ok(mut p) = parser.write() {
+                    p.process(&replacements.finish());
                 }
             });
         }
@@ -403,7 +414,7 @@ impl PtyPane {
             ));
         }
         if let Ok(mut p) = self.parser.write() {
-            p.set_size(rows, cols);
+            narrow::set_size(&mut p, rows, cols);
         }
     }
 
@@ -439,7 +450,7 @@ impl PtyPane {
     pub fn scroll_up(&self, n: usize) {
         if let Ok(mut p) = self.parser.write() {
             let target = p.screen().scrollback().saturating_add(n);
-            p.set_scrollback(target);
+            p.screen_mut().set_scrollback(target);
         }
     }
 
@@ -448,7 +459,7 @@ impl PtyPane {
     pub fn scroll_down(&self, n: usize) {
         if let Ok(mut p) = self.parser.write() {
             let target = p.screen().scrollback().saturating_sub(n);
-            p.set_scrollback(target);
+            p.screen_mut().set_scrollback(target);
         }
     }
 
@@ -456,16 +467,17 @@ impl PtyPane {
     /// brain panel so typing always jumps the user to the prompt.
     pub fn scroll_to_bottom(&self) {
         if let Ok(mut p) = self.parser.write() {
-            p.set_scrollback(0);
+            p.screen_mut().set_scrollback(0);
         }
     }
 
     /// Snapshot the visible terminal contents for a completed remote reply.
     #[must_use]
     pub fn contents(&self) -> String {
-        self.parser
-            .read()
-            .map_or_else(|_| String::new(), |parser| parser.screen().contents())
+        self.parser.read().map_or_else(
+            |_| String::new(),
+            |parser| parser.screen().contents().replace(PLACEHOLDER, "\u{fffd}"),
+        )
     }
 
     #[must_use]

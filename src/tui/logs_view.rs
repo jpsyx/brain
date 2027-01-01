@@ -1,5 +1,6 @@
 //! The main-panel diagnostic log view.
 
+use crate::screen_text;
 use std::path::Path;
 
 use ratatui::{
@@ -98,10 +99,11 @@ pub(crate) fn draw_logs(f: &mut Frame, logs: Option<&mut LogsView>, area: Rect) 
     let block = Block::default()
         .borders(Borders::TOP)
         .border_style(Style::default().fg(Color::Rgb(78, 92, 122)))
-        .title(logs.title());
+        .title(screen_text::text(logs.title()));
     let inner = block.inner(area);
     f.render_widget(block, area);
-    let paragraph = Paragraph::new(logs.text.as_str()).wrap(Wrap { trim: false });
+    let paragraph =
+        Paragraph::new(screen_text::text(logs.text.as_str())).wrap(Wrap { trim: false });
     let last_page = paragraph
         .line_count(inner.width)
         .saturating_sub(usize::from(inner.height));

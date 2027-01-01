@@ -95,7 +95,7 @@ pub fn write_pseudorandom(path: &Path, len: u64, seed: u64) {
     let mut remaining = len;
     while remaining > 0 {
         let take = usize::try_from(remaining.min(chunk.len() as u64)).expect("chunk len");
-        for word in chunk[..take].chunks_exact_mut(8) {
+        for word in chunk[..take].as_chunks_mut::<8>().0 {
             state ^= state << 13;
             state ^= state >> 7;
             state ^= state << 17;

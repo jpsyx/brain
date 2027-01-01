@@ -778,7 +778,7 @@ disabled receiver, no aliases, and an empty machine env. `create` may create
 only its requested root after candidate validation. It records the exact
 missing directory chain. If later provisioning or persistence fails, every
 path created by that invocation is preserved. Brain performs no automatic
-directory deletion because safe Rust 1.85 path APIs cannot atomically verify
+directory deletion because safe Rust 1.88 path APIs cannot atomically verify
 ownership and delete the same object. The structured error retains the
 original failure as its source and lists only those invocation-created paths,
 deepest first, for manual inspection and cleanup. `AlreadyExists` during

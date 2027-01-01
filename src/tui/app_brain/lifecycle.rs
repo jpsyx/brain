@@ -43,7 +43,6 @@ impl App {
                 let _ = self.retire_main_session(
                     crate::tui::app_manual_session::MainRetireReason::NormalExit,
                 );
-                true
             }
             ExitedPanel::StartupFailed => {
                 if self.retire_main_session(
@@ -51,7 +50,6 @@ impl App {
                 ) {
                     self.report_main_startup_exit();
                 }
-                true
             }
             ExitedPanel::RetryFresh { refused } => {
                 if !self.retire_main_session(
@@ -71,9 +69,9 @@ impl App {
                             .to_owned(),
                     ));
                 }
-                true
             }
         }
+        true
     }
 
     pub(in crate::tui) fn report_main_startup_exit(&mut self) {

@@ -1,5 +1,6 @@
 //! Drawing the conflict review overlay, in the sync-status modal's style.
 
+use crate::screen_text;
 use ratatui::Frame;
 use ratatui::layout::Rect;
 use ratatui::style::{Modifier, Style};
@@ -57,7 +58,9 @@ pub(crate) fn draw(f: &mut Frame, review: &ConflictReview, area: Rect) {
         .collect();
     let offset = u16::try_from(offset).unwrap_or(u16::MAX);
     f.render_widget(
-        Paragraph::new(lines).block(block).scroll((offset, 0)),
+        Paragraph::new(screen_text::lines(lines))
+            .block(block)
+            .scroll((offset, 0)),
         modal,
     );
 }

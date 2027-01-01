@@ -127,7 +127,7 @@ the transaction. The complete candidate validates first, and `create_dir` is
 the authoritative ownership decision; an `AlreadyExists` race fails and points
 to `attach`. If later provisioning or persistence fails, Brain does not delete
 any directory: a path-based ownership check cannot be coupled atomically with
-deletion through the safe Rust 1.85 standard library. The structured error
+deletion through the safe Rust 1.88 standard library. The structured error
 retains the original failure as its source and lists only the directory paths
 created by that invocation, deepest first, for manual inspection and cleanup.
 

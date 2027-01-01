@@ -9,6 +9,7 @@ use ratatui::{
 use crate::render::{
     ACCENT_CYAN, ACCENT_YELLOW, SELECTED_BG, TEXT_DIM, TEXT_PRIMARY, TEXT_VERY_DIM,
 };
+use crate::screen_text;
 use crate::tui::draw::layout::centered_rect;
 use crate::tui::modal_state::SessionClosePickerState;
 
@@ -81,7 +82,7 @@ pub(crate) fn draw_session_close_picker(
             Line::from(spans)
         })
         .collect();
-    frame.render_widget(Paragraph::new(lines), chunks[2]);
+    frame.render_widget(Paragraph::new(screen_text::lines(lines)), chunks[2]);
     frame.render_widget(
         Paragraph::new(Line::from(vec![
             Span::styled(

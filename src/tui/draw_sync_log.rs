@@ -9,6 +9,7 @@
 //! looks like an answer to "what is happening now?" while answering a different
 //! question.
 
+use crate::screen_text;
 use ratatui::Frame;
 use ratatui::layout::Rect;
 use ratatui::style::{Modifier, Style};
@@ -73,7 +74,10 @@ pub(crate) fn draw_sync_log(f: &mut Frame, state: &SyncLogState, body: Vec<Strin
         )));
     let visible = modal.height.saturating_sub(2);
     let scroll = tail_scroll(body.len(), visible, state.scroll);
-    let text: Vec<Line> = body.into_iter().map(Line::from).collect();
+    let text: Vec<Line> = body
+        .into_iter()
+        .map(|row| Line::from(screen_text::text(row)))
+        .collect();
     f.render_widget(Paragraph::new(text).block(block).scroll((scroll, 0)), modal);
 }
 

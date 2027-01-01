@@ -23,18 +23,18 @@ pub(crate) fn available(ctx: &mut Ctx<'_>, digest: Digest) -> anyhow::Result<boo
         if !meta.is_file() || !Stat::of(&meta).matches(&entry) {
             continue;
         }
-        if let Staged::Done(staged, len) = stage(ctx.paths, &full, &meta, None)? {
-            if staged == digest {
-                ctx.ledger.put_blob(
-                    digest,
-                    &Blob {
-                        len,
-                        staged: true,
-                        remote: blob.is_some_and(|blob| blob.remote),
-                    },
-                )?;
-                return Ok(true);
-            }
+        if let Staged::Done(staged, len) = stage(ctx.paths, &full, &meta, None)?
+            && staged == digest
+        {
+            ctx.ledger.put_blob(
+                digest,
+                &Blob {
+                    len,
+                    staged: true,
+                    remote: blob.is_some_and(|blob| blob.remote),
+                },
+            )?;
+            return Ok(true);
         }
     }
     Ok(false)

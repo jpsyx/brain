@@ -1,6 +1,7 @@
 //! Rendering the search panel: header / input / separator / list / footer,
 //! Used inside a bordered sub-rect by the persistent shell.
 
+use crate::screen_text;
 use ratatui::{
     Frame,
     layout::{Constraint, Direction, Layout, Rect},
@@ -29,14 +30,15 @@ pub fn draw_into(f: &mut Frame, app: &mut App, area: Rect) {
 
     let scope = scope_label(app);
     f.render_widget(
-        Paragraph::new(render::header_line(
+        Paragraph::new(screen_text::line(render::header_line(
             &scope,
             app.entries.len(),
             app.matches.len(),
-        )),
+        ))),
         chunks[0],
     );
-    f.render_widget(Paragraph::new(render::input_line(&app.query)), chunks[1]);
+    let input = screen_text::line(render::input_line(&app.query));
+    f.render_widget(Paragraph::new(input), chunks[1]);
     f.render_widget(
         Paragraph::new(render::separator_line(area.width as usize)),
         chunks[2],
@@ -78,7 +80,7 @@ fn draw_list(f: &mut Frame, app: &mut App, area: Rect) {
             }
         })
         .collect::<Vec<_>>();
-    f.render_widget(Paragraph::new(lines), area);
+    f.render_widget(Paragraph::new(screen_text::lines(lines)), area);
 }
 
 fn scope_label(app: &App) -> String {

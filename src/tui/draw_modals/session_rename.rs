@@ -1,3 +1,4 @@
+use crate::screen_text;
 use ratatui::{
     Frame,
     layout::{Constraint, Layout, Rect},
@@ -86,7 +87,7 @@ pub(crate) fn draw_session_rename_picker(
             Line::from(spans)
         })
         .collect();
-    frame.render_widget(Paragraph::new(lines), chunks[2]);
+    frame.render_widget(Paragraph::new(screen_text::lines(lines)), chunks[2]);
     frame.render_widget(
         Paragraph::new(Line::from(vec![
             Span::styled(

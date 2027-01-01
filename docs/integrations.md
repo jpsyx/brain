@@ -2498,8 +2498,8 @@ and reason instead of discarding them.
 
 `install.sh` writes an owner-only installer log in the same directory
 (`<YYYY-MM-DD>T<HH-MM-SS>__install__global__p<pid>.log`, created under
-`umask 077`) recording version detection, the upgrade or downgrade branch,
-build status, migration and refresh exit codes, and the final outcome. The
+`umask 077`) recording version detection, a rejected old compiler, the
+upgrade or downgrade branch, build status, migration and refresh exit codes, and the final outcome. The
 log is opened only after arguments are known valid and non-help, so
 `--help` and invalid invocations create nothing, and every write is
 best-effort so logging never fails the install. The shared server keeps its

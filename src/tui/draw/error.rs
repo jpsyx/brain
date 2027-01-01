@@ -1,3 +1,4 @@
+use crate::screen_text;
 use ratatui::{
     Frame,
     layout::{Constraint, Layout, Rect},
@@ -9,7 +10,7 @@ use ratatui::{
 use crate::render::{ACCENT_RED, TEXT_DIM, TEXT_PRIMARY};
 
 pub(crate) fn error_banner_height(message: &str, area: Rect) -> u16 {
-    let paragraph = Paragraph::new(message)
+    let paragraph = Paragraph::new(screen_text::text(message))
         .style(Style::default().fg(ACCENT_RED).add_modifier(Modifier::BOLD))
         .block(Block::default().padding(Padding::horizontal(1)))
         .wrap(Wrap { trim: true });
@@ -20,7 +21,7 @@ pub(crate) fn error_banner_height(message: &str, area: Rect) -> u16 {
 }
 
 pub(super) fn draw_error_in_band(f: &mut Frame, message: &str, can_dismiss: bool, banner: Rect) {
-    let paragraph = Paragraph::new(message)
+    let paragraph = Paragraph::new(screen_text::text(message))
         .style(Style::default().fg(ACCENT_RED).add_modifier(Modifier::BOLD))
         .block(Block::default().padding(Padding::horizontal(1)))
         .wrap(Wrap { trim: true });

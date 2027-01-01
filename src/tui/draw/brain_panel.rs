@@ -2,6 +2,7 @@
 //! focus-aware title/border, cursor placement, and the footer that shows the
 //! resume alert or the normal hint.
 
+use crate::screen_text;
 use ratatui::{
     Frame,
     layout::Rect,
@@ -68,7 +69,7 @@ pub(crate) fn draw_brain(f: &mut Frame, context: &mut BrainPanelContext<'_>, are
     let block = Block::default()
         .borders(Borders::LEFT | Borders::TOP)
         .border_style(Style::default().fg(border_color))
-        .title(title);
+        .title(screen_text::line(title));
     let inner = block.inner(area);
     f.render_widget(block, area);
 
@@ -84,7 +85,7 @@ pub(crate) fn draw_brain(f: &mut Frame, context: &mut BrainPanelContext<'_>, are
             height: 1,
         };
         f.render_widget(
-            Paragraph::new(vec![tab_bar_line(tab_titles, active_index)]),
+            Paragraph::new(screen_text::line(tab_bar_line(tab_titles, active_index))),
             tab_area,
         );
         term_y = term_y.saturating_add(1);
@@ -107,10 +108,11 @@ pub(crate) fn draw_brain(f: &mut Frame, context: &mut BrainPanelContext<'_>, are
 
     // Resize the active PTY + parser to match the inner terminal area. No-op
     // when dimensions match, so this is safe to call every frame.
-    if let Some(controller) = context.controller.as_mut() {
-        if term_area.height > 0 && term_area.width > 0 {
-            let _ = controller.resize(term_area.height, term_area.width);
-        }
+    if let Some(controller) = context.controller.as_mut()
+        && term_area.height > 0
+        && term_area.width > 0
+    {
+        let _ = controller.resize(term_area.height, term_area.width);
     }
 
     if let Some(screen) = context
@@ -122,6 +124,8 @@ pub(crate) fn draw_brain(f: &mut Frame, context: &mut BrainPanelContext<'_>, are
             let screen = parser.screen();
             let widget = PseudoTerminal::new(screen);
             f.render_widget(widget, term_area);
+            screen_text::blank_cut_characters(f.buffer_mut(), term_area, screen);
+            screen_text::match_panel_widths(f.buffer_mut(), term_area);
 
             // Place the real terminal cursor over the inner cursor when the
             // brain panel is focused; otherwise leave it on the tasks side.
@@ -138,17 +142,17 @@ pub(crate) fn draw_brain(f: &mut Frame, context: &mut BrainPanelContext<'_>, are
             |title| format!(" Starting… ({agent} · {title})"),
         );
         f.render_widget(
-            Paragraph::new(vec![Line::from(Span::styled(
+            Paragraph::new(screen_text::line(Line::from(Span::styled(
                 label,
                 Style::default().fg(Color::Rgb(122, 134, 173)),
-            ))]),
+            )))),
             term_area,
         );
     }
 
     if let Some(note) = &context.stopped {
         f.render_widget(
-            Paragraph::new(note.text.as_str())
+            Paragraph::new(screen_text::text(note.text.as_str()))
                 .style(Style::default().fg(Color::Rgb(192, 202, 245)))
                 .wrap(ratatui::widgets::Wrap { trim: true })
                 .block(Block::default().padding(ratatui::widgets::Padding::uniform(1))),
@@ -187,7 +191,7 @@ pub(crate) fn draw_brain(f: &mut Frame, context: &mut BrainPanelContext<'_>, are
                 .add_modifier(Modifier::BOLD),
         )),
     };
-    f.render_widget(Paragraph::new(vec![footer]), footer_area);
+    f.render_widget(Paragraph::new(screen_text::line(footer)), footer_area);
 }
 
 /// The tab strip shown at the top of the brain panel while any additional tab is
@@ -272,10 +276,50 @@ pub(crate) fn panel_title(
 
 #[cfg(test)]
 mod tests {
-    use ratatui::style::Style;
+    use ratatui::{Terminal, backend::TestBackend, style::Style};
 
-    use super::{footer_hint, panel_title};
+    use super::{BrainPanelContext, draw_brain, footer_hint, panel_title};
     use crate::tui::model::{BrainTab, SessionTabId};
+    use crate::tui::state::AdmissionPhase;
+
+    #[test]
+    fn a_tab_in_a_name_keeps_its_column_in_the_panel() {
+        let mut context = BrainPanelContext {
+            focused: true,
+            tab_titles: vec!["first\there".to_owned(), "second".to_owned()],
+            active_tab: BrainTab::Main,
+            active_phase: AdmissionPhase::Starting,
+            active_close_kind: None,
+            active_index: 0,
+            workspace_name: "space\there".to_owned(),
+            session_title: Some("title\there".to_owned()),
+            agent: "Claude".to_owned(),
+            alert: Some("alert\there".to_owned()),
+            stopped: None,
+            controller: None,
+        };
+        let mut terminal = Terminal::new(TestBackend::new(80, 8)).expect("a terminal");
+
+        terminal
+            .draw(|frame| draw_brain(frame, &mut context, frame.area()))
+            .expect("draw");
+
+        let screen: String = terminal
+            .backend()
+            .buffer()
+            .content
+            .iter()
+            .map(ratatui::buffer::Cell::symbol)
+            .collect();
+        for expected in [
+            "space here · title here",
+            "first here",
+            "(Claude · title here)",
+            "alert here",
+        ] {
+            assert!(screen.contains(expected), "{expected}: {screen}");
+        }
+    }
 
     #[test]
     fn the_main_tab_names_the_workspace_instead_of_the_product() {

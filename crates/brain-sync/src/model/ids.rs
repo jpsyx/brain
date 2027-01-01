@@ -53,10 +53,11 @@ impl FromStr for Digest {
         if bytes.len() != 64 {
             return Err(refuse());
         }
+        let (pairs, _) = bytes.as_chunks::<2>();
         let mut out = [0_u8; 32];
-        for (slot, pair) in out.iter_mut().zip(bytes.chunks_exact(2)) {
-            let high = hex_value(pair[0]).ok_or_else(refuse)?;
-            let low = hex_value(pair[1]).ok_or_else(refuse)?;
+        for (slot, [high, low]) in out.iter_mut().zip(pairs) {
+            let high = hex_value(*high).ok_or_else(refuse)?;
+            let low = hex_value(*low).ok_or_else(refuse)?;
             *slot = (high << 4) | low;
         }
         Ok(Self(out))

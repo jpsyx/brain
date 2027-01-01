@@ -111,7 +111,7 @@ pub(in crate::agent) fn hash_open_file_identity(
     let mut total: u64 = 0;
     let mut chunks: usize = 0;
     loop {
-        if chunks % CHECK_INTERVAL_CHUNKS == 0 {
+        if chunks.is_multiple_of(CHECK_INTERVAL_CHUNKS) {
             check_budget(deadline, cancel)?;
         }
         let read = match file.read(&mut buffer) {

@@ -54,10 +54,10 @@ pub(crate) fn classify(row: &Row, today: NaiveDate) -> Option<ChronicTask> {
     if parse_date(&field(row, "start_date")).is_some_and(|start| start > today) {
         return None;
     }
-    if let Some(due) = parse_date(&field(row, "due_date")) {
-        if due < today || due > today + chrono::Days::new(DUE_HORIZON_DAYS.unsigned_abs()) {
-            return None;
-        }
+    if let Some(due) = parse_date(&field(row, "due_date"))
+        && (due < today || due > today + chrono::Days::new(DUE_HORIZON_DAYS.unsigned_abs()))
+    {
+        return None;
     }
 
     let days_since_touch = days_since(&field(row, "last_touched"), today);

@@ -305,8 +305,8 @@ when the guard connection closes or its process exits, so a crashed writer
 cannot leave a stale lock and a guard cannot unlink a replacement owner's
 path. A stable PID sidecar supports typed timeout diagnostics and is likewise
 never removed. This reuses Brain's existing direct `rusqlite` dependency,
-preserves the Rust 1.85 MSRV, and avoids a `create_new` PID-file protocol whose
-stale-file reaping has unavoidable path replacement races.
+preserves the minimum Rust version, and avoids a `create_new` PID-file protocol
+whose stale-file reaping has unavoidable path replacement races.
 
 ## Why failed workspace creation preserves every created directory
 
@@ -314,7 +314,7 @@ A create invocation can record each path for which its `create_dir` call
 succeeded, but a later path-based identity check cannot prove that the same
 object will still be present when `remove_dir` performs its own lookup. Another
 actor can replace an empty directory between those two operations. Safe Rust
-1.85 standard-library APIs do not couple that verification and deletion
+1.88 standard-library APIs do not couple that verification and deletion
 atomically, so automatic cleanup could delete the other actor's replacement.
 
 Brain therefore never deletes created directories after a later provisioning
@@ -5964,7 +5964,7 @@ the current scope, so it is the one action the picker's entries cannot answer
 and the one that re-walks. `root::ascend` still ceilings it at the brain root,
 so widening can never leave the workspace.
 
-## Why `tui-tree-widget`, pinned to 0.23.1
+## Why `tui-tree-widget`
 
 The widget is **state-only**, which is the whole reason to take it: `TreeState`
 exposes `key_up`/`key_down`/`key_left`/`key_right`, `open`/`close`/`toggle`, and
@@ -5978,15 +5978,12 @@ Rejected alternatives:
 - **`ratatui-explorer`** — not a tree at all but a single-directory list you
   `cd` in and out of, and it owns its own filesystem reads, input handling, and
   theme. That duplicates `entry`, `open_target`, and `keymap` and would give
-  brain a second, differently-behaved idea of what a directory contains. It also
-  wants crossterm 0.29 against our 0.28.
+  brain a second, differently-behaved idea of what a directory contains.
 - **Hand-rolling it** — roughly 150 lines of flattening, opened-set bookkeeping,
   and scroll math that the widget already provides and tests.
 
-The pin is deliberate and should not be bumped casually: `0.24` moved to
-`ratatui-core 0.1` + `ratatui-widgets 0.3`, the ratatui 0.30 split, which this
-crate has not taken. `tui-tree-widget` moves to `0.24+` when brain moves to
-ratatui 0.30, not before.
+It moves together with ratatui: `0.24` is built on ratatui 0.30's split crates,
+and each later ratatui line will need its own. See the next section.
 
 **One gotcha, recorded because it costs an hour to rediscover:** `TreeState`'s
 navigation (`key_up`, `key_down`, `select_first`, `select_last`) reads the
@@ -6001,6 +5998,96 @@ The same gotcha is why `input::navigate` restores the previous selection
 whenever a move empties it (see below), and why a test that wants to observe
 where a vertical move *lands* renders the panel once first
 (`tree::input::tests::render_once`) instead of asserting on an unrendered tree.
+
+## Why the terminal crates move together
+
+`ratatui`, `crossterm`, `tui-term`, `tui-tree-widget` and `vt100` name each
+other's types in their public APIs: a tree is drawn into ratatui's `Frame`, the
+agent panel's widget reads a `vt100::Screen`, and brain matches on crossterm's
+`Event`. Two versions of one of them in a build do not fit together, so they
+are upgraded in one change: ratatui 0.30, crossterm 0.29, tui-term 0.3,
+tui-tree-widget 0.24 and vt100 0.16. Both manifests declare Rust 1.88, the
+oldest version that builds that set.
+
+`install.sh` compares the compiler cargo will use with the selected checkout's
+`rust-version` before building, because cargo's refusal gives no command. It
+rejects only a version it can read on both sides; anything else is left to
+cargo, which stays the authority. A compiler named only by `build.rustc` in a
+cargo config file is not consulted.
+
+Three corrections came with them in the agent panel:
+
+- Text an agent prints as faint is drawn faint. The older emulator dropped it.
+- The block that marks the agent's cursor scrolls away with its line. It used
+  to stay on the same row over the history.
+- A pane scrolled back further than its own height reports one screen of rows.
+  It used to report every row from there to the live end.
+
+The upgrade also changed some things that brain puts back:
+
+- vt100 0.16 draws nothing for U+FFFD, or for a sequence cut short, so the rest
+  of the row moved left. `pty_pane/replacement.rs` hands the emulator a
+  noncharacter it does draw, and the frame and the text snapshot map it back. A
+  byte that cannot start a sequence is still not drawn, as before. The bytes
+  that follow a cut sequence are now kept, and a sequence that the end of the
+  output cuts short shows U+FFFD too.
+- ratatui 0.30 drops control characters, so a tab joined the words on either
+  side. `screen_text` draws each tab as one space as text becomes spans. Stored
+  text and text sent elsewhere are not touched.
+- ratatui 0.30 counts the half-width katakana marks U+FF9E and U+FF9F twice,
+  which left a column unwritten and, in the agent panel, hid the next
+  character. `screen_text` draws them through a stand-in and gives the cell
+  holding one a forced width of one column.
+- In the panel, vt100 gives U+17D8 two columns and ratatui counts three, which
+  hid the next character. `screen_text` forces the emulator's width on that
+  cell. Text brain lays out itself keeps ratatui's count, as it did before.
+- ratatui 0.30 writes the column an emoji with U+FE0F covers, without moving the
+  cursor, and does not write it again once the emoji goes. A terminal that draws
+  the emoji two columns wide shifted the rest of the row. `screen_text` forces
+  the width of every wide character and skips the columns it covers, which makes
+  a later frame write them again once it goes. A covered cell that is wide
+  covers on, so side-by-side emoji in the panel are drawn as before the upgrade.
+  The emoji keeps its look. The price is on a terminal that draws an emoji with
+  U+FE0F one column wide: the covered column keeps what it showed before, as it
+  did before the upgrade. On such a terminal the upgraded ratatui alone draws
+  fewer rows wrong, and brain gives that gain back.
+- A narrowing leaves history rows at their old width, so a wide character can
+  reach past the end of one. `screen_text` leaves its column blank until the
+  pane is widened, both at the panel's own edge, which can be the middle of the
+  screen, and at the end of the screen's rows. An emoji that only U+FE0F makes
+  wide is kept, since a terminal may draw it one column wide.
+- ratatui 0.30 draws nothing for a zero-width mark that starts a span, so search
+  highlighting could drop the mark of a name and make two names look alike. In a
+  picker row a mark takes the style of the character before it. The wrapped
+  "Message brain" and task removal text keeps a mark up with its letter at a
+  wrap point, so no row starts with an attached mark and no wrap point moves.
+  Where U+FE0F would widen its sign past the edge and hide it, every mark taken
+  up at that edge is left out. The fit is measured a grapheme at a time, as the
+  paragraph lays the row out, not across the whole string.
+
+`vt100` 0.16 drops the second column of a wide character that a narrowing cuts
+and keeps the first, and the next erase or overwrite there ends the reader.
+Newer tables make more characters wide, so `pty_pane/narrow.rs` blanks a cut
+character, on both screens, before the resize. It stays blank until the program
+redraws.
+
+These differences are accepted:
+
+- Bold and faint are now exclusive in the panel: bold plus faint keeps only
+  faint, bold after faint ends faint, and an underline-color sequence can turn
+  text faint.
+- The tasks scrollbar thumb is rounded differently.
+- CSI E and CSI F now move the cursor.
+- A wrapped line that is only whitespace, or that has text and long trailing
+  spaces, can take one row fewer.
+- Some character widths changed with newer Unicode tables. A mark that those
+  tables treat as combining (U+1715 and U+A953, for example) is not drawn, and
+  is missing from the panel's text snapshot, when nothing precedes it in its row
+  or styled span.
+- On brain's own surfaces, wrapping or clipping at the edge can separate a
+  half-width katakana sound mark (U+FF9E, U+FF9F) from its kana, because the
+  stand-in is its own character to ratatui. A row can start with the bare mark,
+  or the mark can be clipped.
 
 ## Why the tree widens only when Explore's target is outside the scope
 

@@ -13,16 +13,16 @@ use crate::publish::remove_if_present;
 /// Removes the staged copy of `digest` and records it gone.
 pub(crate) fn unstage(ledger: &mut Ledger, paths: &Paths, digest: Digest) -> anyhow::Result<()> {
     remove_if_present(&paths.staged(&digest))?;
-    if let Some(blob) = ledger.blob(digest)? {
-        if blob.staged {
-            ledger.put_blob(
-                digest,
-                &Blob {
-                    staged: false,
-                    ..blob
-                },
-            )?;
-        }
+    if let Some(blob) = ledger.blob(digest)?
+        && blob.staged
+    {
+        ledger.put_blob(
+            digest,
+            &Blob {
+                staged: false,
+                ..blob
+            },
+        )?;
     }
     Ok(())
 }
