@@ -3210,9 +3210,13 @@ Brain needs to revoke the launch, which is `state.db`'s writer or a skill's
 
 - **Short tries.** With either lock held, each try waits about 25 ms for the
   record, for reads, the write lock and the commit alike. If the record is busy,
-  the hook rolls back, releases the lock for 120 ms, and takes it again.
-  SQLite's own busy wait polls at most 100 ms apart, so a waiting revocation gets
-  a poll in each gap.
+  the hook rolls back and releases the lock for at least 120 ms. SQLite's own busy
+  wait polls at most 100 ms apart, so a waiting revocation gets a poll in each gap.
+- **Waiting leaves the lock alone.** The hook then looks at the record every
+  120 ms or so without either lock: it opens it, asks for an exclusive lock and
+  lets go at once. It takes its own lock back for the next try only when the
+  record looks free, the grant has changed, or its wait is over. Hooks of several
+  tabs that wait together therefore do not keep `state.db` busy in turns.
 - **Nothing carries over.** Every try starts from the grant, which must equal the
   one the hook read first, in Start and in Stop. It also rereads the owner lock,
   receipt, exact PID, saved mapping or receiver registration, and target row.

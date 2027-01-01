@@ -16,8 +16,8 @@ pub(super) use recording::*;
 mod grant_lock;
 pub(super) use grant_lock::*;
 
-mod start_hook;
-pub(super) use start_hook::StartHook;
+mod launch_hook;
+pub(super) use launch_hook::LaunchHook;
 
 const WORKSPACE_ID: &str = "8ccd7c41-1b6e-4a3c-b91e-1b0117b77a2b";
 pub(super) const ACCEPTED_INGRESS: &str = "57b162df-983a-45c3-ac7e-bad94eb27a99";

@@ -240,8 +240,11 @@ class _Patience:
   """Wait for the machine record without keeping a lock that revocation needs.
 
   Brain revokes a launch under the workspace writer or a skill's grant.lock. A
-  hook holds either one only for a `HELD` try, then leaves both free for `FREE`,
-  which is longer than SQLite's 100 ms between the polls of a waiting writer.
+  hook holds either one only for a `HELD` try, then leaves both free until the
+  record looks free. Hooks of other launches wait beside it, so a hook that took
+  its lock back at every look would fill their gaps and keep Brain out of it.
+  The gap is at least `FREE`, which is longer than SQLite's 100 ms between the
+  polls of a waiting writer.
   """
 
   WAIT, HELD, FREE = 5.0, 0.025, 0.12
@@ -290,6 +293,15 @@ class _Patience:
       return operation(*args)
     finally:
       _Patience.repeat_until = None
+
+  def wait(self, grant: dict) -> None:
+    """Wait for the next try, holding no shared lock. That try still checks everything again."""
+    while True:
+      time.sleep(self.FREE)
+      try:
+        return self.attempt(_look_at_record, grant)
+      except _RecordBusy:
+        pass
 
 
 def _is_busy(error: Exception) -> bool:
@@ -425,6 +437,26 @@ def _close_ownership(opened: tuple) -> None:
     conn.close()
   finally:
     os.close(descriptor)
+
+
+def _look_at_record(grant: dict) -> None:
+  """Raise `_RecordBusy` while a try under this grant would only meet a busy record.
+
+  A reader lets a writer begin and then blocks its commit, so only an exclusive
+  lock shows that a claim can finish. Without a timeout it holds nobody up.
+  """
+  if _read_private_json(os.path.join(os.environ["BRAIN_LIFECYCLE_DIR"], "grant.json"), 16384) != grant:
+    return
+  opened = _open_ownership(grant)
+  if not opened:
+    return
+  try:
+    opened[0].execute("PRAGMA busy_timeout = 0")
+    opened[0].execute("BEGIN EXCLUSIVE")
+  except sqlite3.Error as error:
+    _raise_if_busy(error)
+  finally:
+    _close_ownership(opened)
 
 
 def _usable_record(conn: sqlite3.Connection) -> bool:
@@ -893,7 +925,7 @@ def _start_skill(lock_fd, lifecycle_dir, launch, session_id, pid, attempt):
         break
       except _RecordBusy:
         unlock()
-        time.sleep(_Patience.FREE)
+        patience.wait(grant)
     attempt["binding"] = binding
     if claim not in ("new", "held"):
       _hook_log("session-start", f"ownership-{claim}")
@@ -947,7 +979,7 @@ def _finish_binding(patience, bind, acquire, release, authorized) -> None:
   """
   bound = False
   while not bound:
-    time.sleep(_Patience.FREE)
+    patience.wait(bind[0])
     try:
       acquire()
     except sqlite3.Error as error:
@@ -1044,7 +1076,7 @@ def _start_workspace(conn, patience, launch, session_id, source, instance, pid, 
         break
       except _RecordBusy:
         conn.rollback()
-        time.sleep(_Patience.FREE)
+        patience.wait(grant)
     prior_owned_session, is_provisional, update_manual_mapping = authority
     attempt["binding"] = binding
     if claim not in ("new", "held"):

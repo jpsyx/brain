@@ -8854,10 +8854,30 @@ the grant, registration and saved rows again. The first grant is remembered only
 to notice a replacement. Without that comparison, a hook from an earlier
 generation could adopt the authority of a later one.
 
-The gap is 120 ms because a rival waiting in SQLite may sleep 100 ms between
-polls. A shorter gap could pass unnoticed every time. A rival that does not wait
-at all can still land on a 25 ms try. Only such a caller needs to retry, as the
-next section describes; a caller that waits in SQLite gets in during a gap.
+Each gap is at least 120 ms because a rival waiting in SQLite may sleep 100 ms
+between polls. A shorter gap could pass unnoticed every time. That alone holds
+for one hook only. Hooks of different launches share `state.db` but not their
+order, so several that each took its writer back every 120 ms filled one
+another's gaps: four kept it taken for most of the wait, and an idle receiver
+tick could stall for a second or more.
+
+A waiting hook therefore looks at the machine record between tries, with no
+shared lock held, and takes its lock back only once the record looks free or its
+wait is over. However many hooks wait, they leave `state.db` alone. The look
+authorizes nothing, and the try after it still checks everything again. It asks
+for an exclusive lock because a reader lets a claim begin and then blocks its
+commit, so a write lock alone would look free and bring the repeated tries back.
+It gives up at once instead of waiting, since a pending exclusive lock turns
+other readers away. The wait also ends when the grant changes, so a revoked hook
+does not wait out its time.
+
+One shared turn for all waiting hooks of a workspace was the alternative. It
+would bound the tries too, but each hook would then wait for the ones ahead of it
+within its own five seconds, and the last ones could be refused for that alone.
+
+A rival that does not wait at all can still land on a 25 ms try: each hook's
+first one, and the one at the end of its wait. Only such a caller needs to retry,
+as the next section describes; a caller that waits in SQLite gets in during a gap.
 
 Holding the lock used to keep one launch's hooks in order as well. A separate
 turn on the lifecycle directory now does that. It is a courtesy between hooks and

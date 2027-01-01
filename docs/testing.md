@@ -2656,6 +2656,14 @@ private stop step only from its own caller and with that caller's mode.
 run the real Start hook against a busy machine record. The grant must be gone
 while the hook still waits, and the hook must then bind nothing.
 
+`waiting_hooks` keeps the machine record busy for two seconds beside an idle
+enabled receiver, with no hook, one real Stop, and four real Stops or Starts of
+different tabs. It measures the slowest receiver tick and next key, and how often
+a probe finds `state.db`'s writer taken. Every hook must hold its launch's turn
+before and after the measurement, which shows that it waited throughout, and must
+end normally once the record is free. The share taken is the stable signal, since
+load can only raise it.
+
 ### M3 Task 8 hook recovery
 
 `tests/ownership_hooks.rs` runs the real Python hooks against temporary SQLite
@@ -2704,6 +2712,11 @@ registration or refusal between tries, overlap two hooks of one
 launch (also between Start's two transactions), and keep the record busy to check
 the total wait and final refusal. When a hook keeps a lock too long, the failure
 names the case and the measured time.
+
+`test_waiting_step.py` counts the tries of waiting Start and Stop hooks while a
+writer, an exclusive writer or a reader keeps the machine record busy. Each must
+make only its first try until the record is free, and a revoked hook must stop
+waiting at once. The cases run together, so they share one wait.
 
 `test_workspace_unavailable.py` extends the missed-Start outcomes to real
 workspace-open failures and injected connection-setup errors, verifying the

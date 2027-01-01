@@ -18,7 +18,7 @@ SHARED = (
   "_unique_json_object", "_read_private_json",
   "_witness_names_record", "_is_the_record", "_without_record", "_open_ownership", "_claim_native", "_bind_native", "_drop_new_claim",
   "_RecordBusy", "_Patience", "_is_busy", "_raise_if_busy", "_open_grant_lock",
-  "_refusal_identity", "_update_refusal", "_ownership_parent_ok", "_write_refusal", "_binding_proof", "_pending_binding", "_close_ownership", "_usable_record",
+  "_refusal_identity", "_update_refusal", "_ownership_parent_ok", "_write_refusal", "_binding_proof", "_pending_binding", "_close_ownership", "_look_at_record", "_usable_record",
 )
 FRONTENDS = ("claude", "codex", "pi")
 # Rust reads a TUI only under a UUID, so an intact record holds nothing else.

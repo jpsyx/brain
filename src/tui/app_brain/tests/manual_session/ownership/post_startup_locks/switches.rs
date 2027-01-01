@@ -148,5 +148,5 @@ fn assert_switch_bound(
 }
 
 pub(super) fn run_start(spec: &crate::agent::LaunchSpec, kind: AgentKind, session: &str) {
-    StartHook::start(spec, kind, session).finish();
+    LaunchHook::start(spec, kind, session).finish();
 }

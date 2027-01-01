@@ -89,7 +89,7 @@ fn ticks_revoke_between_the_tries_of_a_waiting_start_hook() {
         let grant = Path::new(environment_value(&spec, "BRAIN_LIFECYCLE_DIR")).join("grant.json");
         let record = record_writer(&f.mine);
         let session = f.hook_session(kind);
-        let mut hook = StartHook::start(&spec, kind, &session);
+        let mut hook = LaunchHook::start(&spec, kind, &session);
         hook.wait_for_a_try(f.app.context.state_db_path());
 
         f.app.receiver.record_intent(false);

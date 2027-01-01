@@ -10,6 +10,7 @@ mod reopen_pending;
 mod reservation_responsiveness;
 mod tab_exhaustion;
 mod title_responsiveness;
+mod waiting_hooks;
 
 #[test]
 fn a_live_owner_prevents_fresh_replacement_when_the_frontend_declines_resume() {
