@@ -6032,8 +6032,10 @@ The upgrade also changed some things that brain puts back:
 - ratatui 0.30 draws nothing for a zero-width mark that starts a span, so search
   highlighting could drop the mark of a name and make two names look alike. In a
   picker row a mark takes the style of the character before it. The wrapped
-  "Message brain" and task removal text moves a letter down with its mark, so no
-  row starts with an attached mark.
+  "Message brain" and task removal text keeps a mark up with its letter at a
+  wrap point, so no row starts with an attached mark and no wrap point moves.
+  Where U+FE0F would widen its sign past the edge and hide it, every mark taken
+  up at that edge is left out.
 
 `vt100` 0.16 drops the second column of a wide character that a narrowing cuts
 and keeps the first, and the next erase or overwrite there ends the reader.

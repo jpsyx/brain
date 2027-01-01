@@ -242,24 +242,30 @@ pub(crate) fn draw_link_picker(f: &mut Frame, state: &LinkPickerState, area: Rec
 
 /// Soft-wrap `text` into display rows of `width` characters, honoring explicit
 /// `\n` as hard line breaks and preferring to break between words. A word longer
-/// than `width` is hard-split. Every character is assigned to exactly one row,
-/// in order, so the cursor (always at the end of the buffer in this modal) maps
-/// to the end of the last row. Always returns at least one (possibly empty) row.
+/// than `width` is hard-split. Characters keep their order, so the cursor (always
+/// at the end of the buffer in this modal) belongs at the end of the last row.
+/// Always returns at least one (possibly empty) row.
 ///
 /// A row does not start with a mark attached to a letter, which would not be
-/// drawn: the letter moves down with it. The row above only gets shorter, which
-/// keeps it within `width` characters, the count the cursor is placed by. Only a
-/// letter whose marks fill the whole row has nowhere to move, so that row runs
-/// past `width` to keep them; marks take no column, so it still fits.
+/// drawn: the row above takes it with its letter, past `width` characters. The
+/// wrap points stay where they are, so no row holds a letter further along than
+/// it would without this. Marks take no column, so the row still fits, except
+/// for U+FE0F, which can widen its sign: where that would hide the sign, the
+/// marks taken up at that edge are left out.
 pub(crate) fn wrap_input(text: &str, width: usize) -> Vec<String> {
     let width = width.max(1);
+    let cells = |row: &str| Span::raw(screen_text::text(row)).width();
     let mut rows = Vec::new();
     for line in text.split('\n') {
         let chars: Vec<char> = line.chars().collect();
-        let mut start = 0;
+        // Where the row is counted from, and where its text starts: past the
+        // marks the row above took.
+        let (mut start, mut shown) = (0, 0);
         loop {
             if chars.len() - start <= width {
-                rows.push(chars[start..].iter().collect());
+                if shown == 0 || shown < chars.len() {
+                    rows.push(chars[shown..].iter().collect());
+                }
                 break;
             }
             // Prefer breaking after the last space inside the window;
@@ -272,22 +278,20 @@ pub(crate) fn wrap_input(text: &str, width: usize) -> Vec<String> {
                     break;
                 }
             }
-            let mut cut = end;
-            while cut > start && screen_text::is_mark(chars[cut]) {
-                cut -= 1;
+            // Counting from `shown` reads a long run of marks only once.
+            let after = end.max(shown);
+            let marks = chars[after..]
+                .iter()
+                .take_while(|&&c| screen_text::is_mark(c));
+            let next = after + marks.count();
+            if next > shown {
+                let row: String = chars[shown..end.max(shown)].iter().collect();
+                let marked: String = chars[shown..next].iter().collect();
+                // U+FE0F can make its letter too wide for the edge, and hide it.
+                let fits = cells(&marked) <= width.max(cells(&row));
+                rows.push(if fits { marked } else { row });
             }
-            if cut > start {
-                end = cut;
-            } else {
-                while end < chars.len() && screen_text::is_mark(chars[end]) {
-                    end += 1;
-                }
-            }
-            rows.push(chars[start..end].iter().collect());
-            if end == chars.len() {
-                break;
-            }
-            start = end;
+            (start, shown) = (end, next);
         }
     }
     rows

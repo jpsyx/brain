@@ -7,11 +7,25 @@ use crate::tui::modal_state::BrainInputState;
 const MARKED: &str = "\u{1703}\u{1715}";
 
 #[test]
-fn a_mark_at_the_wrap_edge_moves_down_with_its_letter() {
+fn a_mark_at_the_wrap_edge_stays_up_with_its_letter() {
     assert_eq!(
         wrap_input(&format!("abc{MARKED}d"), 4),
-        ["abc".to_owned(), format!("{MARKED}d")]
+        [format!("abc{MARKED}"), "d".to_owned()]
     );
+}
+
+/// The mark is all that is left past the edge, so no row is added for it.
+#[test]
+fn a_mark_ending_a_full_row_adds_no_row() {
+    assert_eq!(
+        wrap_input(&format!("abc{MARKED}"), 4),
+        [format!("abc{MARKED}")]
+    );
+}
+
+#[test]
+fn an_emoji_selector_that_would_hide_its_sign_is_left_out() {
+    assert_eq!(wrap_input("xxx\u{26a0}\u{fe0f}y", 4), ["xxx\u{26a0}", "y"]);
 }
 
 /// Marks take no column, so the row still fits.
@@ -26,11 +40,10 @@ fn a_letter_with_more_marks_than_the_row_is_wide_keeps_them_all() {
     );
 }
 
-#[test]
-fn a_mark_at_the_wrap_edge_of_the_message_input_is_drawn() {
-    // The input wraps at 65 characters, so the mark is the 66th.
+/// The symbols of the message input holding `buffer`, which wraps at 65.
+fn message_input(buffer: String) -> Vec<String> {
     let state = BrainInputState {
-        buffer: format!("{}{MARKED}", "x".repeat(64)),
+        buffer,
         about_task: None,
         task_label: None,
     };
@@ -41,5 +54,31 @@ fn a_mark_at_the_wrap_edge_of_the_message_input_is_drawn() {
         .expect("a frame");
 
     let buffer = terminal.backend().buffer();
-    assert!(buffer.content.iter().any(|cell| cell.symbol() == MARKED));
+    let cells = buffer.content.iter();
+    cells.map(|cell| cell.symbol().to_owned()).collect()
+}
+
+#[test]
+fn a_mark_at_the_wrap_edge_of_the_message_input_is_drawn() {
+    // The mark is the 66th character.
+    let drawn = message_input(format!("{}{MARKED}", "x".repeat(64)));
+
+    assert!(drawn.iter().any(|symbol| symbol == MARKED));
+}
+
+/// A mark on the edge must not push wide characters after it past the edge.
+#[test]
+fn a_mark_at_the_wrap_edge_hides_no_later_letter() {
+    for (edge, after) in [
+        ("\u{26a0}\u{fe0f}\u{4e2d}", 61),
+        ("\u{26a0}\u{fe0f}\u{1f603}", 61),
+        ("e\u{301}\u{4e2d}\u{6587}", 60),
+    ] {
+        let text = format!("{}{edge}{}Z", "x".repeat(64), "y".repeat(after));
+
+        assert!(
+            message_input(text).iter().any(|symbol| symbol == "Z"),
+            "{edge}"
+        );
+    }
 }
