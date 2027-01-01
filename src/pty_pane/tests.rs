@@ -38,9 +38,18 @@ fn run_and_settle_with_env(
     rows: u16,
     cols: u16,
 ) -> PtyPane {
+    // On macOS a child that prints and exits before its exit observer attaches
+    // blocks the spawn for good, so it waits until the spawn has returned.
+    let gate = tempfile::tempdir().expect("a gate directory");
+    let open = gate.path().join("open");
+    let command = format!(
+        "until [ -e '{}' ]; do sleep 0.01; done; {command}",
+        open.display()
+    );
     let pty =
-        PtyPane::spawn_shell_command_with_env(command, environment, Path::new("."), rows, cols)
+        PtyPane::spawn_shell_command_with_env(&command, environment, Path::new("."), rows, cols)
             .expect("spawn pty");
+    std::fs::write(&open, "").expect("open the gate");
     for _ in 0..300 {
         if !pty.is_alive() {
             break;
@@ -185,7 +194,9 @@ fn non_login_sh_does_not_source_home_profile() {
 fn transport_spawns_from_the_complete_launch_spec() {
     let directory = tempfile::tempdir().expect("temporary cwd");
     let spec = LaunchSpec::new(
-        "printf '%s\\n' \"$PWD\"; printf '%s' \"$BRAIN_TRANSPORT_MARKER\"",
+        // Gated as in `run_and_settle_with_env`.
+        "until [ -e open ]; do sleep 0.01; done; \
+         printf '%s\\n' \"$PWD\"; printf '%s' \"$BRAIN_TRANSPORT_MARKER\"",
         directory.path().to_path_buf(),
         vec![(
             "BRAIN_TRANSPORT_MARKER".to_owned(),
@@ -196,6 +207,7 @@ fn transport_spawns_from_the_complete_launch_spec() {
     let mut pty = PtyPane::new(5, 80);
 
     AgentTransport::spawn(&mut pty, &spec).expect("spawn through transport");
+    std::fs::write(directory.path().join("open"), "").expect("open the gate");
     for _ in 0..300 {
         if !AgentTransport::is_alive(&pty) {
             break;
