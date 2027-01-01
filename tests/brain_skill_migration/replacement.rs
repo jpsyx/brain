@@ -203,6 +203,10 @@ fn migration_stamp_failure_preserves_installed_executable_until_retry() {
     let before = std::fs::read(&installer.installed).unwrap();
     let managed = installer.f.cache().join("skills-install/managed.json");
     let manifest = std::fs::read(&managed).unwrap();
+    // A downgrade rewrites this schema-v5 registry, so it proves no step ran.
+    let registry = installer.f.home.join(".config/brain/env.json");
+    assert_eq!(read_json(&registry)["schema_version"], 5);
+    let registry_before = std::fs::read(&registry).unwrap();
     let output = installer.run();
     assert!(!output.status.success());
     let stderr = String::from_utf8_lossy(&output.stderr);
@@ -216,6 +220,7 @@ fn migration_stamp_failure_preserves_installed_executable_until_retry() {
     assert_eq!(std::fs::read(&installer.installed).unwrap(), before);
     assert_eq!(std::fs::read_dir(&stamp).unwrap().count(), 0);
     assert_eq!(std::fs::read(&managed).unwrap(), manifest);
+    assert_eq!(std::fs::read(&registry).unwrap(), registry_before);
     std::fs::remove_dir(&stamp).unwrap();
     std::fs::write(&stamp, version).unwrap();
     let output = installer.run();
