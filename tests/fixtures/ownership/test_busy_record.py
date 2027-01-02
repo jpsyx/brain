@@ -224,7 +224,7 @@ class BusyRecord(unittest.TestCase):
     record, before = list(launch.record.iterdump()), self.files(launch)
     launch.record.execute("BEGIN IMMEDIATE")
     # Its first try finds the record busy, so the hook pauses between two tries.
-    running = self.pool.submit(launch._run, STOP, "new", instrument=pause_at("time.sleep"))
+    running = self.pool.submit(launch._run, STOP, "new", instrument=pause_at("_look_at_record"))
     until(lambda: running.done() or pathlib.Path(launch.dir, "reached").exists())
     self.assertFalse(running.done(), "the hook gave up instead of waiting")
     launch.write_grant(generation=2)

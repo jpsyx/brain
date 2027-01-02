@@ -428,6 +428,27 @@ def _is_busy(error: Exception) -> bool:
   return isinstance(error, sqlite3.OperationalError) and "database is locked" in str(error)
 
 
+class _RecordConnection(sqlite3.Connection):
+  """Wait for a busy record for `patience` seconds of elapsed time.
+
+  SQLite counts only the sleeps it asked for. macOS stretches short sleeps of a
+  low-priority process about eightfold, so SQLite's own timeout of 25 ms kept
+  the caller's shared lock for 200 ms.
+  """
+
+  patience = _Patience.HELD
+
+  def execute(self, *args):
+    until = time.monotonic() + self.patience
+    while True:
+      try:
+        return super().execute(*args)
+      except sqlite3.OperationalError as error:
+        if not _is_busy(error) or time.monotonic() >= until:
+          raise
+      time.sleep(0.001)
+
+
 def _raise_if_busy(error: Exception) -> None:
   if _Patience.repeat_until is not None and time.monotonic() < _Patience.repeat_until and _is_busy(error):
     raise _RecordBusy from error
@@ -531,8 +552,8 @@ def _open_ownership(grant: dict, busy: bool | None = None) -> tuple | bool | Non
     identity = grant.get("ownership_id")
     if not _private_reg_ok(found) or not isinstance(identity, str) or identity.rsplit(":", 1)[-1] != str(found.st_ino):
       return None
-    conn = sqlite3.connect(f"file:{urllib.parse.quote(path)}?mode=rw", uri=True, isolation_level=None,
-                           timeout=_Patience.WAIT if _Patience.repeat_until is None else _Patience.HELD)
+    wait = {"timeout": _Patience.WAIT} if _Patience.repeat_until is None else {"timeout": 0, "factory": _RecordConnection}
+    conn = sqlite3.connect(f"file:{urllib.parse.quote(path)}?mode=rw", uri=True, isolation_level=None, **wait)
     opened = (conn, descriptor)
     if conn.execute("PRAGMA user_version").fetchone()[0] != 1 or not _is_the_record(grant, opened):
       return None
@@ -571,7 +592,7 @@ def _look_at_record(grant: dict) -> None:
   if not opened:
     return
   try:
-    opened[0].execute("PRAGMA busy_timeout = 0")
+    opened[0].patience = 0
     opened[0].execute("BEGIN EXCLUSIVE")
   except sqlite3.Error as error:
     _raise_if_busy(error)

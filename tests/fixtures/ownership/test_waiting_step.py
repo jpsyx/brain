@@ -1,13 +1,15 @@
-"""Between two tries a hook watches the machine record, and leaves the shared lock alone."""
+"""A waiting hook makes one short try, then watches the machine record without the shared lock."""
 
 import concurrent.futures
 import itertools
 import os
 import pathlib
+import sqlite3
 import time
 import unittest
 
 from test_busy_record import PROMPT, START, STOP, pause_at, until
+from test_damaged_record import load
 from test_hooks import Launch
 
 
@@ -18,6 +20,8 @@ HOLDS = {
   "exclusive writer": ("BEGIN EXCLUSIVE",),
   "reader": ("BEGIN", "SELECT * FROM meta"),
 }
+# The statement of a try that each of them blocks.
+BLOCKED = {"writer": "BEGIN IMMEDIATE", "exclusive writer": "SELECT * FROM meta", "reader": "COMMIT"}
 # Every try runs under the workspace writer or a skill's grant.lock.
 COUNT_TRIES = """
 def counted(real):
@@ -28,6 +32,21 @@ def counted(real):
   return run
 hook.{step} = counted(hook.{step})
 """
+
+
+class StretchedClock:
+  """A clock on which every sleep takes 40 ms, as macOS makes a short one of a low-priority process."""
+
+  SLEEP = 0.04
+
+  def __init__(self):
+    self.now = 0.0
+
+  def monotonic(self):
+    return self.now
+
+  def sleep(self, _):
+    self.now += self.SLEEP
 
 
 class Waiting:
@@ -104,6 +123,26 @@ class WaitingStep(unittest.TestCase):
     for hook in hooks:
       with self.subTest(hook.case):
         hook.running.result()
+
+  def test_a_try_ends_by_the_time_that_passed_and_not_by_the_sleeps_it_asked_for(self):
+    for hook, (hold, statement) in itertools.product((START, STOP), BLOCKED.items()):
+      with self.subTest(hook=hook, hold=hold):
+        launch, module = Launch(), load(hook)
+        self.addCleanup(launch.close)
+        clock = module.time = StretchedClock()
+        module._Patience.repeat_until = module._Patience.WAIT
+        opened = module._open_ownership(launch.grant)
+        self.addCleanup(module._close_ownership, opened)
+        if statement == "COMMIT":
+          opened[0].execute("BEGIN IMMEDIATE")
+          opened[0].execute("INSERT INTO claims VALUES ('claude', 'new', 'n1', 1)")
+        for held in HOLDS[hold]:
+          launch.record.execute(held).fetchall()
+        began = clock.now
+        with self.assertRaisesRegex(sqlite3.OperationalError, "database is locked"):
+          opened[0].execute(statement)
+        # SQLite's own timeout would leave this clock alone. One sleep outlasts the 25 ms.
+        self.assertEqual(clock.now - began, clock.SLEEP)
 
 
 if __name__ == "__main__":

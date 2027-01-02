@@ -2570,7 +2570,9 @@ and final leave. Separate status controls require canceled successes and errors 
 preserve later flashes and receiver intent, and coalesce repeated requests behind
 one worker. Maintenance controls prove next-tick cancellation cleanup permits
 another TUI to reuse the conversation before the periodic deadline, and a held
-writer produces a one-second retry backoff. Title/reservation and interactive spawn/close waits were outside
+writer produces a one-second retry backoff. They wait for the worker's own result,
+because a busy record ends it after SQLite's five-second wait, which takes about
+12 seconds at low priority on macOS. Title/reservation and interactive spawn/close waits were outside
 this first corrective unit.
 The second F49 unit holds both a machine writer and a maintenance-owned record
 mutex during a real rename followed by a search key, for all three frontends.
@@ -2692,7 +2694,8 @@ a probe finds `state.db`'s writer taken. Every hook must hold its launch's turn
 before and after the measurement, which shows that it waited throughout, and must
 end normally once the record is free. The share of probes that find the writer
 taken is the steadier signal: it depends less on scheduling than the slowest tick
-does.
+does. Run it with `taskpolicy -c utility` before the test binary to see what a
+process under an SSH login can see: macOS then stretches every short sleep.
 
 ### M3 Task 8 hook recovery
 
@@ -2746,7 +2749,10 @@ names the case and the measured time.
 `test_waiting_step.py` counts the tries of waiting Start and Stop hooks while a
 writer, an exclusive writer or a reader keeps the machine record busy. Each must
 make only its first try until the record is free, and a revoked hook must stop
-waiting at once. The cases run together, so they share one wait.
+waiting at once. The cases run together, so they share one wait. Another case gives
+the hook a clock on which every sleep takes 40 ms, as macOS does to a low-priority
+process. A try must end after one such sleep, whichever statement is blocked. The
+clock is not real, so the load of the machine cannot decide the result.
 
 `test_workspace_unavailable.py` extends the missed-Start outcomes to real
 workspace-open failures and injected connection-setup errors, verifying the

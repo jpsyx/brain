@@ -3208,9 +3208,12 @@ A hook never waits for the machine ownership record while it holds a lock that
 Brain needs to revoke the launch, which is `state.db`'s writer or a skill's
 `grant.lock`. This applies to Start and Stop on every frontend:
 
-- **Short tries.** With either lock held, each try waits about 25 ms for the
-  record, for reads, the write lock and the commit alike. If the record is busy,
-  the hook rolls back and releases the lock for at least 120 ms. SQLite's own busy
+- **Short tries.** With either lock held, each statement of a try waits about
+  25 ms for the record, for reads, the write lock and the commit alike. That is
+  elapsed time, which the hook measures itself. SQLite's timeout would count only
+  the sleeps it asks for, and macOS stretches those about eightfold for a
+  low-priority process, such as one under an SSH login. If the record is busy, the
+  hook rolls back and releases the lock for at least 120 ms. SQLite's own busy
   wait polls at most 100 ms apart, so a waiting revocation gets a poll in each gap.
 - **Waiting leaves the lock alone.** The hook then looks at the record every
   120 ms or so without either lock: it opens it, asks for an exclusive lock and

@@ -4347,3 +4347,5 @@ pi and delegated receiver bridges accept the same grant version.
 - **Change log (2026-12-31, 0.128.45, F58)** A lifecycle hook that waits for the machine ownership record now looks at it without the workspace writer or a skill's grant lock, and takes that lock back only once the record looks free, its grant changed or its wait is over. Previously each waiting hook took the lock back every 120 ms. Hooks of several tabs then filled one another's gaps, and an idle receiver tick could stall for a second or more.
 
 - **Change log (2026-12-31, 0.128.48):** Moved ownership status rendering into `ownership/report/render.rs`. The report schema and the terminal output are unchanged.
+
+- **Change log (2027-01-01, 0.128.59, F58)** A lifecycle hook now limits each short try at the machine ownership record by elapsed time. SQLite's timeout counts only the sleeps it asks for, and macOS stretches those for low-priority processes such as everything under an SSH login. A 25 ms try then kept the workspace writer or a skill's grant lock for about 200 ms, and several waiting hooks stalled an idle receiver tick. Lock order, retries, total waits and outcomes are unchanged.

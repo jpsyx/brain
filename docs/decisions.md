@@ -8963,6 +8963,17 @@ One shared turn for all waiting hooks of a workspace was the alternative. It
 would bound the tries too, but each hook would then wait for the ones ahead of it
 within its own five seconds, and the last ones could be refused for that alone.
 
+The hook measures the 25 ms itself instead of giving SQLite a 25 ms timeout.
+SQLite's busy handler adds up the sleeps it asked for, not the time that passed.
+macOS stretches short sleeps of a low-priority process: at the utility level, which
+everything under an SSH login can run at, a 5 ms sleep takes about 40 ms. The 25 ms
+timeout therefore kept `state.db` taken for about 200 ms per hook, and the first
+tries of four hooks stalled the receiver tick for up to 1.3 seconds. A timeout of
+fewer milliseconds was the alternative. It would have given up the tolerance for a
+short write elsewhere at normal priority. SQLite's longer waits stretch as well: a
+5-second one takes about 12 seconds there. They hold no lock that revocation needs,
+so they keep SQLite's timeout.
+
 A rival that does not wait at all can still land on a 25 ms try: each hook's
 first one, the one that follows every free look, and the one at the end of its
 wait. Only such a caller needs to retry, as the next section describes; a caller
