@@ -15985,7 +15985,7 @@ help-me-pick: bug-hunting-and-code-review L3 (hours=3 cause=known material=famil
 
 Not a task for an implementer. The Coordinator runs it after the reviews, when the branch holds the latest `main` and its final version, so that it runs once and on the revision that is merged. Read **The milestone gate** in [testing](/docs/testing.md) first. Use a Mac that is otherwise idle and a shell of its own. `-e` and `pipefail` end that shell at the first failure, because nothing after a failure counts.
 
-- [ ] **Step 1: Set up.** Steps 1 to 5 share this shell.
+- [x] **Step 1: Set up.** Steps 1 to 5 share this shell.
 
 ```sh
 set -euo pipefail
@@ -16002,7 +16002,7 @@ left() {
 }
 ```
 
-- [ ] **Step 2: Offline first, once.** Cargo's own exit status decides, not what `grep` finds.
+- [x] **Step 2: Offline first, once.** Cargo's own exit status decides, not what `grep` finds.
 
 ```sh
 suite=0
@@ -16014,7 +16014,7 @@ cargo clippy --release --all-targets -- -D warnings
 
 Expected: `suite: exit 0` and no warning. Note the totals and the ignored tests.
 
-- [ ] **Step 3: Ask which matrices are needed.** The base is the last commit whose M1 and M2 matrices passed. It is named in the roadmap or in the newest milestone record under `docs/`.
+- [x] **Step 3: Ask which matrices are needed.** The base is the last commit whose M1 and M2 matrices passed. It is named in the roadmap or in the newest milestone record under `docs/`.
 
 ```sh
 python3 -B scripts/gate_scope.py <that commit>
@@ -16022,7 +16022,7 @@ python3 -B scripts/gate_scope.py <that commit>
 
 Expected: `live matrices: needed`, because launches, hooks and the server changed. If `main` moves again after this gate and only documentation or the version changed, ask again with this gate's revision as the base. `not needed` keeps the evidence.
 
-- [ ] **Step 4: Build, then run the three matrices, one after another.** M3 first: it is the shortest, about 7 minutes, and the likeliest to find something. The older Brain is built from its own commit, outside the repository.
+- [x] **Step 4: Build, then run the three matrices, one after another.** M3 first: it is the shortest, about 7 minutes, and the likeliest to find something. The older Brain is built from its own commit, outside the repository.
 
 ```sh
 cargo build --release --locked --bin brain --example m2_screen
@@ -16044,7 +16044,7 @@ done
 
 Expected: 29, 56 and 88 cases pass. The runners rerun up to five failed cases themselves. Never rerun a matrix for a flaky case: work on it with `--cases`, and track each `flaked` row as a task. Stop a broken run early with Ctrl+C. A fix means a new commit, its focused suites, and then this gate again from Step 1.
 
-- [ ] **Step 5: Validate all three reports independently, and look for leftovers of this run.**
+- [x] **Step 5: Validate all three reports independently, and look for leftovers of this run.**
 
 ```sh
 sha=$(shasum -a 256 target/release/brain | cut -d' ' -f1)
@@ -16060,7 +16060,7 @@ found=$(left "$cases"); printf '%s\n' "$found"; test -z "$found"
 
 Expected: three `OK` lines and no process. `left` can only find what this run started, because the name of its folder is new and random. It finds guards and whatever a case ran from its own folder. An agent without its guard does not name the folder: the M3 cases look for those themselves, in the process groups they recorded, and `agents_left` is 0 in every row. If a process is listed, look at it before anything else. Never end processes by a pattern such as `brain-m1-` or `sleep`: other runs on the same Mac match it too.
 
-- [ ] **Step 6: Record the result.** In the roadmap, a section **M3 verification** like M1's and M2's: the revision, the version, and one row each for the suite with Clippy, the three matrices and the review. Say what did not run: Linux is simulated only, and no real provider was used. This is a documentation commit with the next version, subject `docs(roadmap): record the M3 verification (v0.128.6)` with that version in it. `gate_scope.py "$revision"` must then print `not needed`.
+- [x] **Step 6: Record the result.** In the roadmap, a section **M3 verification** like M1's and M2's: the revision, the version, and one row each for the suite with Clippy, the three matrices and the review. Say what did not run: Linux is simulated only, and no real provider was used. This is a documentation commit with the next version, subject `docs(roadmap): record the M3 verification (v0.128.6)` with that version in it. `gate_scope.py "$revision"` must then print `not needed`.
 
 - [ ] **Step 7: Report** the revision, where the evidence is, the totals, every flake and what stayed unverified. Installing Brain is not part of this milestone's gate.
 

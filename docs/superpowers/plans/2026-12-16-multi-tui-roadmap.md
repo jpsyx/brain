@@ -11,7 +11,7 @@
 | --- | --- | --- | --- | --- | --- |
 | M1 | Prompt-free workspace and hook trust | - | None | M2, M3, M4 | [Verified on the milestone branch and integrated locally](#m1-verification) |
 | M2 | Close every session and reopen Main | - | None | M1, M3 | [Verified on the milestone branch and integrated locally](#m2-verification) |
-| M3 | Live ownership on the shared server | - | None | M1, M2 | [Implemented on the milestone branch](#m3-live-ownership-on-the-shared-server). Verification pending |
+| M3 | Live ownership on the shared server | - | None | M1, M2 | [Verified on the milestone branch](#m3-verification) |
 | M4 | Concurrent TUIs in one workspace | - | M2, M3 | M1 | Pending |
 | M5 | Automatic receiver takeover | - | M1, M4 | None | Pending |
 | M6 | Live ownership follow-ups | M3 review | M3, M5 | None | Pending |
@@ -48,6 +48,29 @@ Both matrices ran on macOS with real Claude Code 2.1.345, Codex 0.178.0 and
 pi 1.11.0 processes and local model and delivery simulations. Linux behavior is
 simulated only. OpenCode cases were removed from both matrices because OpenCode
 is to be dropped as a frontend, so M2 makes no verified claim for it.
+
+### M3 verification
+
+On January 2, 2027, the integrated M3 revision
+`c8c0bafda963ff099d6a862b90f132c20a9a8e05` (Brain 0.128.61) passed the
+[full milestone gate](2026-12-26-multi-tui-m3-live-ownership.md#the-full-gate-once-by-the-coordinator)
+against `62b2ed552e02095581cb9e4ea1d1c61760aabb7c`.
+
+| Check on the verified revision | Result |
+| --- | --- |
+| Offline suite and strict release all-target Clippy | 6,881 passed, 33 ignored, no failures or lint warnings. Rust and Clippy 1.101.0. |
+| M3 live ownership matrix | 29 of 29 passed, including the O04–O06 cleanup checks. |
+| M1 public entry matrix | 56 of 56 passed. |
+| M2 session matrix | 88 of 88 passed. |
+| Code review | Substantive review, conventions, integration rechecks, and the focused timing repair recheck passed. The [M6 follow-ups](#m6-live-ownership-follow-ups) are tracked separately. |
+
+The Mac mini ran the offline suite and built the binaries. The MacBook ran
+the live matrices with byte-identical binaries because the Mini's SSH
+session could not apply the network sandbox. Each report validated against
+the exact revision and binary hashes. No matrix flakes or fixture processes
+remained. The live runs used Claude Code 2.1.358, Codex 0.180.0, and pi
+1.12.0 with local model and delivery simulations. No real providers or
+real Linux executables ran.
 
 ## Dependency Flow
 
@@ -113,7 +136,7 @@ frontend can start unattended.
   - Concurrent claims for the same native conversation have one winner. A delayed start, stop, completion, or unregister event from an old launch cannot replace, release, or complete a newer owner’s work. Starting a new conversation updates the correct tab.
   - Simultaneous startup and server recovery converge on one machine-wide Brain server. Surviving TUIs reestablish ownership before contested work resumes. A disconnected live controller retains protection. Verified termination makes eligible sessions reusable.
   - Closing one TUI preserves unrelated registrations. The final TUI’s departure follows the existing server shutdown rules, including the browser-only habits exception. Incompatible versions cannot create a competing server.
-- **Readiness & verification:** Development rows passed with simulated providers. The whole milestone gate, including all three matrices, remains pending. Use process-level server tests with competing registrations, stale process identities, delayed heartbeats, server loss, and reordered lifecycle events, including a TUI with no sessions.
+- **Readiness & verification:** The [full gate](#m3-verification) passed, including all three matrices with simulated providers. Use process-level server tests with competing registrations, stale process identities, delayed heartbeats, server loss, and reordered lifecycle events, including a TUI with no sessions.
 - **Deferred to milestone spec:** Registration protocol, identity representation, reconciliation timing, and status formatting.
 - **Spec and plan:** The [approved design](../specs/2026-12-26-multi-tui-m3-live-ownership-design.md) settles those points, and the [implementation plan](2026-12-26-multi-tui-m3-live-ownership.md) builds it.
 
