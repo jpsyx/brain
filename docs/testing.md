@@ -947,6 +947,11 @@ first move is a failing test that reproduces it, *then* the fix.
   so a crashed final lease remains live immediately before TTL, requests
   shutdown exactly at TTL, and leaves an empty table without a timing sleep.
   The no-first-registration decision uses the same injected-clock boundary.
+  The status test that holds an unregistered TUI beside its workspace's
+  background lease makes many CLI calls, which can outlast the lease TTL on a
+  slow computer. It renews each TUI lease only while that TUI is registered,
+  never the background lease, and gives its gated registrations a long
+  handshake deadline, so elapsed time does not decide what status shows.
 - **Opaque-ingress workspace routing.** `server/router.rs` exhaustively proves
   the exact method/component grammar for provider SMS/email and
   lease-capability local habits/session endpoints, including query stripping

@@ -3,11 +3,13 @@ mod startup;
 
 #[path = "../support/live_tui.rs"]
 mod live_tui;
-use brain::server::control::{LeaseRegistration, ServerClient};
+use brain::server::control::{ControlRequest, LeaseRegistration, ServerClient};
 use brain::server::lifecycle::{ElectionGuard, IngressId, LeaseId, ServerGeneration, ServerPaths};
 use brain::workspace::{WorkspaceId, WorkspaceName};
 use live_tui::{OwnedTui, own_tui};
 use std::process::{Child, Command, Stdio};
+use std::sync::mpsc::{self, RecvTimeoutError};
+use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
 const PROCESS_FIXTURE_LIMIT: usize = 2;
@@ -136,6 +138,22 @@ impl LiveTui {
     }
 }
 
+/// Renews one registered TUI lease until dropped. It never registers one, so a
+/// workspace that the test left unregistered stays unregistered.
+pub(super) struct KeepAlive {
+    stop: Option<mpsc::Sender<()>>,
+    renewals: Option<JoinHandle<()>>,
+}
+
+impl Drop for KeepAlive {
+    fn drop(&mut self) {
+        drop(self.stop.take());
+        if let Some(renewals) = self.renewals.take() {
+            let _ = renewals.join();
+        }
+    }
+}
+
 pub(super) struct RunningServer {
     pub(super) child: Child,
     _process_permit: ProcessFixturePermit<'static>,
@@ -193,6 +211,32 @@ impl RunningServer {
 
     pub(super) fn home(&self) -> &std::path::Path {
         self.home.path()
+    }
+
+    /// Stand in for a running TUI's heartbeat while `lease_id` is registered. A
+    /// background lease needs none, and a renewal would cut it to the TUI TTL.
+    pub(super) fn keep_alive(&self, tui: &LiveTui) -> KeepAlive {
+        let client = self.client.clone();
+        let heartbeat = ControlRequest::Heartbeat {
+            generation: self.generation,
+            lease_id: tui.lease_id,
+        };
+        let (stop, stopped) = mpsc::channel();
+        // Far under the TTL, because a low-priority process can oversleep.
+        let renewals = std::thread::spawn(move || {
+            loop {
+                let _ = client.request(&heartbeat);
+                if stopped.recv_timeout(Duration::from_millis(100))
+                    != Err(RecvTimeoutError::Timeout)
+                {
+                    break;
+                }
+            }
+        });
+        KeepAlive {
+            stop: Some(stop),
+            renewals: Some(renewals),
+        }
     }
 
     pub(super) fn shutdown_with_two_leases(&mut self) {

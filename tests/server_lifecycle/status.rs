@@ -139,6 +139,7 @@ fn receiver_status_does_not_attribute_a_background_lease_to_an_unregistered_tui(
     use brain::server::control::RegistrationGate;
     use brain::server::lifecycle::ProcessRecord;
     use std::sync::{Arc, Barrier};
+    use std::time::Duration;
 
     struct Gate(Arc<Barrier>, Arc<Barrier>);
     impl RegistrationGate for Gate {
@@ -154,6 +155,8 @@ fn receiver_status_does_not_attribute_a_background_lease_to_an_unregistered_tui(
         .client
         .register_generation(&family.registration(server.generation))
         .unwrap();
+    // A slow computer can spend longer than a lease lasts on one round of checks.
+    let _family_lease = server.keep_alive(&family);
     let registration = personal.registration(server.generation);
     let mut background = registration.clone();
     background.tui_id = None;
@@ -161,7 +164,13 @@ fn receiver_status_does_not_attribute_a_background_lease_to_an_unregistered_tui(
     server.client.start_background(&background).unwrap();
     let connected = Arc::new(Barrier::new(2));
     let resume = Arc::new(Barrier::new(2));
-    let client = server.client.clone();
+    // Each gate holds its registration open for a whole round of checks, longer
+    // than the handshake that a real TUI gets.
+    let patient = server
+        .client
+        .clone()
+        .with_registration_timeout(Duration::from_secs(120));
+    let client = patient.clone();
     let gate = Gate(Arc::clone(&connected), Arc::clone(&resume));
     let register = std::thread::spawn(move || {
         let mut registration = registration;
@@ -217,11 +226,13 @@ fn receiver_status_does_not_attribute_a_background_lease_to_an_unregistered_tui(
     check("waiting-for-server", true);
     resume.wait();
     register.join().unwrap();
+    let personal_lease = server.keep_alive(&personal);
     check("idle", false);
+    drop(personal_lease);
     server.client.unregister(personal.lease_id).unwrap();
     let connected = Arc::new(Barrier::new(2));
     let resume = Arc::new(Barrier::new(2));
-    let client = server.client.clone();
+    let client = patient;
     let mut registration = personal.registration(server.generation);
     let gate = Gate(Arc::clone(&connected), Arc::clone(&resume));
     let reconnect = std::thread::spawn(move || {
@@ -233,5 +244,6 @@ fn receiver_status_does_not_attribute_a_background_lease_to_an_unregistered_tui(
     check("waiting-for-server", false);
     resume.wait();
     reconnect.join().unwrap();
+    let _personal_lease = server.keep_alive(&personal);
     check("idle", false);
 }
