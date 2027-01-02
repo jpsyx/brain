@@ -138,16 +138,28 @@ fn status_works_without_a_server_and_starts_none() {
 fn receiver_status_does_not_attribute_a_background_lease_to_an_unregistered_tui() {
     use brain::server::control::RegistrationGate;
     use brain::server::lifecycle::ProcessRecord;
-    use std::sync::{Arc, Barrier};
+    use std::sync::mpsc::{self, Receiver, Sender};
     use std::time::Duration;
 
-    struct Gate(Arc<Barrier>, Arc<Barrier>);
+    // Holds one registration once. A second call means the server went away
+    // and the handshake elected another, so it panics instead of blocking.
+    // Channels, so that either side's panic releases the other.
+    struct Gate(Option<(Sender<()>, Receiver<()>)>);
     impl RegistrationGate for Gate {
         fn after_connect(&mut self, _: &ProcessRecord) {
-            self.0.wait();
-            self.1.wait();
+            let (connected, resume) = self
+                .0
+                .take()
+                .expect("the held registration was retried: its server went away");
+            connected.send(()).unwrap();
+            resume.recv().unwrap();
         }
     }
+    let gate = || {
+        let (connected, on_connect) = mpsc::channel();
+        let (resume, resumed) = mpsc::channel();
+        (Gate(Some((connected, resumed))), on_connect, resume)
+    };
     let server = RunningServer::start();
     let personal = personal(server.home());
     let family = family(server.home());
@@ -156,14 +168,12 @@ fn receiver_status_does_not_attribute_a_background_lease_to_an_unregistered_tui(
         .register_generation(&family.registration(server.generation))
         .unwrap();
     // A slow computer can spend longer than a lease lasts on one round of checks.
-    let _family_lease = server.keep_alive(&family);
+    let family_lease = server.keep_alive(&family);
     let registration = personal.registration(server.generation);
     let mut background = registration.clone();
     background.tui_id = None;
     background.tui_pid = 0;
     server.client.start_background(&background).unwrap();
-    let connected = Arc::new(Barrier::new(2));
-    let resume = Arc::new(Barrier::new(2));
     // Each gate holds its registration open for a whole round of checks, longer
     // than the handshake that a real TUI gets.
     let patient = server
@@ -171,14 +181,14 @@ fn receiver_status_does_not_attribute_a_background_lease_to_an_unregistered_tui(
         .clone()
         .with_registration_timeout(Duration::from_secs(120));
     let client = patient.clone();
-    let gate = Gate(Arc::clone(&connected), Arc::clone(&resume));
+    let (held, connected, resume) = gate();
     let register = std::thread::spawn(move || {
         let mut registration = registration;
         client
-            .connect_and_register_with_gate(&mut registration, gate)
+            .connect_and_register_with_gate(&mut registration, held)
             .unwrap();
     });
-    connected.wait();
+    connected.recv().unwrap();
     let check = |activity: &str, background: bool| {
         let run = |args: &[&str]| {
             let output = Command::new(env!("CARGO_BIN_EXE_brain"))
@@ -204,6 +214,7 @@ fn receiver_status_does_not_attribute_a_background_lease_to_an_unregistered_tui(
             .iter()
             .find(|tui| tui["workspace"] == "personal")
             .unwrap();
+        assert_eq!(server_json["server"]["pid"], server.child.id());
         assert_eq!(row["receiver"], activity);
         for args in [
             &["-b", "personal", "receiver", "status"][..],
@@ -222,28 +233,33 @@ fn receiver_status_does_not_attribute_a_background_lease_to_an_unregistered_tui(
                 assert_eq!(json["workspaces"][0]["accepting"], true);
             }
         }
+        // Still the same server after the round.
+        assert_eq!(
+            server.client.connect_existing().unwrap().pid,
+            server.child.id()
+        );
     };
     check("waiting-for-server", true);
-    resume.wait();
+    resume.send(()).unwrap();
     register.join().unwrap();
     let personal_lease = server.keep_alive(&personal);
     check("idle", false);
-    drop(personal_lease);
+    personal_lease.finish();
     server.client.unregister(personal.lease_id).unwrap();
-    let connected = Arc::new(Barrier::new(2));
-    let resume = Arc::new(Barrier::new(2));
     let client = patient;
     let mut registration = personal.registration(server.generation);
-    let gate = Gate(Arc::clone(&connected), Arc::clone(&resume));
+    let (held, connected, resume) = gate();
     let reconnect = std::thread::spawn(move || {
         client
-            .connect_and_register_with_gate(&mut registration, gate)
+            .connect_and_register_with_gate(&mut registration, held)
             .unwrap();
     });
-    connected.wait();
+    connected.recv().unwrap();
     check("waiting-for-server", false);
-    resume.wait();
+    resume.send(()).unwrap();
     reconnect.join().unwrap();
-    let _personal_lease = server.keep_alive(&personal);
+    let personal_lease = server.keep_alive(&personal);
     check("idle", false);
+    personal_lease.finish();
+    family_lease.finish();
 }

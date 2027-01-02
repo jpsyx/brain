@@ -951,7 +951,10 @@ first move is a failing test that reproduces it, *then* the fix.
   background lease makes many CLI calls, which can outlast the lease TTL on a
   slow computer. It renews each TUI lease only while that TUI is registered,
   never the background lease, and gives its gated registrations a long
-  handshake deadline, so elapsed time does not decide what status shows.
+  handshake deadline. That removes the expiries that made the result depend on
+  the computer's speed, though an extreme stall can still time out a single
+  control request. Each check also requires the original server, and each gate
+  holds only once, so a lost server fails the test instead of hanging it.
 - **Opaque-ingress workspace routing.** `server/router.rs` exhaustively proves
   the exact method/component grammar for provider SMS/email and
   lease-capability local habits/session endpoints, including query stripping

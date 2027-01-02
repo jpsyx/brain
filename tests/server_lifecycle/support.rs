@@ -3,7 +3,7 @@ mod startup;
 
 #[path = "../support/live_tui.rs"]
 mod live_tui;
-use brain::server::control::{ControlRequest, LeaseRegistration, ServerClient};
+use brain::server::control::{ControlRequest, ControlResponse, LeaseRegistration, ServerClient};
 use brain::server::lifecycle::{ElectionGuard, IngressId, LeaseId, ServerGeneration, ServerPaths};
 use brain::workspace::{WorkspaceId, WorkspaceName};
 use live_tui::{OwnedTui, own_tui};
@@ -142,15 +142,27 @@ impl LiveTui {
 /// workspace that the test left unregistered stays unregistered.
 pub(super) struct KeepAlive {
     stop: Option<mpsc::Sender<()>>,
-    renewals: Option<JoinHandle<()>>,
+    renewals: Option<JoinHandle<Option<String>>>,
+}
+
+impl KeepAlive {
+    /// Stop renewing, and fail the test if the server rejected a renewal.
+    pub(super) fn finish(mut self) {
+        let rejected = self.stop_renewing().expect("renewal thread");
+        assert_eq!(rejected, None, "the server rejected a lease renewal");
+    }
+
+    fn stop_renewing(&mut self) -> std::thread::Result<Option<String>> {
+        drop(self.stop.take());
+        self.renewals
+            .take()
+            .map_or(Ok(None), std::thread::JoinHandle::join)
+    }
 }
 
 impl Drop for KeepAlive {
     fn drop(&mut self) {
-        drop(self.stop.take());
-        if let Some(renewals) = self.renewals.take() {
-            let _ = renewals.join();
-        }
+        let _ = self.stop_renewing();
     }
 }
 
@@ -213,7 +225,7 @@ impl RunningServer {
         self.home.path()
     }
 
-    /// Stand in for a running TUI's heartbeat while `lease_id` is registered. A
+    /// Stand in for a running TUI's heartbeat while `tui` is registered. A
     /// background lease needs none, and a renewal would cut it to the TUI TTL.
     pub(super) fn keep_alive(&self, tui: &LiveTui) -> KeepAlive {
         let client = self.client.clone();
@@ -224,14 +236,30 @@ impl RunningServer {
         let (stop, stopped) = mpsc::channel();
         // Far under the TTL, because a low-priority process can oversleep.
         let renewals = std::thread::spawn(move || {
+            let mut rejected = None;
             loop {
-                let _ = client.request(&heartbeat);
+                // A transport error is not a rejection: the next renewal retries.
+                if let Ok(response) = client.request(&heartbeat)
+                    && rejected.is_none()
+                    && !matches!(
+                        response,
+                        ControlResponse::Accepted {
+                            shutdown: false,
+                            ..
+                        }
+                    )
+                {
+                    let response = format!("{response:?}");
+                    eprintln!("lease renewal rejected: {response}");
+                    rejected = Some(response);
+                }
                 if stopped.recv_timeout(Duration::from_millis(100))
                     != Err(RecvTimeoutError::Timeout)
                 {
                     break;
                 }
             }
+            rejected
         });
         KeepAlive {
             stop: Some(stop),
